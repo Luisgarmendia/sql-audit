@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 
+use sql_audit_desktop::i18n;
+
 use crate::args::Args;
 use crate::conf::Conf;
 use crate::discovery::AgentOutput;
@@ -41,17 +43,20 @@ impl Session {
     pub fn load_conf(&self) -> Result<Conf, String> {
         std::fs::read_to_string(self.conf_path())
             .map(|t| Conf::parse(&t))
-            .map_err(|e| format!("cannot read agent.conf: {e}"))
+            .map_err(|e| i18n::t_fmt("setup.core.cannot_read_conf", &[("error", &e.to_string())]))
     }
 
     pub fn save_conf(&self, conf: &Conf) -> Result<(), String> {
         std::fs::write(self.conf_path(), conf.to_text())
-            .map_err(|e| format!("cannot write agent.conf: {e}"))
+            .map_err(|e| i18n::t_fmt("setup.core.cannot_write_conf", &[("error", &e.to_string())]))
     }
 
     /// Best effort: removes the extracted payload (it contains the client key).
     pub fn cleanup(&self) {
-        log::info(format!("removing temp payload dir {}", self.dir.display()));
+        log::info(i18n::t_fmt(
+            "setup.core.removing_temp_payload",
+            &[("dir", &self.dir.display().to_string())],
+        ));
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -99,14 +104,17 @@ pub fn log_config(conf: &Conf) {
             || upper.contains("SECRET");
         let shown = if secret {
             if value.is_empty() {
-                "<empty>"
+                i18n::t("setup.core.secret_empty")
             } else {
-                "<redacted>"
+                i18n::t("setup.core.secret_redacted")
             }
         } else {
             value.as_str()
         };
-        log::info(format!("config {key}={shown}"));
+        log::info(i18n::t_fmt(
+            "setup.core.config_line",
+            &[("key", &key), ("value", shown)],
+        ));
     }
 }
 
@@ -114,21 +122,33 @@ pub fn log_config(conf: &Conf) {
 pub fn prepare() -> Result<Session, String> {
     let zip = payload::read_own_payload().map_err(|e| {
         let msg = e.to_string();
-        log::fail(format!("payload read failed: {msg}"));
+        log::fail(i18n::t_fmt(
+            "setup.core.payload_read_failed",
+            &[("message", &msg)],
+        ));
         msg
     })?;
-    log::info(format!("payload: {} bytes", zip.len()));
+    log::info(i18n::t_fmt(
+        "setup.core.payload_bytes",
+        &[("bytes", &zip.len().to_string())],
+    ));
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let dir = std::env::temp_dir().join(format!("sqlaudit-setup-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| {
-        let msg = format!("cannot create temp dir: {e}");
+        let msg = i18n::t_fmt(
+            "setup.core.cannot_create_temp_dir",
+            &[("error", &e.to_string())],
+        );
         log::fail(&msg);
         msg
     })?;
-    log::info(format!("extracting payload to {}", dir.display()));
+    log::info(i18n::t_fmt(
+        "setup.core.extracting_payload",
+        &[("dir", &dir.display().to_string())],
+    ));
     let session = Session { dir };
     if let Err(e) = payload::extract(&zip, &session.dir) {
         session.cleanup();
@@ -136,13 +156,16 @@ pub fn prepare() -> Result<Session, String> {
     }
     for required in ["agent.conf", AGENT_BIN] {
         if !session.dir.join(required).is_file() {
-            let msg = format!("payload is missing {required}");
+            let msg = i18n::t_fmt("setup.core.payload_missing", &[("required", required)]);
             log::fail(&msg);
             session.cleanup();
             return Err(msg);
         }
     }
-    log::ok(format!("payload extracted to {}", session.dir.display()));
+    log::ok(i18n::t_fmt(
+        "setup.core.payload_extracted",
+        &[("dir", &session.dir.display().to_string())],
+    ));
     Ok(session)
 }
 
@@ -150,12 +173,24 @@ pub fn prepare() -> Result<Session, String> {
 pub fn extract_to(dir: &Path) -> Result<(), String> {
     let zip = payload::read_own_payload().map_err(|e| {
         let msg = e.to_string();
-        log::fail(format!("payload read failed: {msg}"));
+        log::fail(i18n::t_fmt(
+            "setup.core.payload_read_failed",
+            &[("message", &msg)],
+        ));
         msg
     })?;
-    log::info(format!("payload: {} bytes", zip.len()));
+    log::info(i18n::t_fmt(
+        "setup.core.payload_bytes",
+        &[("bytes", &zip.len().to_string())],
+    ));
     std::fs::create_dir_all(dir).map_err(|e| {
-        let msg = format!("cannot create {}: {e}", dir.display());
+        let msg = i18n::t_fmt(
+            "setup.core.cannot_create_dir",
+            &[
+                ("dir", &dir.display().to_string()),
+                ("error", &e.to_string()),
+            ],
+        );
         log::fail(&msg);
         msg
     })?;
@@ -165,10 +200,8 @@ pub fn extract_to(dir: &Path) -> Result<(), String> {
 /// Runs the agent, forwarding each stdout/stderr line. Returns true on exit code 0.
 pub fn run_agent(agent: &Path, args: &[String], mut on_line: impl FnMut(String)) -> bool {
     let program_text = agent.display().to_string();
-    on_line(format!(
-        "[CMD] {}",
-        log::command_line(&program_text, args, None)
-    ));
+    let command = log::command_line(&program_text, args, None);
+    on_line(i18n::t_fmt("setup.core.cmd_line", &[("command", &command)]));
     let mut cmd = Command::new(agent);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -182,8 +215,14 @@ pub fn run_agent(agent: &Path, args: &[String], mut on_line: impl FnMut(String))
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            let msg = format!("cannot start {}: {e}", agent.display());
-            on_line(format!("[FAIL] {msg}"));
+            let msg = i18n::t_fmt(
+                "setup.core.cannot_start_agent",
+                &[
+                    ("agent", &agent.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            );
+            on_line(i18n::t_fmt("setup.core.fail_line", &[("message", &msg)]));
             return false;
         }
     };
@@ -207,8 +246,14 @@ pub fn run_agent(agent: &Path, args: &[String], mut on_line: impl FnMut(String))
     let status = match child.wait() {
         Ok(s) => s,
         Err(e) => {
-            let msg = format!("cannot wait for {}: {e}", agent.display());
-            on_line(format!("[FAIL] {msg}"));
+            let msg = i18n::t_fmt(
+                "setup.core.cannot_wait_agent",
+                &[
+                    ("agent", &agent.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            );
+            on_line(i18n::t_fmt("setup.core.fail_line", &[("message", &msg)]));
             return false;
         }
     };
@@ -217,12 +262,15 @@ pub fn run_agent(agent: &Path, args: &[String], mut on_line: impl FnMut(String))
         .map(|c| c.to_string())
         .unwrap_or_else(|| "?".to_string());
     if status.success() {
-        on_line(format!("[OK] {} exited with code {code}", agent.display()));
+        on_line(i18n::t_fmt(
+            "setup.core.agent_exited_ok",
+            &[("agent", &agent.display().to_string()), ("code", &code)],
+        ));
         true
     } else {
-        on_line(format!(
-            "[FAIL] {} exited with code {code}",
-            agent.display()
+        on_line(i18n::t_fmt(
+            "setup.core.agent_exited_fail",
+            &[("agent", &agent.display().to_string()), ("code", &code)],
         ));
         false
     }
@@ -232,10 +280,8 @@ pub fn run_agent(agent: &Path, args: &[String], mut on_line: impl FnMut(String))
 /// audit discovery step, which needs the JSON on stdout).
 pub fn run_agent_capture(agent: &Path, args: &[String]) -> AgentOutput {
     let program_text = agent.display().to_string();
-    log::info(format!(
-        "[CMD] {}",
-        log::command_line(&program_text, args, None)
-    ));
+    let command = log::command_line(&program_text, args, None);
+    log::info(i18n::t_fmt("setup.core.cmd_line", &[("command", &command)]));
     let mut cmd = Command::new(agent);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -255,7 +301,13 @@ pub fn run_agent_capture(agent: &Path, args: &[String]) -> AgentOutput {
         Err(e) => AgentOutput {
             code: None,
             stdout: String::new(),
-            stderr: format!("no se pudo ejecutar {}: {e}", agent.display()),
+            stderr: i18n::t_fmt(
+                "setup.core.exec_failed",
+                &[
+                    ("agent", &agent.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            ),
         },
     }
 }
@@ -263,9 +315,9 @@ pub fn run_agent_capture(agent: &Path, args: &[String]) -> AgentOutput {
 fn pump(reader: impl std::io::Read, tx: mpsc::Sender<String>, stream: &'static str) {
     for line in BufReader::new(reader).lines().map_while(Result::ok) {
         let formatted = if stream == "stderr" {
-            format!("[OUT] stderr: {line}")
+            i18n::t_fmt("setup.core.out_stderr", &[("line", &line)])
         } else {
-            format!("[OUT] {line}")
+            i18n::t_fmt("setup.core.out", &[("line", &line)])
         };
         let _ = tx.send(formatted);
     }
@@ -352,5 +404,27 @@ mod tests {
         assert!(!a.contains(&"--install-dir".to_string()));
         let b = install_args(&session, Some(Path::new("/opt/a/sql-01")));
         assert_eq!(b[b.len() - 2..], ["--install-dir", "/opt/a/sql-01"]);
+    }
+
+    #[test]
+    fn agent_exec_failure_message_switches_language() {
+        use sql_audit_desktop::i18n::Lang;
+
+        let missing = Path::new("sqlaudit-agent-binary-that-does-not-exist");
+        {
+            let _locale = crate::test_locale(Lang::Es);
+            let out = run_agent_capture(missing, &[]);
+            assert!(
+                out.stderr.starts_with("no se pudo ejecutar"),
+                "{}",
+                out.stderr
+            );
+        }
+        {
+            let _locale = crate::test_locale(Lang::En);
+            let out = run_agent_capture(missing, &[]);
+            assert!(out.stderr.starts_with("could not run"), "{}", out.stderr);
+            assert!(!out.stderr.contains("no se pudo"));
+        }
     }
 }

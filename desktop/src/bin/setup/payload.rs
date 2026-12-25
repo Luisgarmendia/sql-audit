@@ -3,6 +3,8 @@
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
+use sql_audit_desktop::i18n;
+
 pub const MAGIC: &[u8; 8] = b"SQLAUDT1";
 pub const TRAILER_LEN: u64 = 16;
 
@@ -18,15 +20,15 @@ pub enum PayloadError {
 impl std::fmt::Display for PayloadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            PayloadError::Missing => write!(
+            PayloadError::Missing => write!(f, "{}", i18n::t("setup.payload.missing")),
+            PayloadError::Truncated => {
+                write!(f, "{}", i18n::t("setup.payload.truncated"))
+            }
+            PayloadError::Io(e) => write!(
                 f,
-                "This setup has no payload — it is the bare stub. Download the real installer from the SQL Audit console (Instances -> Prepare agent -> Download installer)."
+                "{}",
+                i18n::t_fmt("setup.payload.read_failed", &[("error", e)])
             ),
-            PayloadError::Truncated => write!(
-                f,
-                "The agent payload is truncated or corrupt — download the installer again from the SQL Audit console"
-            ),
-            PayloadError::Io(e) => write!(f, "cannot read the installer: {e}"),
         }
     }
 }
@@ -69,52 +71,79 @@ pub fn read_own_payload() -> Result<Vec<u8>, PayloadError> {
 /// Extracts the ZIP into `dir`; entries escaping `dir` are rejected.
 pub fn extract(zip_bytes: &[u8], dir: &Path) -> Result<(), String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).map_err(|e| {
-        let msg = format!("bad payload zip: {e}");
+        let msg = i18n::t_fmt("setup.payload.bad_zip", &[("error", &e.to_string())]);
         crate::log::fail(&msg);
         msg
     })?;
-    crate::log::info(format!(
-        "payload archive: {} entries -> {}",
-        archive.len(),
-        dir.display()
+    crate::log::info(i18n::t_fmt(
+        "setup.payload.archive",
+        &[
+            ("entries", &archive.len().to_string()),
+            ("dir", &dir.display().to_string()),
+        ],
     ));
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
         let rel = entry.enclosed_name().ok_or_else(|| {
-            let msg = format!("unsafe path in payload: {:?}", entry.name_raw());
+            let path = format!("{:?}", entry.name_raw());
+            let msg = i18n::t_fmt("setup.payload.unsafe_path", &[("path", &path)]);
             crate::log::fail(&msg);
             msg
         })?;
         let size = entry.size();
         let target = dir.join(&rel);
         if entry.is_dir() {
-            crate::log::info(format!(
-                "payload dir: {} ({size} bytes) -> {}",
-                rel.display(),
-                target.display()
+            crate::log::info(i18n::t_fmt(
+                "setup.payload.dir",
+                &[
+                    ("path", &rel.display().to_string()),
+                    ("size", &size.to_string()),
+                    ("target", &target.display().to_string()),
+                ],
             ));
             std::fs::create_dir_all(&target).map_err(|e| {
-                let msg = format!("cannot create payload dir {}: {e}", target.display());
+                let msg = i18n::t_fmt(
+                    "setup.payload.cannot_create_dir",
+                    &[
+                        ("dir", &target.display().to_string()),
+                        ("error", &e.to_string()),
+                    ],
+                );
                 crate::log::fail(&msg);
                 msg
             })?;
             continue;
         }
-        crate::log::info(format!(
-            "payload entry: {} ({size} bytes) -> {}",
-            rel.display(),
-            target.display()
+        crate::log::info(i18n::t_fmt(
+            "setup.payload.entry",
+            &[
+                ("path", &rel.display().to_string()),
+                ("size", &size.to_string()),
+                ("target", &target.display().to_string()),
+            ],
         ));
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let mut out = std::fs::File::create(&target).map_err(|e| {
-            let msg = format!("cannot create {}: {e}", target.display());
+            let msg = i18n::t_fmt(
+                "setup.payload.cannot_create",
+                &[
+                    ("path", &target.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            );
             crate::log::fail(&msg);
             msg
         })?;
         std::io::copy(&mut entry, &mut out).map_err(|e| {
-            let msg = format!("cannot extract {}: {e}", target.display());
+            let msg = i18n::t_fmt(
+                "setup.payload.cannot_extract",
+                &[
+                    ("path", &target.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            );
             crate::log::fail(&msg);
             msg
         })?;

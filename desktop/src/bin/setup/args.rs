@@ -3,7 +3,18 @@
 
 use std::path::{Path, PathBuf};
 
-const KNOWN_OPTIONS: [&str; 5] = ["quiet", "q", "silent", "installdir", "extract"];
+use sql_audit_desktop::i18n::{self, Lang};
+
+const KNOWN_OPTIONS: [&str; 8] = [
+    "quiet",
+    "q",
+    "silent",
+    "installdir",
+    "extract",
+    "lang",
+    "help",
+    "h",
+];
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Args {
@@ -11,6 +22,8 @@ pub struct Args {
     pub extract: Option<PathBuf>,
     pub install_dir: Option<PathBuf>,
     pub overrides: Vec<(String, String)>,
+    pub lang: Option<Lang>,
+    pub help: bool,
 }
 
 /// Splits an option-like argument into (lowercase name, value).
@@ -34,7 +47,7 @@ fn classify(arg: &str) -> Option<(String, Option<String>)> {
     if norm.len() > "/quiet".len() && norm.ends_with("/quiet") {
         return Some(("quiet".into(), None));
     }
-    for marker in ["/installdir=", "/extract="] {
+    for marker in ["/installdir=", "/extract=", "/lang="] {
         if let Some(i) = norm.find(marker) {
             if i > 0 {
                 return Some(split(&arg[i + 1..]));
@@ -49,8 +62,41 @@ fn option_label(name: &str) -> &str {
     if KNOWN_OPTIONS.contains(&name) {
         name
     } else {
-        "<unrecognised>"
+        i18n::t("setup.args.unrecognised")
     }
+}
+
+/// True when the token looks like an option or a `KEY=VALUE` override, never a bare value.
+fn looks_like_option(arg: &str) -> bool {
+    classify(arg).is_some()
+        || arg.split_once('=').is_some_and(|(key, _)| {
+            !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+}
+
+/// Raw value of the first `--lang`/`--lang=` option (also `/lang`, `-lang`).
+pub fn language_flag(args: &[String]) -> Option<String> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if let Some((name, value)) = classify(arg) {
+            if name == "lang" {
+                if let Some(value) = value {
+                    return Some(value);
+                }
+                return iter.next().filter(|next| !looks_like_option(next)).cloned();
+            }
+        }
+    }
+    None
+}
+
+/// Language precedence for the setup wizards: flag > `SQLAUDIT_LANG` > Spanish default.
+pub fn resolve_language(flag: Option<&str>, env: Option<&str>) -> Lang {
+    i18n::resolve(flag, env, None)
+}
+
+pub fn usage() -> &'static str {
+    i18n::t("setup.args.usage")
 }
 
 /// True when any argument asks for unattended mode: such runs must never open a window.
@@ -60,20 +106,34 @@ pub fn wants_quiet(args: &[String]) -> bool {
 }
 
 pub fn parse(args: &[String]) -> Result<Args, String> {
-    let mut out = Args::default();
-    for arg in args {
+    let mut out = Args {
+        lang: language_flag(args).as_deref().and_then(Lang::parse),
+        ..Default::default()
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
         if let Some((name, value)) = classify(arg) {
             match (name.as_str(), value) {
                 ("quiet" | "q" | "silent", None) => out.quiet = true,
+                ("help" | "h", None) => out.help = true,
+                ("lang", value) => {
+                    if value.is_none()
+                        && args.get(i + 1).is_some_and(|next| !looks_like_option(next))
+                    {
+                        i += 1;
+                    }
+                }
                 ("installdir", Some(v)) if !v.is_empty() => out.install_dir = Some(v.into()),
                 ("extract", Some(v)) if !v.is_empty() => out.extract = Some(v.into()),
                 _ => {
-                    return Err(format!(
-                        "unknown or incomplete option: {}",
-                        option_label(&name)
+                    return Err(i18n::t_fmt(
+                        "setup.args.unknown_option",
+                        &[("name", option_label(&name))],
                     ))
                 }
             }
+            i += 1;
             continue;
         }
         match arg.split_once('=') {
@@ -85,12 +145,14 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
                     .push((key.to_ascii_uppercase(), value.to_string()));
             }
             _ => {
-                return Err(format!(
-                    "unrecognised argument: {}",
-                    crate::log::arg_label(arg)
-                ))
+                let label = crate::log::arg_label(arg);
+                return Err(i18n::t_fmt(
+                    "setup.args.unrecognised_argument",
+                    &[("arg", &label)],
+                ));
             }
         }
+        i += 1;
     }
     Ok(out)
 }
@@ -185,5 +247,75 @@ mod tests {
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn lang_flag_parses_separate_and_equals_forms() {
+        assert_eq!(p(&["--lang", "en"]).unwrap().lang, Some(Lang::En));
+        assert_eq!(p(&["--lang=en"]).unwrap().lang, Some(Lang::En));
+        assert_eq!(p(&["/lang=es"]).unwrap().lang, Some(Lang::Es));
+        assert_eq!(p(&["-lang", "EN"]).unwrap().lang, Some(Lang::En));
+        assert_eq!(p(&[]).unwrap().lang, None);
+    }
+
+    #[test]
+    fn invalid_or_missing_lang_is_ignored_without_failing_startup() {
+        for args in [
+            &["--lang", "fr"][..],
+            &["--lang=fr"],
+            &["--lang=12"],
+            &["--lang"],
+        ] {
+            let parsed = p(args).unwrap();
+            assert_eq!(parsed.lang, None, "{args:?}");
+            assert!(!parsed.quiet);
+        }
+        let parsed = p(&["--lang", "fr", "/quiet", "SQL_HOST=db1"]).unwrap();
+        assert_eq!(parsed.lang, None);
+        assert!(parsed.quiet);
+        assert_eq!(parsed.overrides, vec![("SQL_HOST".into(), "db1".into())]);
+        let parsed = p(&["--lang", "/quiet"]).unwrap();
+        assert_eq!(parsed.lang, None);
+        assert!(parsed.quiet);
+    }
+
+    #[test]
+    fn lang_precedence_is_flag_then_env_then_spanish() {
+        assert_eq!(resolve_language(Some("en"), Some("es")), Lang::En);
+        assert_eq!(resolve_language(Some("es"), Some("en")), Lang::Es);
+        assert_eq!(resolve_language(None, Some("en")), Lang::En);
+        assert_eq!(resolve_language(Some("fr"), Some("en")), Lang::En);
+        assert_eq!(resolve_language(None, Some("fr")), Lang::Es);
+        assert_eq!(resolve_language(None, None), Lang::Es);
+    }
+
+    #[test]
+    fn language_flag_reads_first_value_from_raw_argv() {
+        assert_eq!(language_flag(&v(&["--lang", "en"])), Some("en".into()));
+        assert_eq!(
+            language_flag(&v(&["--lang=es", "--quiet"])),
+            Some("es".into())
+        );
+        assert_eq!(language_flag(&v(&["--lang", "fr"])), Some("fr".into()));
+        assert_eq!(language_flag(&v(&["--lang"])), None);
+        assert_eq!(language_flag(&v(&["--lang", "/quiet"])), None);
+        assert_eq!(language_flag(&v(&["/quiet"])), None);
+    }
+
+    #[test]
+    fn help_usage_documents_language_selection_and_switches_language() {
+        let _locale = crate::test_locale(Lang::Es);
+        let spanish = usage();
+        assert!(spanish.contains("Uso:"), "{spanish}");
+        assert!(spanish.contains("--lang"), "{spanish}");
+        assert!(spanish.contains("SQLAUDIT_LANG"), "{spanish}");
+        assert!(p(&["--help"]).unwrap().help);
+
+        crate::apply_language(Lang::En);
+        let english = usage();
+        assert!(english.contains("Usage:"), "{english}");
+        assert!(english.contains("--lang"), "{english}");
+        assert!(english.contains("SQLAUDIT_LANG"), "{english}");
+        assert!(!english.contains("Uso:"), "{english}");
     }
 }

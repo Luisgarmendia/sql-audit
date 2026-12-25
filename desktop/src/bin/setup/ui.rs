@@ -11,6 +11,8 @@ use gpui::{
 };
 use gpui_platform::application;
 
+use sql_audit_desktop::i18n;
+
 use crate::conf::Conf;
 use crate::core::{self, Session};
 use crate::discovery::{self, Discovery};
@@ -47,7 +49,7 @@ pub fn run(prepared: Result<Session, String>, install_dir: PathBuf) {
         Err(e) => (None, Some(e)),
     };
     let dir = session.as_ref().map(|s| s.dir.clone());
-    log::info("mode: wizard");
+    log::info(i18n::t("setup.ui.mode_wizard"));
     application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -62,7 +64,7 @@ pub fn run(prepared: Result<Session, String>, install_dir: PathBuf) {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: titlebar::titlebar_options("SQL Audit Platform Agent Setup"),
+                titlebar: titlebar::titlebar_options(i18n::t("setup.ui.window_title")),
                 window_decorations: Some(WindowDecorations::Client),
                 window_min_size: Some(size(px(640.0), px(480.0))),
                 focus: true,
@@ -79,7 +81,10 @@ pub fn run(prepared: Result<Session, String>, install_dir: PathBuf) {
     });
     // The extracted payload holds the client key: never leave it behind.
     if let Some(dir) = dir {
-        log::info(format!("removing temp payload dir {}", dir.display()));
+        log::info(i18n::t_fmt(
+            "setup.ui.removing_temp_payload",
+            &[("dir", &dir.display().to_string())],
+        ));
         let _ = std::fs::remove_dir_all(dir);
     }
 }
@@ -155,13 +160,13 @@ impl Form {
     fn validate_with_audit(&self, audit: String) -> Result<(), String> {
         self.validate_connection()?;
         if audit.trim().is_empty() {
-            return Err("Audit path is required".into());
+            return Err(i18n::t("setup.ui.audit_path_required").to_string());
         }
         if !self.cats.iter().any(|c| *c) {
-            return Err("Select at least one category".into());
+            return Err(i18n::t("setup.ui.select_category").to_string());
         }
         if !self.poll.trim().is_empty() && self.poll.trim().parse::<u32>().is_err() {
-            return Err("Poll seconds must be a number".into());
+            return Err(i18n::t("setup.ui.poll_number").to_string());
         }
         Ok(())
     }
@@ -169,13 +174,13 @@ impl Form {
     /// The SQL connection fields only: discovery needs a connection but no audit path.
     fn validate_connection(&self) -> Result<(), String> {
         if self.host.trim().is_empty() {
-            return Err("SQL host is required".into());
+            return Err(i18n::t("setup.ui.sql_host_required").to_string());
         }
         if self.port.trim().parse::<u16>().is_err() {
-            return Err("SQL port must be a number between 0 and 65535".into());
+            return Err(i18n::t("setup.ui.sql_port_number").to_string());
         }
         if self.sql_auth && self.user.trim().is_empty() {
-            return Err("SQL login requires a user".into());
+            return Err(i18n::t("setup.ui.sql_user_required").to_string());
         }
         Ok(())
     }
@@ -362,7 +367,7 @@ impl Wizard {
                 }
                 let audit = conf.get("AUDIT_PATH").unwrap_or_default();
                 if let Err(e) = self.form.validate_with_audit(audit.clone()) {
-                    log::warn(format!("configuration invalid: {e}"));
+                    log::warn(i18n::t_fmt("setup.ui.config_invalid", &[("error", &e)]));
                     self.error = Some(e);
                 } else {
                     self.error = None;
@@ -371,7 +376,7 @@ impl Wizard {
                     let saved = self.session.as_ref().map(|s| s.save_conf(&self.conf));
                     match saved {
                         Some(Ok(())) => {
-                            log::info("saved agent.conf");
+                            log::info(i18n::t("setup.ui.saved_conf"));
                             core::log_config(&self.conf);
                             self.step = Step::Check;
                             self.start_job(true, cx);
@@ -437,14 +442,14 @@ impl Wizard {
             });
             let summary = if check {
                 if ok {
-                    "[OK] pre-install check passed".to_string()
+                    i18n::t("setup.ui.check_passed_line").to_string()
                 } else {
-                    "[FAIL] pre-install check failed".to_string()
+                    i18n::t("setup.ui.check_failed_line").to_string()
                 }
             } else if ok {
-                "[OK] result: success".to_string()
+                i18n::t("setup.ui.result_success_line").to_string()
             } else {
-                "[FAIL] result: failed".to_string()
+                i18n::t("setup.ui.result_failed_line").to_string()
             };
             log::append_raw(&summary);
             let _ = line_tx.send(Msg::Line(summary));
@@ -538,7 +543,10 @@ impl Wizard {
                         this.discovering = false;
                         match result {
                             Ok(audits) => {
-                                log::ok(format!("audit discovery: {} audit(s)", audits.len()));
+                                log::ok(i18n::t_fmt(
+                                    "setup.ui.discovery_count_log",
+                                    &[("count", &audits.len().to_string())],
+                                ));
                                 this.discovery = Some(Discovery::new(audits));
                                 this.discovery_error = None;
                                 if let Some(value) =
@@ -561,7 +569,7 @@ impl Wizard {
                     let _ = this.update(cx, |this, cx| {
                         this.discovering = false;
                         this.discovery_error =
-                            Some("El descubrimiento se interrumpió.".to_string());
+                            Some(i18n::t("setup.ui.discovery_interrupted").to_string());
                         cx.notify();
                     });
                     break;
@@ -817,22 +825,23 @@ impl Wizard {
 
     fn render_welcome(&self) -> Div {
         let get = |k: &str| self.conf.get(k).unwrap_or_else(|| "—".into());
+        let service = core::service_label(core::instance_id_of(&self.conf).as_deref());
+        let dir = self.install_dir.display().to_string();
         div()
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .child(heading("Welcome"))
-            .child(div().text_color(rgb(MUTED)).child(format!(
-                "This wizard installs the SQL Audit Platform Agent of this instance as its own Windows service ({}) in {}. Other instances on this host keep their own service and directory.",
-                core::service_label(core::instance_id_of(&self.conf).as_deref()),
-                self.install_dir.display(),
+            .child(heading(i18n::t("setup.ui.welcome_heading")))
+            .child(div().text_color(rgb(MUTED)).child(i18n::t_fmt(
+                "setup.ui.welcome_text",
+                &[("service", &service), ("dir", &dir)],
             )))
-            .child(kv("Instance id", get("INSTANCE_ID")))
-            .child(kv("Control plane", get("CONTROLD_ADDR")))
+            .child(kv(i18n::t("setup.ui.instance_id"), get("INSTANCE_ID")))
+            .child(kv(i18n::t("setup.ui.control_plane"), get("CONTROLD_ADDR")))
             .child(
                 div()
                     .text_color(rgb(FAINT))
-                    .child("Press Next to review the SQL Server connection settings."),
+                    .child(i18n::t("setup.ui.welcome_press_next")),
             )
     }
 
@@ -842,42 +851,48 @@ impl Wizard {
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(heading("Configuration"))
-            .child(self.text_field("SQL host", Item::Host, cx))
-            .child(self.text_field("SQL port", Item::Port, cx))
+            .child(heading(i18n::t("setup.ui.config_heading")))
+            .child(self.text_field(i18n::t("setup.ui.sql_host"), Item::Host, cx))
+            .child(self.text_field(i18n::t("setup.ui.sql_port"), Item::Port, cx))
             .child(
                 self.row(
-                    "Authentication",
+                    i18n::t("setup.ui.authentication"),
                     div()
-                        .child(
-                            self.option(Item::Auth, "Windows", !f.sql_auth, true, cx, |w| {
-                                w.form.sql_auth = false
-                            }),
-                        )
-                        .child(
-                            self.option(Item::Auth, "SQL login", f.sql_auth, true, cx, |w| {
-                                w.form.sql_auth = true
-                            }),
-                        ),
+                        .child(self.option(
+                            Item::Auth,
+                            i18n::t("setup.ui.windows_auth"),
+                            !f.sql_auth,
+                            true,
+                            cx,
+                            |w| w.form.sql_auth = false,
+                        ))
+                        .child(self.option(
+                            Item::Auth,
+                            i18n::t("setup.ui.sql_login"),
+                            f.sql_auth,
+                            true,
+                            cx,
+                            |w| w.form.sql_auth = true,
+                        )),
                 ),
             );
         if f.sql_auth {
             col = col
-                .child(self.text_field("User", Item::User, cx))
-                .child(self.text_field("Password", Item::Password, cx));
+                .child(self.text_field(i18n::t("setup.ui.user"), Item::User, cx))
+                .child(self.text_field(i18n::t("setup.ui.password"), Item::Password, cx));
         } else {
             col = col.child(
                 div()
                     .text_color(rgb(WARN))
-                    .child("The service runs as LocalSystem — grant NT AUTHORITY\\SYSTEM access in SQL Server or use a SQL login."),
+                    .child(i18n::t("setup.ui.local_system_warning")),
             );
         }
         col = col
             .child(self.row(
-                "Certificate",
+                i18n::t("setup.ui.certificate"),
                 div().child(self.option(
                     Item::Trust,
-                    "Trust server certificate",
+                    i18n::t("setup.ui.trust_server_cert"),
                     f.trust,
                     false,
                     cx,
@@ -885,12 +900,19 @@ impl Wizard {
                 )),
             ))
             .child(self.render_discovery(cx))
-            .child(self.text_field("Audit path", Item::Audit, cx));
+            .child(self.text_field(i18n::t("setup.ui.audit_path"), Item::Audit, cx));
         let mut cats = div();
         for (i, name) in CATEGORIES.iter().enumerate() {
+            let label = match *name {
+                "login" => i18n::t("setup.ui.category_login"),
+                "permission" => i18n::t("setup.ui.category_permission"),
+                "ddl" => i18n::t("setup.ui.category_ddl"),
+                "dml" => i18n::t("setup.ui.category_dml"),
+                _ => i18n::t("setup.ui.category_admin"),
+            };
             cats = cats.child(self.option(
                 Item::Cat(i),
-                name,
+                label,
                 f.cats[i],
                 false,
                 cx,
@@ -903,19 +925,22 @@ impl Wizard {
                 },
             ));
         }
-        col.child(self.row("Categories", cats))
+        col.child(self.row(i18n::t("setup.ui.categories"), cats))
             .child(
                 self.row(
-                    "Start from",
+                    i18n::t("setup.ui.start_from"),
                     div()
-                        .child(
-                            self.option(Item::Start, "now", !f.from_beginning, true, cx, |w| {
-                                w.form.from_beginning = false
-                            }),
-                        )
                         .child(self.option(
                             Item::Start,
-                            "beginning",
+                            i18n::t("setup.ui.start_now"),
+                            !f.from_beginning,
+                            true,
+                            cx,
+                            |w| w.form.from_beginning = false,
+                        ))
+                        .child(self.option(
+                            Item::Start,
+                            i18n::t("setup.ui.start_beginning"),
                             f.from_beginning,
                             true,
                             cx,
@@ -923,7 +948,7 @@ impl Wizard {
                         )),
                 ),
             )
-            .child(self.text_field("Poll seconds", Item::Poll, cx))
+            .child(self.text_field(i18n::t("setup.ui.poll_seconds"), Item::Poll, cx))
     }
 
     fn render_discovery(&self, cx: &mut Context<Self>) -> Div {
@@ -938,7 +963,7 @@ impl Wizard {
             .child(
                 div()
                     .text_color(rgb(ACCENT))
-                    .child("Descubrir rutas de auditoría"),
+                    .child(i18n::t("setup.ui.discovery_title")),
             )
             .child(
                 div()
@@ -948,9 +973,9 @@ impl Wizard {
                     .gap(px(8.0))
                     .child(self.button(
                         if self.discovering {
-                            "Descubriendo…"
+                            i18n::t("setup.ui.discovery_button_busy")
                         } else {
-                            "Descubrir rutas"
+                            i18n::t("setup.ui.discovery_button")
                         },
                         !self.discovering,
                         false,
@@ -960,7 +985,7 @@ impl Wizard {
                     .child(
                         div()
                             .text_color(rgb(FAINT))
-                            .child("Solo lectura: no se modifica SQL Server."),
+                            .child(i18n::t("setup.ui.discovery_readonly")),
                     ),
             );
         if let Some(error) = &self.discovery_error {
@@ -968,13 +993,13 @@ impl Wizard {
         }
         if let Some(discovery) = &self.discovery {
             section = section
-                .child(div().text_color(rgb(MUTED)).child(format!(
-                    "{} auditorías encontradas.",
-                    discovery.audits().len()
+                .child(div().text_color(rgb(MUTED)).child(i18n::t_fmt(
+                    "setup.ui.discovery_found",
+                    &[("count", &discovery.audits().len().to_string())],
                 )))
                 .child(self.option(
                     Item::AutoDetect,
-                    "Detectar nuevas rutas automáticamente",
+                    i18n::t("setup.ui.discovery_auto_detect"),
                     discovery.auto_detect(),
                     false,
                     cx,
@@ -985,8 +1010,16 @@ impl Wizard {
                         .flex()
                         .flex_row()
                         .gap(px(6.0))
-                        .child(self.chip(Item::SelectAll, "Todas", cx))
-                        .child(self.chip(Item::SelectNone, "Ninguna", cx)),
+                        .child(self.chip(
+                            Item::SelectAll,
+                            i18n::t("setup.ui.discovery_select_all"),
+                            cx,
+                        ))
+                        .child(self.chip(
+                            Item::SelectNone,
+                            i18n::t("setup.ui.discovery_select_none"),
+                            cx,
+                        )),
                 );
             let mut rows = div()
                 .id("audit-rows")
@@ -999,15 +1032,18 @@ impl Wizard {
                 .track_scroll(&self.discovery_scroll);
             for (index, audit) in discovery.audits().iter().enumerate() {
                 if audit.file_audit {
-                    let label = format!(
-                        "{} · {} · {}",
-                        audit.audit_name,
-                        audit.path,
-                        if audit.enabled {
-                            "habilitada"
-                        } else {
-                            "deshabilitada"
-                        }
+                    let state = if audit.enabled {
+                        i18n::t("setup.ui.discovery_enabled")
+                    } else {
+                        i18n::t("setup.ui.discovery_disabled")
+                    };
+                    let label = i18n::t_fmt(
+                        "setup.ui.discovery_audit_row",
+                        &[
+                            ("name", &audit.audit_name),
+                            ("path", &audit.path),
+                            ("state", state),
+                        ],
                     );
                     // Long paths truncate with an ellipsis instead of widening the row.
                     rows = rows.child(
@@ -1026,20 +1062,24 @@ impl Wizard {
                     );
                 } else {
                     rows = rows.child(div().px(px(8.0)).py(px(3.0)).text_color(rgb(FAINT)).child(
-                        format!(
-                            "[-] {} · log de aplicación/seguridad: no soportado",
-                            audit.audit_name
+                        i18n::t_fmt(
+                            "setup.ui.discovery_unsupported",
+                            &[("name", &audit.audit_name)],
                         ),
                     ));
                 }
             }
-            section = section.child(rows).child(div().text_color(rgb(FAINT)).child(
-                if discovery.auto_detect() {
-                    "Se guardará AUDIT_PATH=AUTO; las auditorías no seleccionadas se añadirán a AUDIT_EXCLUDE."
-                } else {
-                    "Se guardará AUDIT_PATH con las rutas seleccionadas separadas por ;."
-                },
-            ));
+            section = section
+                .child(rows)
+                .child(
+                    div()
+                        .text_color(rgb(FAINT))
+                        .child(if discovery.auto_detect() {
+                            i18n::t("setup.ui.discovery_save_auto")
+                        } else {
+                            i18n::t("setup.ui.discovery_save_explicit")
+                        }),
+                );
         }
         section
     }
@@ -1070,14 +1110,20 @@ impl Wizard {
 
     fn log_row(&self, cx: &mut Context<Self>) -> Div {
         self.row(
-            "Log file",
+            i18n::t("setup.ui.log_file"),
             div()
                 .child(
                     div()
                         .text_color(rgb(TEXT))
                         .child(log::display_log_path().display().to_string()),
                 )
-                .child(self.button("Open log", true, false, cx, open_log_action)),
+                .child(self.button(
+                    i18n::t("setup.ui.open_log"),
+                    true,
+                    false,
+                    cx,
+                    open_log_action,
+                )),
         )
     }
 
@@ -1089,7 +1135,7 @@ impl Wizard {
         cx: &mut Context<Self>,
     ) -> Div {
         let (text, color) = if self.running {
-            ("Running…", MUTED)
+            (i18n::t("setup.ui.running"), MUTED)
         } else if self.success {
             (ok_text, OK)
         } else {
@@ -1109,23 +1155,29 @@ impl Wizard {
     }
 
     fn render_done(&self, cx: &mut Context<Self>) -> Div {
+        let instance = core::instance_id_of(&self.conf).unwrap_or_default();
+        let dir = self.install_dir.display().to_string();
+        let uninstall_hint = i18n::t_fmt(
+            "setup.ui.uninstall_hint",
+            &[("instance", &instance), ("dir", &dir)],
+        );
         div()
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .child(heading("Done"))
-            .child(div().text_color(rgb(OK)).child("The SQL Audit agent is installed and running."))
+            .child(heading(i18n::t("setup.ui.done_heading")))
+            .child(
+                div()
+                    .text_color(rgb(OK))
+                    .child(i18n::t("setup.ui.installed_running")),
+            )
             .child(kv(
-                "Service name",
+                i18n::t("setup.ui.service_name"),
                 core::service_label(core::instance_id_of(&self.conf).as_deref()),
             ))
-            .child(kv("Installed to", self.install_dir.display().to_string()))
+            .child(kv(i18n::t("setup.ui.installed_to"), dir))
             .child(self.log_row(cx))
-            .child(div().text_color(rgb(MUTED)).child(format!(
-                "To uninstall, open Settings → Apps → Installed apps (Add/Remove Programs) and remove \"SQL Audit Platform Agent ({})\" from {}.",
-                core::instance_id_of(&self.conf).unwrap_or_default(),
-                self.install_dir.display()
-            )))
+            .child(div().text_color(rgb(MUTED)).child(uninstall_hint))
     }
 }
 
@@ -1157,7 +1209,7 @@ fn kv(key: &'static str, value: String) -> Div {
 
 impl Render for Wizard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let bar = titlebar::titlebar("SQL Audit · agent setup", false, window, |window, _| {
+        let bar = titlebar::titlebar(i18n::t("setup.ui.titlebar"), false, window, |window, _| {
             window.remove_window()
         });
         let confirm = self.confirm_close.then(|| {
@@ -1176,27 +1228,39 @@ impl Render for Wizard {
                     div()
                         .flex_1()
                         .text_color(rgb(WARN))
-                        .child("Installation is running. Close anyway?"),
+                        .child(i18n::t("setup.ui.confirm_close")),
                 )
-                .child(self.button("Keep installing", true, true, cx, |w, cx| {
-                    w.confirm_close = false;
-                    cx.notify();
-                }))
-                .child(self.button("Close anyway", true, false, cx, |_, cx| cx.quit()))
+                .child(self.button(
+                    i18n::t("setup.ui.keep_installing"),
+                    true,
+                    true,
+                    cx,
+                    |w, cx| {
+                        w.confirm_close = false;
+                        cx.notify();
+                    },
+                ))
+                .child(self.button(
+                    i18n::t("setup.ui.close_anyway"),
+                    true,
+                    false,
+                    cx,
+                    |_, cx| cx.quit(),
+                ))
         });
         let body = match self.step {
             Step::Welcome => self.render_welcome(),
             Step::Config => self.render_config(cx),
             Step::Check => self.render_job(
-                "Check",
-                "All checks passed. Press Next to install.",
-                "Some checks failed. Press Back to fix the configuration.",
+                i18n::t("setup.ui.check_title"),
+                i18n::t("setup.ui.check_ok"),
+                i18n::t("setup.ui.check_fail"),
                 cx,
             ),
             Step::Install => self.render_job(
-                "Install",
-                "Installation finished. Press Next.",
-                "Installation failed. See the output above.",
+                i18n::t("setup.ui.install_title"),
+                i18n::t("setup.ui.install_ok"),
+                i18n::t("setup.ui.install_fail"),
                 cx,
             ),
             Step::Done => self.render_done(cx),
@@ -1204,11 +1268,13 @@ impl Render for Wizard {
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
-                .child(heading("SQL Audit Platform Agent Setup"))
+                .child(heading(i18n::t("setup.ui.fatal_title")))
                 .child(
-                    div()
-                        .text_color(rgb(FAIL))
-                        .child(self.error.clone().unwrap_or_else(|| "setup failed".into())),
+                    div().text_color(rgb(FAIL)).child(
+                        self.error
+                            .clone()
+                            .unwrap_or_else(|| i18n::t("setup.ui.setup_failed").to_string()),
+                    ),
                 )
                 .child(self.log_row(cx)),
         };
@@ -1225,9 +1291,15 @@ impl Render for Wizard {
             .bg(rgb(BG2));
         if !fatal && self.step != Step::Done {
             footer = footer
-                .child(self.button("Cancel", !self.running, false, cx, |w, cx| w.cancel(cx)))
                 .child(self.button(
-                    "Back",
+                    i18n::t("setup.ui.cancel"),
+                    !self.running,
+                    false,
+                    cx,
+                    |w, cx| w.cancel(cx),
+                ))
+                .child(self.button(
+                    i18n::t("setup.ui.back"),
                     self.can_back() && !self.running,
                     false,
                     cx,
@@ -1235,7 +1307,11 @@ impl Render for Wizard {
                 ));
         }
         footer = footer.child(self.button(
-            if last { "Close" } else { "Next" },
+            if last {
+                i18n::t("setup.ui.close")
+            } else {
+                i18n::t("setup.ui.next")
+            },
             self.can_next(),
             true,
             cx,
@@ -1357,5 +1433,108 @@ mod tests {
             crate::core::DEFAULT_INSTALL_ROOT,
             "/opt/sql-audit-platform/agent"
         );
+    }
+
+    #[test]
+    fn discovery_block_copy_is_spanish_by_default_and_english_in_english_mode() {
+        use sql_audit_desktop::i18n::Lang;
+
+        let _locale = crate::test_locale(Lang::Es);
+        assert_eq!(
+            i18n::t("setup.ui.discovery_title"),
+            "Descubrir rutas de auditoría"
+        );
+        assert_eq!(i18n::t("setup.ui.discovery_button"), "Descubrir rutas");
+        assert_eq!(i18n::t("setup.ui.discovery_button_busy"), "Descubriendo…");
+        assert_eq!(
+            i18n::t("setup.ui.discovery_readonly"),
+            "Solo lectura: no se modifica SQL Server."
+        );
+        assert_eq!(i18n::t("setup.ui.discovery_enabled"), "habilitada");
+        assert_eq!(i18n::t("setup.ui.discovery_disabled"), "deshabilitada");
+        assert_eq!(i18n::t("setup.ui.discovery_select_all"), "Todas");
+        assert_eq!(i18n::t("setup.ui.discovery_select_none"), "Ninguna");
+        assert_eq!(
+            i18n::t("setup.ui.discovery_interrupted"),
+            "El descubrimiento se interrumpió."
+        );
+        assert_eq!(
+            i18n::t_fmt("setup.ui.discovery_found", &[("count", "2")]),
+            "2 auditorías encontradas."
+        );
+        assert_eq!(
+            i18n::t_fmt("setup.ui.discovery_unsupported", &[("name", "AppLog")]),
+            "[-] AppLog · log de aplicación/seguridad: no soportado"
+        );
+        assert_eq!(
+            i18n::t("setup.ui.discovery_save_explicit"),
+            "Se guardará AUDIT_PATH con las rutas seleccionadas separadas por ;."
+        );
+
+        crate::apply_language(Lang::En);
+        assert_eq!(i18n::t("setup.ui.discovery_title"), "Discover audit paths");
+        assert_eq!(i18n::t("setup.ui.discovery_button"), "Discover paths");
+        assert_eq!(i18n::t("setup.ui.discovery_button_busy"), "Discovering…");
+        assert_eq!(
+            i18n::t("setup.ui.discovery_readonly"),
+            "Read-only: SQL Server is not modified."
+        );
+        assert_eq!(i18n::t("setup.ui.discovery_enabled"), "enabled");
+        assert_eq!(i18n::t("setup.ui.discovery_disabled"), "disabled");
+        assert_eq!(i18n::t("setup.ui.discovery_select_all"), "All");
+        assert_eq!(i18n::t("setup.ui.discovery_select_none"), "None");
+        assert_eq!(
+            i18n::t("setup.ui.discovery_interrupted"),
+            "Discovery was interrupted."
+        );
+        assert_eq!(
+            i18n::t_fmt("setup.ui.discovery_found", &[("count", "2")]),
+            "2 audits found."
+        );
+        assert_eq!(
+            i18n::t_fmt("setup.ui.discovery_unsupported", &[("name", "AppLog")]),
+            "[-] AppLog · application/security log: not supported"
+        );
+        assert_eq!(
+            i18n::t("setup.ui.discovery_save_auto"),
+            "AUDIT_PATH=AUTO will be saved; unselected audits will be added to AUDIT_EXCLUDE."
+        );
+        assert_eq!(
+            i18n::t("setup.ui.discovery_save_explicit"),
+            "AUDIT_PATH will be saved with the selected paths separated by ;."
+        );
+        let spanish = [
+            "Descubrir",
+            "Descubriendo",
+            "auditorías",
+            "habilitada",
+            "deshabilitada",
+            "Se guardará",
+            "aplicación",
+            "Solo lectura",
+            "interrumpió",
+            "Todas",
+            "Ninguna",
+        ];
+        for key in [
+            "setup.ui.discovery_title",
+            "setup.ui.discovery_button",
+            "setup.ui.discovery_button_busy",
+            "setup.ui.discovery_readonly",
+            "setup.ui.discovery_auto_detect",
+            "setup.ui.discovery_select_all",
+            "setup.ui.discovery_select_none",
+            "setup.ui.discovery_enabled",
+            "setup.ui.discovery_disabled",
+            "setup.ui.discovery_unsupported",
+            "setup.ui.discovery_save_auto",
+            "setup.ui.discovery_save_explicit",
+            "setup.ui.discovery_interrupted",
+        ] {
+            let text = i18n::t(key);
+            for word in spanish {
+                assert!(!text.contains(word), "{key}: {text}");
+            }
+        }
     }
 }

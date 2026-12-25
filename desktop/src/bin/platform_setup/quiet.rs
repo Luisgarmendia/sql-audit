@@ -1,5 +1,7 @@
 //! Unattended install/uninstall: log to %TEMP%\sqlaudit-platform-setup.log.
 
+use sql_audit_desktop::i18n;
+
 use crate::args::Args;
 use crate::core;
 use crate::log;
@@ -11,7 +13,13 @@ pub fn log_error(message: &str) {
 
 fn fail(message: &str) {
     log::fail(message);
-    eprintln!("sqlaudit-platform-setup: {message}");
+    eprintln!(
+        "{}",
+        i18n::t_fmt(
+            "platform_setup.quiet.prefixed_error",
+            &[("message", message)]
+        )
+    );
 }
 
 fn run_install_inner(cfg: &InstallConfig) -> i32 {
@@ -28,19 +36,31 @@ fn run_install_inner(cfg: &InstallConfig) -> i32 {
     };
     let mut sink = |line: String| log::append_raw(&line);
     let result = core::install(&session, cfg, &mut sink);
-    log::info(format!(
-        "removing temp payload dir {}",
-        session.dir.display()
+    log::info(i18n::t_fmt(
+        "platform_setup.quiet.removing_temp_payload",
+        &[("dir", &session.dir.display().to_string())],
     ));
     session.cleanup();
     match result {
         Ok(info) => {
-            log::ok(format!("console URL: {}", info.console_url));
-            log::ok(format!("admin token: {}", info.token_path.display()));
+            log::ok(i18n::t_fmt(
+                "platform_setup.quiet.console_url",
+                &[("url", &info.console_url)],
+            ));
+            log::ok(i18n::t_fmt(
+                "platform_setup.quiet.admin_token",
+                &[("path", &info.token_path.display().to_string())],
+            ));
             if cfg.launch {
                 match core::launch_console(&cfg.install_dir) {
-                    Ok(()) => log::ok(format!("launched {}", cfg.desktop_exe().display())),
-                    Err(e) => log::warn(format!("could not launch console: {e}")),
+                    Ok(()) => log::ok(i18n::t_fmt(
+                        "platform_setup.quiet.launched",
+                        &[("path", &cfg.desktop_exe().display().to_string())],
+                    )),
+                    Err(e) => log::warn(i18n::t_fmt(
+                        "platform_setup.quiet.launch_failed",
+                        &[("error", &e)],
+                    )),
                 }
             }
             0
@@ -55,13 +75,13 @@ fn run_install_inner(cfg: &InstallConfig) -> i32 {
 /// Returns the process exit code (0 = installed and running).
 pub fn run_install(args: &Args) -> i32 {
     let cfg = InstallConfig::from_args(args);
-    log::info("mode: /quiet install");
+    log::info(i18n::t("platform_setup.quiet.mode_install"));
     core::log_install_config(&cfg);
     let code = run_install_inner(&cfg);
     if code == 0 {
-        log::ok("result: success");
+        log::ok(i18n::t("platform_setup.quiet.result_success"));
     } else {
-        log::fail("result: failed");
+        log::fail(i18n::t("platform_setup.quiet.result_failed"));
     }
     core::persist_platform_log(&cfg.data_dir);
     code
@@ -85,13 +105,13 @@ fn run_uninstall_inner(cfg: &UninstallConfig) -> i32 {
 /// Returns the process exit code (0 = uninstalled).
 pub fn run_uninstall(args: &Args) -> i32 {
     let cfg = UninstallConfig::from_args(args);
-    log::info("mode: /quiet /uninstall");
+    log::info(i18n::t("platform_setup.quiet.mode_uninstall"));
     core::log_uninstall_config(&cfg);
     let code = run_uninstall_inner(&cfg);
     if code == 0 {
-        log::ok("result: success");
+        log::ok(i18n::t("platform_setup.quiet.result_success"));
     } else {
-        log::fail("result: failed");
+        log::fail(i18n::t("platform_setup.quiet.result_failed"));
     }
     code
 }

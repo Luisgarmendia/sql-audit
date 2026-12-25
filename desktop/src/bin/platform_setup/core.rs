@@ -6,6 +6,8 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use sql_audit_desktop::i18n;
+
 use crate::log;
 use crate::payload;
 use crate::plan::{
@@ -42,27 +44,32 @@ pub fn no_elevate() -> bool {
 
 /// Extracts the payload appended to this executable into a fresh temp dir.
 pub fn log_install_config(cfg: &InstallConfig) {
-    log::info(format!(
-        "config: HTTP_ADDR={} GRPC_ADDR={} INSTALL_DIR={} DATA_DIR={} ADVERTISE_ADDR={} LAUNCH={}",
-        cfg.http_addr,
-        cfg.grpc_addr,
-        cfg.install_dir.display(),
-        cfg.data_dir.display(),
-        if cfg.advertise_addr.is_empty() {
-            "<empty>"
-        } else {
-            cfg.advertise_addr.as_str()
-        },
-        if cfg.launch { "1" } else { "0" }
+    let advertise = if cfg.advertise_addr.is_empty() {
+        "<empty>"
+    } else {
+        cfg.advertise_addr.as_str()
+    };
+    log::info(i18n::t_fmt(
+        "platform_setup.core.config_install",
+        &[
+            ("http", &cfg.http_addr),
+            ("grpc", &cfg.grpc_addr),
+            ("install", &cfg.install_dir.display().to_string()),
+            ("data", &cfg.data_dir.display().to_string()),
+            ("advertise", advertise),
+            ("launch", if cfg.launch { "1" } else { "0" }),
+        ],
     ));
 }
 
 pub fn log_uninstall_config(cfg: &UninstallConfig) {
-    log::info(format!(
-        "config: INSTALL_DIR={} DATA_DIR={} KEEP_DATA={}",
-        cfg.install_dir.display(),
-        cfg.data_dir.display(),
-        if cfg.keep_data { "1" } else { "0" }
+    log::info(i18n::t_fmt(
+        "platform_setup.core.config_uninstall",
+        &[
+            ("install", &cfg.install_dir.display().to_string()),
+            ("data", &cfg.data_dir.display().to_string()),
+            ("keep", if cfg.keep_data { "1" } else { "0" }),
+        ],
     ));
 }
 
@@ -78,10 +85,16 @@ pub fn persist_platform_log(data_dir: &Path) {
 pub fn prepare() -> Result<Session, String> {
     let zip = payload::read_own_payload().map_err(|e| {
         let msg = e.to_string();
-        log::fail(format!("payload read failed: {msg}"));
+        log::fail(i18n::t_fmt(
+            "platform_setup.core.payload_read_failed",
+            &[("message", &msg)],
+        ));
         msg
     })?;
-    log::info(format!("payload: {} bytes", zip.len()));
+    log::info(i18n::t_fmt(
+        "platform_setup.core.payload_bytes",
+        &[("bytes", &zip.len().to_string())],
+    ));
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -91,11 +104,17 @@ pub fn prepare() -> Result<Session, String> {
         std::process::id()
     ));
     std::fs::create_dir_all(&dir).map_err(|e| {
-        let msg = format!("cannot create temp dir: {e}");
+        let msg = i18n::t_fmt(
+            "platform_setup.core.cannot_create_temp_dir",
+            &[("error", &e.to_string())],
+        );
         log::fail(&msg);
         msg
     })?;
-    log::info(format!("extracting payload to {}", dir.display()));
+    log::info(i18n::t_fmt(
+        "platform_setup.core.extracting_payload",
+        &[("dir", &dir.display().to_string())],
+    ));
     let session = Session { dir };
     if let Err(e) = payload::extract(&zip, &session.dir) {
         session.cleanup();
@@ -103,13 +122,19 @@ pub fn prepare() -> Result<Session, String> {
     }
     for required in [CONTROLD_EXE_NAME, DESKTOP_EXE_NAME, TUI_EXE_NAME] {
         if !session.dir.join(required).is_file() {
-            let msg = format!("payload is missing {required}");
+            let msg = i18n::t_fmt(
+                "platform_setup.core.payload_missing",
+                &[("required", required)],
+            );
             log::fail(&msg);
             session.cleanup();
             return Err(msg);
         }
     }
-    log::ok(format!("payload extracted to {}", session.dir.display()));
+    log::ok(i18n::t_fmt(
+        "platform_setup.core.payload_extracted",
+        &[("dir", &session.dir.display().to_string())],
+    ));
     Ok(session)
 }
 
@@ -117,12 +142,24 @@ pub fn prepare() -> Result<Session, String> {
 pub fn extract_to(dir: &Path) -> Result<(), String> {
     let zip = payload::read_own_payload().map_err(|e| {
         let msg = e.to_string();
-        log::fail(format!("payload read failed: {msg}"));
+        log::fail(i18n::t_fmt(
+            "platform_setup.core.payload_read_failed",
+            &[("message", &msg)],
+        ));
         msg
     })?;
-    log::info(format!("payload: {} bytes", zip.len()));
+    log::info(i18n::t_fmt(
+        "platform_setup.core.payload_bytes",
+        &[("bytes", &zip.len().to_string())],
+    ));
     std::fs::create_dir_all(dir).map_err(|e| {
-        let msg = format!("cannot create {}: {e}", dir.display());
+        let msg = i18n::t_fmt(
+            "platform_setup.core.cannot_create_dir",
+            &[
+                ("dir", &dir.display().to_string()),
+                ("error", &e.to_string()),
+            ],
+        );
         log::fail(&msg);
         msg
     })?;
@@ -132,27 +169,53 @@ pub fn extract_to(dir: &Path) -> Result<(), String> {
 fn copy_file(src: &Path, dst: &Path) -> Result<(), String> {
     if let Some(parent) = dst.parent() {
         if let Err(e) = std::fs::create_dir_all(parent) {
-            let msg = format!("cannot create {}: {e}", parent.display());
-            log::fail(format!(
-                "cannot copy {} -> {}: {msg}",
-                src.display(),
-                dst.display()
+            let msg = i18n::t_fmt(
+                "platform_setup.core.cannot_create_dir",
+                &[
+                    ("dir", &parent.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            );
+            log::fail(i18n::t_fmt(
+                "platform_setup.core.cannot_copy",
+                &[
+                    ("src", &src.display().to_string()),
+                    ("dst", &dst.display().to_string()),
+                    ("message", &msg),
+                ],
             ));
             return Err(msg);
         }
     }
     match std::fs::copy(src, dst) {
         Ok(bytes) => {
-            log::ok(format!(
-                "copied {} -> {} ({bytes} bytes)",
-                src.display(),
-                dst.display()
+            log::ok(i18n::t_fmt(
+                "platform_setup.core.copied",
+                &[
+                    ("src", &src.display().to_string()),
+                    ("dst", &dst.display().to_string()),
+                    ("bytes", &bytes.to_string()),
+                ],
             ));
             Ok(())
         }
         Err(e) => {
-            let msg = format!("cannot copy {} to {}: {e}", src.display(), dst.display());
-            log::fail(format!("{} -> {}: {e}", src.display(), dst.display()));
+            let msg = i18n::t_fmt(
+                "platform_setup.core.cannot_copy_to",
+                &[
+                    ("src", &src.display().to_string()),
+                    ("dst", &dst.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            );
+            log::fail(i18n::t_fmt(
+                "platform_setup.core.copy_failed_log",
+                &[
+                    ("src", &src.display().to_string()),
+                    ("dst", &dst.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            ));
             Err(msg)
         }
     }
@@ -167,9 +230,10 @@ pub fn run_process(
     on_line: &mut dyn FnMut(String),
 ) -> Result<(), String> {
     let program_text = program.display().to_string();
-    on_line(format!(
-        "[CMD] {}",
-        log::command_line(&program_text, args, cwd)
+    let command = log::command_line(&program_text, args, cwd);
+    on_line(i18n::t_fmt(
+        "platform_setup.core.cmd_line",
+        &[("command", &command)],
     ));
     let mut cmd = Command::new(program);
     cmd.args(args)
@@ -187,8 +251,17 @@ pub fn run_process(
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
-            let msg = format!("cannot start {}: {e}", program.display());
-            on_line(format!("[FAIL] {msg}"));
+            let msg = i18n::t_fmt(
+                "platform_setup.core.cannot_start",
+                &[
+                    ("program", &program.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            );
+            on_line(i18n::t_fmt(
+                "platform_setup.core.fail_line",
+                &[("message", &msg)],
+            ));
             return Err(msg);
         }
     };
@@ -212,8 +285,17 @@ pub fn run_process(
     let status = match child.wait() {
         Ok(status) => status,
         Err(e) => {
-            let msg = format!("cannot wait for {}: {e}", program.display());
-            on_line(format!("[FAIL] {msg}"));
+            let msg = i18n::t_fmt(
+                "platform_setup.core.cannot_wait",
+                &[
+                    ("program", &program.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            );
+            on_line(i18n::t_fmt(
+                "platform_setup.core.fail_line",
+                &[("message", &msg)],
+            ));
             return Err(msg);
         }
     };
@@ -223,18 +305,22 @@ pub fn run_process(
         .unwrap_or_else(|| "?".into());
     if !status.success() {
         let sub = args.first().map(String::as_str).unwrap_or("");
-        on_line(format!(
-            "[FAIL] {} exited with code {code}",
-            program.display()
+        on_line(i18n::t_fmt(
+            "platform_setup.core.exited_with_code_fail",
+            &[("program", &program.display().to_string()), ("code", &code)],
         ));
-        return Err(format!(
-            "{} {sub} failed with exit code {code}",
-            program.display()
+        return Err(i18n::t_fmt(
+            "platform_setup.core.process_failed",
+            &[
+                ("program", &program.display().to_string()),
+                ("sub", sub),
+                ("code", &code),
+            ],
         ));
     }
-    on_line(format!(
-        "[OK] {} exited with code {code}",
-        program.display()
+    on_line(i18n::t_fmt(
+        "platform_setup.core.exited_with_code_ok",
+        &[("program", &program.display().to_string()), ("code", &code)],
     ));
     Ok(())
 }
@@ -242,9 +328,9 @@ pub fn run_process(
 fn pump(reader: impl std::io::Read, tx: mpsc::Sender<String>, stream: &'static str) {
     for line in BufReader::new(reader).lines().map_while(Result::ok) {
         let formatted = if stream == "stderr" {
-            format!("[OUT] stderr: {line}")
+            i18n::t_fmt("platform_setup.core.out_stderr", &[("line", &line)])
         } else {
-            format!("[OUT] {line}")
+            i18n::t_fmt("platform_setup.core.out", &[("line", &line)])
         };
         let _ = tx.send(formatted);
     }
@@ -256,31 +342,38 @@ fn wait_for_service_stopped(on_line: &mut dyn FnMut(String)) -> Result<(), Strin
     loop {
         match sys::query_service_status()? {
             None => {
-                on_line(format!(
-                    "[OK] service {} stopped after {:.1}s (service absent)",
-                    plan::SERVICE_NAME,
-                    start.elapsed().as_secs_f64()
+                on_line(i18n::t_fmt(
+                    "platform_setup.core.service_stopped_absent",
+                    &[
+                        ("service", plan::SERVICE_NAME),
+                        ("seconds", &format!("{:.1}", start.elapsed().as_secs_f64())),
+                    ],
                 ));
                 return Ok(());
             }
             Some(status) if status.state == plan::SERVICE_STATE_STOPPED => {
-                on_line(format!(
-                    "[OK] service {} stopped after {:.1}s",
-                    plan::SERVICE_NAME,
-                    start.elapsed().as_secs_f64()
+                on_line(i18n::t_fmt(
+                    "platform_setup.core.service_stopped",
+                    &[
+                        ("service", plan::SERVICE_NAME),
+                        ("seconds", &format!("{:.1}", start.elapsed().as_secs_f64())),
+                    ],
                 ));
                 return Ok(());
             }
             Some(_) => {}
         }
         if Instant::now() >= deadline {
-            let msg = format!(
-                "the {} service did not stop within 20 seconds; stop it manually and run setup again",
-                plan::SERVICE_NAME
+            let msg = i18n::t_fmt(
+                "platform_setup.core.service_stop_timeout",
+                &[("service", plan::SERVICE_NAME)],
             );
-            on_line(format!(
-                "[FAIL] {msg} (waited {:.1}s)",
-                start.elapsed().as_secs_f64()
+            on_line(i18n::t_fmt(
+                "platform_setup.core.service_stop_timeout_line",
+                &[
+                    ("message", &msg),
+                    ("seconds", &format!("{:.1}", start.elapsed().as_secs_f64())),
+                ],
             ));
             return Err(msg);
         }
@@ -301,70 +394,72 @@ fn prepare_existing_install(
     let service = sys::query_service_status()?;
     match plan::service_decision(service.as_ref(), &cfg.install_dir) {
         plan::ServiceDecision::Absent => {
-            on_line(format!(
-                "[INFO] service decision: absent (no existing {} service)",
-                plan::SERVICE_NAME
+            on_line(i18n::t_fmt(
+                "platform_setup.core.service_decision_absent",
+                &[("service", plan::SERVICE_NAME)],
             ));
         }
         plan::ServiceDecision::Foreign { bin_path } => {
-            on_line(format!(
-                "[FAIL] service decision: foreign service {} binPath={bin_path}",
-                plan::SERVICE_NAME
+            on_line(i18n::t_fmt(
+                "platform_setup.core.service_decision_foreign",
+                &[("service", plan::SERVICE_NAME), ("bin", &bin_path)],
             ));
-            return Err(format!(
-                "service {} already exists but its binary is not under {} (binPath: {}); remove or rename the conflicting service first",
-                plan::SERVICE_NAME,
-                cfg.install_dir.display(),
-                bin_path
+            return Err(i18n::t_fmt(
+                "platform_setup.core.service_foreign_error",
+                &[
+                    ("service", plan::SERVICE_NAME),
+                    ("dir", &cfg.install_dir.display().to_string()),
+                    ("bin", &bin_path),
+                ],
             ));
         }
         plan::ServiceDecision::AlreadyStopped => {
             upgraded = true;
-            on_line(format!(
-                "[INFO] service decision: owned service {} is already stopped (binPath: {})",
-                plan::SERVICE_NAME,
-                service.as_ref().map(|s| s.bin_path.as_str()).unwrap_or("")
+            let bin = service.as_ref().map_or("", |s| s.bin_path.as_str());
+            on_line(i18n::t_fmt(
+                "platform_setup.core.service_decision_already_stopped",
+                &[("service", plan::SERVICE_NAME), ("bin", bin)],
             ));
-            on_line(format!(
-                "[OK] existing control plane service {} is already stopped",
-                plan::SERVICE_NAME
+            on_line(i18n::t_fmt(
+                "platform_setup.core.existing_service_already_stopped",
+                &[("service", plan::SERVICE_NAME)],
             ));
         }
         plan::ServiceDecision::WaitStop => {
             upgraded = true;
             service_was_running = true;
-            on_line(format!(
-                "[INFO] service decision: owned service {} stop pending (binPath: {})",
-                plan::SERVICE_NAME,
-                service.as_ref().map(|s| s.bin_path.as_str()).unwrap_or("")
+            let bin = service.as_ref().map_or("", |s| s.bin_path.as_str());
+            on_line(i18n::t_fmt(
+                "platform_setup.core.service_decision_stop_pending",
+                &[("service", plan::SERVICE_NAME), ("bin", bin)],
             ));
-            on_line(format!(
-                "[OK] waiting for existing control plane service {} to stop",
-                plan::SERVICE_NAME
+            on_line(i18n::t_fmt(
+                "platform_setup.core.waiting_service_stop",
+                &[("service", plan::SERVICE_NAME)],
             ));
             wait_for_service_stopped(on_line)?;
-            on_line(format!(
-                "[OK] existing control plane service {} stopped",
-                plan::SERVICE_NAME
+            on_line(i18n::t_fmt(
+                "platform_setup.core.existing_service_stopped",
+                &[("service", plan::SERVICE_NAME)],
             ));
         }
         plan::ServiceDecision::Stop => {
             upgraded = true;
             service_was_running = true;
-            on_line(format!(
-                "[INFO] service decision: owned service {} running (binPath: {}); stopping",
-                plan::SERVICE_NAME,
-                service.as_ref().map(|s| s.bin_path.as_str()).unwrap_or("")
+            let bin = service.as_ref().map_or("", |s| s.bin_path.as_str());
+            on_line(i18n::t_fmt(
+                "platform_setup.core.service_decision_stop",
+                &[("service", plan::SERVICE_NAME), ("bin", bin)],
             ));
-            on_line(format!(
-                "[OK] stopping existing control plane service {}",
-                plan::SERVICE_NAME
+            on_line(i18n::t_fmt(
+                "platform_setup.core.stopping_service",
+                &[("service", plan::SERVICE_NAME)],
             ));
             sys::stop_service()?;
             wait_for_service_stopped(on_line)?;
-            on_line(format!(
-                "[OK] existing control plane service {} stopped",
-                plan::SERVICE_NAME
+            on_line(i18n::t_fmt(
+                "platform_setup.core.existing_service_stopped",
+                &[("service", plan::SERVICE_NAME)],
             ));
         }
     }
@@ -372,17 +467,17 @@ fn prepare_existing_install(
         && (cfg.install_dir.join(CONTROLD_EXE_NAME).is_file()
             || cfg.install_dir.join(DESKTOP_EXE_NAME).is_file())
     {
-        on_line(format!(
-            "[INFO] existing installation files found in {}",
-            cfg.install_dir.display()
+        on_line(i18n::t_fmt(
+            "platform_setup.core.existing_install_files",
+            &[("dir", &cfg.install_dir.display().to_string())],
         ));
         upgraded = true;
     }
     if sys::terminate_desktop()? {
-        on_line("[OK] terminated running sql-audit-desktop.exe".to_string());
+        on_line(i18n::t("platform_setup.core.terminated_desktop").to_string());
         upgrade::wait_for_desktop_exit(ops, on_line)?;
     } else {
-        on_line("[INFO] no running sql-audit-desktop.exe process".to_string());
+        on_line(i18n::t("platform_setup.core.no_running_desktop").to_string());
     }
     Ok(Prepared {
         upgraded,
@@ -413,18 +508,24 @@ fn copy_legacy_contents(
     let entries = match std::fs::read_dir(src) {
         Ok(entries) => entries,
         Err(e) => {
-            on_line(format!(
-                "[WARN] skipped legacy data directory {}: {e}",
-                src.display()
+            on_line(i18n::t_fmt(
+                "platform_setup.core.legacy_skipped_dir",
+                &[
+                    ("path", &src.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
             ));
             stats.skipped += 1;
             return stats;
         }
     };
     if let Err(e) = std::fs::create_dir_all(dst) {
-        on_line(format!(
-            "[WARN] skipped legacy data target {}: {e}",
-            dst.display()
+        on_line(i18n::t_fmt(
+            "platform_setup.core.legacy_skipped_target",
+            &[
+                ("path", &dst.display().to_string()),
+                ("error", &e.to_string()),
+            ],
         ));
         stats.skipped += 1;
         return stats;
@@ -433,9 +534,12 @@ fn copy_legacy_contents(
         let entry = match entry {
             Ok(entry) => entry,
             Err(e) => {
-                on_line(format!(
-                    "[WARN] skipped legacy data entry in {}: {e}",
-                    src.display()
+                on_line(i18n::t_fmt(
+                    "platform_setup.core.legacy_skipped_entry",
+                    &[
+                        ("path", &src.display().to_string()),
+                        ("error", &e.to_string()),
+                    ],
                 ));
                 stats.skipped += 1;
                 continue;
@@ -451,9 +555,12 @@ fn copy_legacy_contents(
         let file_type = match entry.file_type() {
             Ok(kind) => kind,
             Err(e) => {
-                on_line(format!(
-                    "[WARN] skipped legacy data entry {}: {e}",
-                    from.display()
+                on_line(i18n::t_fmt(
+                    "platform_setup.core.legacy_skipped_entry_simple",
+                    &[
+                        ("path", &from.display().to_string()),
+                        ("error", &e.to_string()),
+                    ],
                 ));
                 stats.skipped += 1;
                 continue;
@@ -466,25 +573,31 @@ fn copy_legacy_contents(
         } else if file_type.is_file() {
             match std::fs::copy(&from, &to) {
                 Ok(bytes) => {
-                    on_line(format!(
-                        "[OK] migrated legacy data file {} -> {} ({bytes} bytes)",
-                        from.display(),
-                        to.display()
+                    on_line(i18n::t_fmt(
+                        "platform_setup.core.legacy_migrated_file",
+                        &[
+                            ("from", &from.display().to_string()),
+                            ("to", &to.display().to_string()),
+                            ("bytes", &bytes.to_string()),
+                        ],
                     ));
                     stats.copied += 1;
                 }
                 Err(e) => {
-                    on_line(format!(
-                        "[WARN] skipped legacy data file {}: {e}",
-                        from.display()
+                    on_line(i18n::t_fmt(
+                        "platform_setup.core.legacy_skipped_file",
+                        &[
+                            ("path", &from.display().to_string()),
+                            ("error", &e.to_string()),
+                        ],
                     ));
                     stats.skipped += 1;
                 }
             }
         } else {
-            on_line(format!(
-                "[WARN] skipped legacy data entry {} (not a regular file)",
-                from.display()
+            on_line(i18n::t_fmt(
+                "platform_setup.core.legacy_skipped_non_regular",
+                &[("path", &from.display().to_string())],
             ));
             stats.skipped += 1;
         }
@@ -501,26 +614,35 @@ fn migrate_legacy_data(data_dir: &Path, on_line: &mut dyn FnMut(String)) -> bool
     let Some(source) =
         plan::legacy_data_migration_source(data_dir, new_has_db, &legacy_dir, legacy_has_db)
     else {
-        on_line(format!(
-            "[INFO] legacy data migration not needed (new_has_db={new_has_db}, legacy_has_db={legacy_has_db})"
+        on_line(i18n::t_fmt(
+            "platform_setup.core.legacy_not_needed",
+            &[
+                ("new_db", if new_has_db { "true" } else { "false" }),
+                ("legacy_db", if legacy_has_db { "true" } else { "false" }),
+            ],
         ));
         return false;
     };
-    on_line(format!(
-        "[OK] migrating legacy data from {} to {}",
-        source.display(),
-        data_dir.display()
+    on_line(i18n::t_fmt(
+        "platform_setup.core.legacy_migrating",
+        &[
+            ("source", &source.display().to_string()),
+            ("target", &data_dir.display().to_string()),
+        ],
     ));
     let stats = copy_legacy_contents(&source, data_dir, data_dir, on_line);
     if stats.skipped > 0 {
-        on_line(format!(
-            "[WARN] legacy data migration finished with {} copied, {} skipped",
-            stats.copied, stats.skipped
+        on_line(i18n::t_fmt(
+            "platform_setup.core.legacy_migration_summary",
+            &[
+                ("copied", &stats.copied.to_string()),
+                ("skipped", &stats.skipped.to_string()),
+            ],
         ));
     } else {
-        on_line(format!(
-            "[OK] legacy data migration copied {} file(s)",
-            stats.copied
+        on_line(i18n::t_fmt(
+            "platform_setup.core.legacy_migration_copied",
+            &[("count", &stats.copied.to_string())],
         ));
     }
     true
@@ -564,13 +686,31 @@ fn payload_items(
 
 /// Marks a `.lnk` as "run as administrator" (`SLDF_RUNAS_USER`, byte 0x15 bit 0x20).
 fn mark_run_as_admin(lnk: &Path) -> Result<(), String> {
-    let mut bytes =
-        std::fs::read(lnk).map_err(|e| format!("cannot read {}: {e}", lnk.display()))?;
-    let flags = bytes
-        .get_mut(0x15)
-        .ok_or_else(|| format!("{} is not a shortcut", lnk.display()))?;
+    let mut bytes = std::fs::read(lnk).map_err(|e| {
+        i18n::t_fmt(
+            "platform_setup.core.cannot_read_path",
+            &[
+                ("path", &lnk.display().to_string()),
+                ("error", &e.to_string()),
+            ],
+        )
+    })?;
+    let flags = bytes.get_mut(0x15).ok_or_else(|| {
+        i18n::t_fmt(
+            "platform_setup.core.not_shortcut",
+            &[("path", &lnk.display().to_string())],
+        )
+    })?;
     *flags |= 0x20;
-    std::fs::write(lnk, bytes).map_err(|e| format!("cannot write {}: {e}", lnk.display()))
+    std::fs::write(lnk, bytes).map_err(|e| {
+        i18n::t_fmt(
+            "platform_setup.core.cannot_write_path",
+            &[
+                ("path", &lnk.display().to_string()),
+                ("error", &e.to_string()),
+            ],
+        )
+    })
 }
 
 /// Start Menu entry of the terminal panel, opening elevated. A failure is reported and
@@ -583,11 +723,14 @@ fn add_tui_shortcut(
 ) {
     let lnk = plan::tui_shortcut_path_in(appdata);
     match create(&lnk, tui_exe).and_then(|()| mark_run_as_admin(&lnk)) {
-        Ok(()) => on_line(format!(
-            "[OK] Start Menu shortcut created at {}",
-            lnk.display()
+        Ok(()) => on_line(i18n::t_fmt(
+            "platform_setup.core.start_menu_shortcut_created",
+            &[("path", &lnk.display().to_string())],
         )),
-        Err(e) => on_line(format!("[WARN] terminal panel shortcut not created: {e}")),
+        Err(e) => on_line(i18n::t_fmt(
+            "platform_setup.core.tui_shortcut_failed",
+            &[("error", &e)],
+        )),
     }
 }
 
@@ -614,8 +757,11 @@ fn add_tui_command(
         .map_err(|e| e.to_string())
         .and_then(|_| add_path(&bin_dir.to_string_lossy()));
     match result {
-        Ok(()) => on_line("[OK] sqlaudit-tui is available from new terminals".to_string()),
-        Err(e) => on_line(format!("[WARN] sqlaudit-tui command not added: {e}")),
+        Ok(()) => on_line(i18n::t("platform_setup.core.tui_command_available").to_string()),
+        Err(e) => on_line(i18n::t_fmt(
+            "platform_setup.core.tui_command_failed",
+            &[("error", &e)],
+        )),
     }
 }
 
@@ -627,7 +773,10 @@ fn remove_tui_command(
     on_line: &mut dyn FnMut(String),
 ) {
     if let Err(e) = remove_file_if_exists(&bin_dir.join(TUI_EXE_NAME)) {
-        on_line(format!("[WARN] {e}"));
+        on_line(i18n::t_fmt(
+            "platform_setup.core.warn_message",
+            &[("message", &e)],
+        ));
         return;
     }
     let used = std::fs::read_dir(bin_dir).is_ok_and(|entries| {
@@ -636,14 +785,17 @@ fn remove_tui_command(
             .any(|e| !e.file_name().to_string_lossy().starts_with('.'))
     });
     if used {
-        on_line("[INFO] the command folder is still used; PATH is unchanged".to_string());
+        on_line(i18n::t("platform_setup.core.command_folder_used").to_string());
         return;
     }
     match remove_path(&bin_dir.to_string_lossy()) {
         Ok(()) => {
             let _ = std::fs::remove_dir(bin_dir);
         }
-        Err(e) => on_line(format!("[WARN] PATH entry not removed: {e}")),
+        Err(e) => on_line(i18n::t_fmt(
+            "platform_setup.core.path_entry_not_removed",
+            &[("error", &e)],
+        )),
     }
 }
 
@@ -655,10 +807,10 @@ pub fn install(
     on_line: &mut dyn FnMut(String),
 ) -> Result<InstallOutcome, String> {
     cfg.validate()?;
-    log::info("... starting platform install");
-    on_line(format!(
-        "[INFO] Installing SQL Audit Platform to {}",
-        cfg.install_dir.display()
+    log::info(i18n::t("platform_setup.core.starting_install"));
+    on_line(i18n::t_fmt(
+        "platform_setup.core.installing_to",
+        &[("dir", &cfg.install_dir.display().to_string())],
     ));
     let mut ops = RealOps;
     let prepared = prepare_existing_install(cfg, &mut ops, on_line)?;
@@ -667,65 +819,102 @@ pub fn install(
         upgraded = true;
     }
     if upgraded {
-        on_line(format!(
-            "[OK] upgrading existing installation in {}",
-            cfg.install_dir.display()
+        on_line(i18n::t_fmt(
+            "platform_setup.core.upgrading_existing",
+            &[("dir", &cfg.install_dir.display().to_string())],
         ));
     }
-    std::fs::create_dir_all(&cfg.install_dir)
-        .map_err(|e| format!("cannot create {}: {e}", cfg.install_dir.display()))?;
+    std::fs::create_dir_all(&cfg.install_dir).map_err(|e| {
+        i18n::t_fmt(
+            "platform_setup.core.cannot_create_dir",
+            &[
+                ("dir", &cfg.install_dir.display().to_string()),
+                ("error", &e.to_string()),
+            ],
+        )
+    })?;
     let agent_bin_dir = cfg.agent_bin_dir();
-    std::fs::create_dir_all(&agent_bin_dir)
-        .map_err(|e| format!("cannot create {}: {e}", agent_bin_dir.display()))?;
+    std::fs::create_dir_all(&agent_bin_dir).map_err(|e| {
+        i18n::t_fmt(
+            "platform_setup.core.cannot_create_dir",
+            &[
+                ("dir", &agent_bin_dir.display().to_string()),
+                ("error", &e.to_string()),
+            ],
+        )
+    })?;
     let (items, agent_bins) = payload_items(&session.dir, &cfg.install_dir, &agent_bin_dir);
     upgrade::replace_all(&mut ops, &items, prepared.service_was_running, on_line)?;
-    on_line(format!(
-        "[OK] copied controld.exe, sql-audit-desktop.exe and sqlaudit-tui.exe to {}",
-        cfg.install_dir.display()
+    on_line(i18n::t_fmt(
+        "platform_setup.core.copied_platform_files",
+        &[("dir", &cfg.install_dir.display().to_string())],
     ));
     if agent_bins == 0 {
-        on_line(format!(
-            "[WARN] payload has no agent factory binaries for {}",
-            agent_bin_dir.display()
+        on_line(i18n::t_fmt(
+            "platform_setup.core.no_agent_factory",
+            &[("dir", &agent_bin_dir.display().to_string())],
         ));
     } else {
-        on_line(format!(
-            "[OK] copied agent factory binaries to {}",
-            agent_bin_dir.display()
+        on_line(i18n::t_fmt(
+            "platform_setup.core.copied_agent_factory",
+            &[("dir", &agent_bin_dir.display().to_string())],
         ));
     }
 
     let args = plan::install_service_args(cfg);
     run_process(&cfg.controld_exe(), &args, Some(&cfg.install_dir), on_line)?;
-    on_line("[OK] control plane service installed and running".to_string());
+    on_line(i18n::t("platform_setup.core.service_installed").to_string());
 
     let appdata = sys::appdata_dir()?;
     let token_dir = plan::user_token_dir_in(&appdata);
     std::fs::create_dir_all(&token_dir).map_err(|e| {
-        let msg = format!("cannot create {}: {e}", token_dir.display());
+        let msg = i18n::t_fmt(
+            "platform_setup.core.cannot_create_dir",
+            &[
+                ("dir", &token_dir.display().to_string()),
+                ("error", &e.to_string()),
+            ],
+        );
         log::fail(&msg);
         msg
     })?;
     let src_token = cfg.data_dir.join(ADMIN_TOKEN_NAME);
     if !src_token.is_file() {
-        let msg = format!("admin token not found at {}", src_token.display());
+        let msg = i18n::t_fmt(
+            "platform_setup.core.admin_token_missing",
+            &[("path", &src_token.display().to_string())],
+        );
         log::fail(&msg);
         return Err(msg);
     }
     let token_path = plan::user_token_path_in(&appdata);
-    log::info(format!(
-        "copying admin token {} -> {}",
-        src_token.display(),
-        token_path.display()
+    log::info(i18n::t_fmt(
+        "platform_setup.core.copying_token",
+        &[
+            ("src", &src_token.display().to_string()),
+            ("dst", &token_path.display().to_string()),
+        ],
     ));
     let token_bytes = std::fs::read(&src_token).map_err(|e| {
-        let msg = format!("cannot read admin token {}: {e}", src_token.display());
+        let msg = i18n::t_fmt(
+            "platform_setup.core.cannot_read_token",
+            &[
+                ("path", &src_token.display().to_string()),
+                ("error", &e.to_string()),
+            ],
+        );
         log::fail(&msg);
         msg
     })?;
     if token_path.exists() {
         std::fs::remove_file(&token_path).map_err(|e| {
-            let msg = format!("cannot replace admin token {}: {e}", token_path.display());
+            let msg = i18n::t_fmt(
+                "platform_setup.core.cannot_replace_token",
+                &[
+                    ("path", &token_path.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            );
             log::fail(&msg);
             msg
         })?;
@@ -733,25 +922,28 @@ pub fn install(
     // Write a fresh file so it inherits the destination directory's ACL before icacls
     // restricts it to the current user, Administrators and SYSTEM.
     std::fs::write(&token_path, &token_bytes).map_err(|e| {
-        let msg = format!(
-            "cannot copy admin token from {} to {}: {e}",
-            src_token.display(),
-            token_path.display()
+        let msg = i18n::t_fmt(
+            "platform_setup.core.cannot_copy_token",
+            &[
+                ("src", &src_token.display().to_string()),
+                ("dst", &token_path.display().to_string()),
+                ("error", &e.to_string()),
+            ],
         );
         log::fail(&msg);
         msg
     })?;
     sys::restrict_token_acl(&token_path)?;
-    on_line(format!(
-        "[OK] admin token copied to {} (ACL: current user, Administrators, SYSTEM)",
-        token_path.display()
+    on_line(i18n::t_fmt(
+        "platform_setup.core.token_copied",
+        &[("path", &token_path.display().to_string())],
     ));
 
     let lnk = plan::start_menu_shortcut_path_in(&appdata);
     sys::create_shortcut(&lnk, &cfg.desktop_exe())?;
-    on_line(format!(
-        "[OK] Start Menu shortcut created at {}",
-        lnk.display()
+    on_line(i18n::t_fmt(
+        "platform_setup.core.start_menu_shortcut_created",
+        &[("path", &lnk.display().to_string())],
     ));
     add_tui_shortcut(
         &appdata,
@@ -768,33 +960,37 @@ pub fn install(
         );
     }
 
-    let current =
-        std::env::current_exe().map_err(|e| format!("cannot locate this setup executable: {e}"))?;
+    let current = std::env::current_exe().map_err(|e| {
+        i18n::t_fmt(
+            "platform_setup.core.cannot_locate_setup",
+            &[("error", &e.to_string())],
+        )
+    })?;
     let dest_setup = cfg.install_dir.join(INSTALLER_EXE_NAME);
     if !same_path(&current, &dest_setup) {
         copy_file(&current, &dest_setup)?;
     } else {
-        log::info(format!(
-            "setup executable already at {}; skipping copy",
-            dest_setup.display()
+        log::info(i18n::t_fmt(
+            "platform_setup.core.setup_already_at",
+            &[("path", &dest_setup.display().to_string())],
         ));
     }
-    on_line(format!(
-        "[OK] setup available at {} for uninstall",
-        dest_setup.display()
+    on_line(i18n::t_fmt(
+        "platform_setup.core.setup_available_uninstall",
+        &[("path", &dest_setup.display().to_string())],
     ));
 
     if no_elevate() {
-        on_line("[OK] Add/Remove Programs entry skipped (SQLAUDIT_SETUP_NO_ELEVATE)".to_string());
+        on_line(i18n::t("platform_setup.core.arp_skipped").to_string());
     } else {
-        on_line(format!(
-            "[INFO] writing Add/Remove Programs entry HKLM\\{}",
-            plan::REG_SUBKEY
+        on_line(i18n::t_fmt(
+            "platform_setup.core.writing_arp",
+            &[("key", plan::REG_SUBKEY)],
         ));
         sys::register_uninstall_entry(&cfg.install_dir)?;
-        on_line(format!(
-            "[OK] registered Add/Remove Programs entry HKLM\\{}",
-            plan::REG_SUBKEY
+        on_line(i18n::t_fmt(
+            "platform_setup.core.registered_arp",
+            &[("key", plan::REG_SUBKEY)],
         ));
     }
 
@@ -811,15 +1007,21 @@ fn remove_file_if_exists(path: &Path) -> Result<bool, String> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(format!("cannot remove {}: {e}", path.display())),
+        Err(e) => Err(i18n::t_fmt(
+            "platform_setup.core.cannot_remove",
+            &[
+                ("path", &path.display().to_string()),
+                ("error", &e.to_string()),
+            ],
+        )),
     }
 }
 
 fn ensure_safe_remove(path: &Path) -> Result<(), String> {
     if path.as_os_str().is_empty() || path.parent().is_none() {
-        return Err(format!(
-            "refusing to remove unsafe directory: {}",
-            path.display()
+        return Err(i18n::t_fmt(
+            "platform_setup.core.unsafe_remove",
+            &[("path", &path.display().to_string())],
         ));
     }
     Ok(())
@@ -858,11 +1060,11 @@ fn spawn_self_delete(
 ) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     let cmd = plan::self_delete_command(exe, dir);
-    on_line(format!("[CMD] cmd.exe /C {cmd}"));
-    on_line(
-        "[INFO] self-delete command runs detached after setup exits; its output and exit code are not captured"
-            .to_string(),
-    );
+    on_line(i18n::t_fmt(
+        "platform_setup.core.self_delete_cmd",
+        &[("cmd", &cmd)],
+    ));
+    on_line(i18n::t("platform_setup.core.self_delete_info").to_string());
     match Command::new("cmd.exe")
         .arg("/C")
         .raw_arg(cmd)
@@ -873,12 +1075,21 @@ fn spawn_self_delete(
         .spawn()
     {
         Ok(_) => {
-            on_line("[OK] self-delete command started (detached)".to_string());
+            on_line(i18n::t("platform_setup.core.self_delete_started").to_string());
             Ok(())
         }
         Err(e) => {
-            let msg = format!("cannot schedule removal of {}: {e}", exe.display());
-            on_line(format!("[FAIL] {msg}"));
+            let msg = i18n::t_fmt(
+                "platform_setup.core.cannot_schedule_removal",
+                &[
+                    ("path", &exe.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            );
+            on_line(i18n::t_fmt(
+                "platform_setup.core.fail_line",
+                &[("message", &msg)],
+            ));
             Err(msg)
         }
     }
@@ -890,21 +1101,25 @@ fn spawn_self_delete(
     _dir: &Path,
     on_line: &mut dyn FnMut(String),
 ) -> Result<(), String> {
-    on_line("[INFO] self-delete is not needed on this platform".to_string());
+    on_line(i18n::t("platform_setup.core.self_delete_not_needed").to_string());
     Ok(())
 }
 
 fn remove_install_dir(install_dir: &Path, on_line: &mut dyn FnMut(String)) -> Result<(), String> {
     if !install_dir.exists() {
-        on_line(format!(
-            "[OK] install directory already removed: {}",
-            install_dir.display()
+        on_line(i18n::t_fmt(
+            "platform_setup.core.install_dir_already_removed",
+            &[("dir", &install_dir.display().to_string())],
         ));
         return Ok(());
     }
     ensure_safe_remove(install_dir)?;
-    let current =
-        std::env::current_exe().map_err(|e| format!("cannot locate this setup executable: {e}"))?;
+    let current = std::env::current_exe().map_err(|e| {
+        i18n::t_fmt(
+            "platform_setup.core.cannot_locate_setup",
+            &[("error", &e.to_string())],
+        )
+    })?;
     if is_under(&current, install_dir) {
         if let Ok(entries) = std::fs::read_dir(install_dir) {
             for entry in entries.flatten() {
@@ -918,28 +1133,43 @@ fn remove_install_dir(install_dir: &Path, on_line: &mut dyn FnMut(String)) -> Re
                     std::fs::remove_file(&path)
                 };
                 if let Err(e) = result {
-                    let msg = format!("cannot remove {}: {e}", path.display());
-                    on_line(format!("[FAIL] {msg}"));
+                    let msg = i18n::t_fmt(
+                        "platform_setup.core.cannot_remove",
+                        &[
+                            ("path", &path.display().to_string()),
+                            ("error", &e.to_string()),
+                        ],
+                    );
+                    on_line(i18n::t_fmt(
+                        "platform_setup.core.fail_line",
+                        &[("message", &msg)],
+                    ));
                     return Err(msg);
                 }
-                on_line(format!("[OK] removed {}", path.display()));
+                on_line(i18n::t_fmt(
+                    "platform_setup.core.removed_path",
+                    &[("path", &path.display().to_string())],
+                ));
             }
         }
         spawn_self_delete(&current, install_dir, on_line)?;
-        on_line(format!(
-            "[OK] scheduled removal of install directory {}",
-            install_dir.display()
+        on_line(i18n::t_fmt(
+            "platform_setup.core.scheduled_install_dir_removal",
+            &[("dir", &install_dir.display().to_string())],
         ));
     } else {
         std::fs::remove_dir_all(install_dir).map_err(|e| {
-            format!(
-                "cannot remove install directory {}: {e}",
-                install_dir.display()
+            i18n::t_fmt(
+                "platform_setup.core.cannot_remove_install_dir",
+                &[
+                    ("dir", &install_dir.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
             )
         })?;
-        on_line(format!(
-            "[OK] removed install directory {}",
-            install_dir.display()
+        on_line(i18n::t_fmt(
+            "platform_setup.core.removed_install_dir",
+            &[("dir", &install_dir.display().to_string())],
         ));
     }
     Ok(())
@@ -948,92 +1178,101 @@ fn remove_install_dir(install_dir: &Path, on_line: &mut dyn FnMut(String)) -> Re
 /// Removes the service, shortcut, token, Add/Remove entry, optionally data, and install dir.
 pub fn uninstall(cfg: &UninstallConfig, on_line: &mut dyn FnMut(String)) -> Result<(), String> {
     cfg.validate()?;
-    log::info("... starting platform uninstall");
+    log::info(i18n::t("platform_setup.core.starting_uninstall"));
     if sys::terminate_desktop()? {
-        on_line("[OK] terminated running sql-audit-desktop.exe".to_string());
+        on_line(i18n::t("platform_setup.core.terminated_desktop").to_string());
     } else {
-        on_line("[INFO] no running sql-audit-desktop.exe process".to_string());
+        on_line(i18n::t("platform_setup.core.no_running_desktop").to_string());
     }
     let controld = cfg.install_dir.join(CONTROLD_EXE_NAME);
     if controld.is_file() {
         let args = plan::uninstall_service_args(&cfg.data_dir, cfg.keep_data);
         run_process(&controld, &args, None, on_line)?;
-        on_line("[OK] control plane service removed".to_string());
+        on_line(i18n::t("platform_setup.core.service_removed").to_string());
     } else {
-        on_line(format!(
-            "[WARN] {} not found; skipping service removal",
-            controld.display()
+        on_line(i18n::t_fmt(
+            "platform_setup.core.service_not_found",
+            &[("path", &controld.display().to_string())],
         ));
     }
 
     let appdata = sys::appdata_dir()?;
     let lnk = plan::start_menu_shortcut_path_in(&appdata);
     if remove_file_if_exists(&lnk)? {
-        on_line(format!(
-            "[OK] removed Start Menu shortcut {}",
-            lnk.display()
+        on_line(i18n::t_fmt(
+            "platform_setup.core.removed_start_menu_shortcut",
+            &[("path", &lnk.display().to_string())],
         ));
     }
     let tui_lnk = plan::tui_shortcut_path_in(&appdata);
     match remove_file_if_exists(&tui_lnk) {
-        Ok(true) => on_line(format!(
-            "[OK] removed Start Menu shortcut {}",
-            tui_lnk.display()
+        Ok(true) => on_line(i18n::t_fmt(
+            "platform_setup.core.removed_start_menu_shortcut",
+            &[("path", &tui_lnk.display().to_string())],
         )),
         Ok(false) => {}
-        Err(e) => on_line(format!("[WARN] {e}")),
+        Err(e) => on_line(i18n::t_fmt(
+            "platform_setup.core.warn_message",
+            &[("message", &e)],
+        )),
     }
     if let Some(bin) = command_dir().filter(|_| !no_elevate()) {
         remove_tui_command(&bin, sys::remove_from_machine_path, on_line);
     }
     let token = plan::user_token_path_in(&appdata);
     if remove_file_if_exists(&token)? {
-        on_line(format!("[OK] removed admin token {}", token.display()));
+        on_line(i18n::t_fmt(
+            "platform_setup.core.removed_admin_token",
+            &[("path", &token.display().to_string())],
+        ));
     }
     let token_dir = plan::user_token_dir_in(&appdata);
     if token_dir.is_dir() && std::fs::remove_dir(&token_dir).is_ok() {
-        on_line(format!(
-            "[OK] removed empty token directory {}",
-            token_dir.display()
+        on_line(i18n::t_fmt(
+            "platform_setup.core.removed_empty_token_dir",
+            &[("path", &token_dir.display().to_string())],
         ));
     }
 
     if no_elevate() {
-        on_line("[OK] Add/Remove Programs entry skipped (SQLAUDIT_SETUP_NO_ELEVATE)".to_string());
+        on_line(i18n::t("platform_setup.core.arp_skipped").to_string());
     } else {
-        on_line(format!(
-            "[INFO] removing Add/Remove Programs entry HKLM\\{}",
-            plan::REG_SUBKEY
+        on_line(i18n::t_fmt(
+            "platform_setup.core.removing_arp",
+            &[("key", plan::REG_SUBKEY)],
         ));
         sys::unregister_uninstall_entry()?;
-        on_line(format!(
-            "[OK] removed Add/Remove Programs entry HKLM\\{}",
-            plan::REG_SUBKEY
+        on_line(i18n::t_fmt(
+            "platform_setup.core.removed_arp",
+            &[("key", plan::REG_SUBKEY)],
         ));
     }
 
     if cfg.keep_data {
-        on_line(format!(
-            "[OK] kept data directory {}",
-            cfg.data_dir.display()
+        on_line(i18n::t_fmt(
+            "platform_setup.core.kept_data_dir",
+            &[("dir", &cfg.data_dir.display().to_string())],
         ));
     } else {
         ensure_safe_remove(&cfg.data_dir)?;
         if cfg.data_dir.exists() {
             std::fs::remove_dir_all(&cfg.data_dir).map_err(|e| {
-                format!(
-                    "cannot remove data directory {}: {e}",
-                    cfg.data_dir.display()
+                i18n::t_fmt(
+                    "platform_setup.core.cannot_remove_data_dir",
+                    &[
+                        ("dir", &cfg.data_dir.display().to_string()),
+                        ("error", &e.to_string()),
+                    ],
                 )
             })?;
-            on_line(format!(
-                "[OK] removed data directory {}",
-                cfg.data_dir.display()
+            on_line(i18n::t_fmt(
+                "platform_setup.core.removed_data_dir",
+                &[("dir", &cfg.data_dir.display().to_string())],
             ));
         } else {
-            on_line(format!(
-                "[OK] data directory already removed: {}",
-                cfg.data_dir.display()
+            on_line(i18n::t_fmt(
+                "platform_setup.core.data_dir_already_removed",
+                &[("dir", &cfg.data_dir.display().to_string())],
             ));
         }
     }

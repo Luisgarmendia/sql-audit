@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use sql_audit_desktop::i18n;
+
 use crate::log;
 use crate::plan;
 
@@ -16,7 +18,7 @@ pub fn appdata_dir() -> Result<PathBuf, String> {
     std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| "APPDATA is not set; cannot locate the user profile".to_string())
+        .ok_or_else(|| i18n::t("platform_setup.sys.appdata_not_set").to_string())
 }
 
 #[cfg(windows)]
@@ -54,12 +56,17 @@ fn current_user() -> Result<String, String> {
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map_err(|e| format!("cannot determine the current user: {e}"))?;
+        .map_err(|e| {
+            i18n::t_fmt(
+                "platform_setup.sys.cannot_determine_user",
+                &[("error", &e.to_string())],
+            )
+        })?;
     let user = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if output.status.success() && !user.is_empty() {
         Ok(user)
     } else {
-        Err("cannot determine the current user for the token ACL".to_string())
+        Err(i18n::t("platform_setup.sys.cannot_determine_user_acl").to_string())
     }
 }
 
@@ -70,16 +77,22 @@ pub fn restrict_token_acl(token: &Path) -> Result<(), String> {
     let args = plan::icacls_args(token, &user);
     let output = run_capture("icacls.exe", &args)?;
     if !output.status.success() {
-        let msg = format!(
-            "icacls.exe failed on {} (exit code {}): {}",
-            token.display(),
-            output.status.code().unwrap_or(-1),
-            output_text(&output)
+        let output_text = output_text(&output);
+        let msg = i18n::t_fmt(
+            "platform_setup.sys.icacls_failed",
+            &[
+                ("path", &token.display().to_string()),
+                ("code", &output.status.code().unwrap_or(-1).to_string()),
+                ("output", &output_text),
+            ],
         );
         log::fail(&msg);
         return Err(msg);
     }
-    log::ok(format!("restricted token ACL on {}", token.display()));
+    log::ok(i18n::t_fmt(
+        "platform_setup.sys.token_acl_restricted",
+        &[("path", &token.display().to_string())],
+    ));
     Ok(())
 }
 
@@ -92,8 +105,15 @@ pub fn restrict_token_acl(_token: &Path) -> Result<(), String> {
 #[cfg(windows)]
 pub fn create_shortcut(lnk: &Path, target: &Path) -> Result<(), String> {
     if let Some(parent) = lnk.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            i18n::t_fmt(
+                "platform_setup.sys.cannot_create_dir",
+                &[
+                    ("dir", &parent.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            )
+        })?;
     }
     let script = plan::shortcut_script(lnk, target);
     let args = vec![
@@ -106,29 +126,38 @@ pub fn create_shortcut(lnk: &Path, target: &Path) -> Result<(), String> {
     ];
     let output = run_capture("powershell.exe", &args)?;
     if !output.status.success() {
-        let msg = format!(
-            "cannot create Start Menu shortcut {} (exit code {}): {}",
-            lnk.display(),
-            output.status.code().unwrap_or(-1),
-            output_text(&output)
+        let output_text = output_text(&output);
+        let msg = i18n::t_fmt(
+            "platform_setup.sys.cannot_create_shortcut",
+            &[
+                ("path", &lnk.display().to_string()),
+                ("code", &output.status.code().unwrap_or(-1).to_string()),
+                ("output", &output_text),
+            ],
         );
         log::fail(&msg);
         return Err(msg);
     }
     if !lnk.is_file() {
-        let msg = format!("Start Menu shortcut was not created at {}", lnk.display());
+        let msg = i18n::t_fmt(
+            "platform_setup.sys.shortcut_not_created",
+            &[("path", &lnk.display().to_string())],
+        );
         log::fail(&msg);
         return Err(msg);
     }
-    log::ok(format!("Start Menu shortcut verified at {}", lnk.display()));
+    log::ok(i18n::t_fmt(
+        "platform_setup.sys.shortcut_verified",
+        &[("path", &lnk.display().to_string())],
+    ));
     Ok(())
 }
 
 #[cfg(not(windows))]
 pub fn create_shortcut(lnk: &Path, _target: &Path) -> Result<(), String> {
-    Err(format!(
-        "cannot create Start Menu shortcut {} on this platform",
-        lnk.display()
+    Err(i18n::t_fmt(
+        "platform_setup.sys.cannot_create_shortcut_platform",
+        &[("path", &lnk.display().to_string())],
     ))
 }
 
@@ -170,8 +199,9 @@ mod registry {
             )
         };
         if rc != ERROR_SUCCESS {
-            return Err(format!(
-                "cannot create registry key {subkey} (Windows error {rc})"
+            return Err(i18n::t_fmt(
+                "platform_setup.sys.cannot_create_registry_key",
+                &[("key", subkey), ("rc", &rc.to_string())],
             ));
         }
         let mut result = Ok(());
@@ -188,7 +218,10 @@ mod registry {
                 }
                 plan::RegValue::Dword(d) => (REG_DWORD, d.to_le_bytes().to_vec(), d.to_string()),
             };
-            crate::log::info(format!("ARP value {name} = {display}"));
+            crate::log::info(i18n::t_fmt(
+                "platform_setup.sys.arp_value",
+                &[("name", name), ("value", &display)],
+            ));
             // SAFETY: `data` is a valid local buffer for the duration of the call.
             let rc = unsafe {
                 RegSetValueExW(
@@ -201,12 +234,18 @@ mod registry {
                 )
             };
             if rc != ERROR_SUCCESS {
-                let msg = format!("cannot write registry value {name} (Windows error {rc})");
+                let msg = i18n::t_fmt(
+                    "platform_setup.sys.cannot_write_registry_value",
+                    &[("name", name), ("rc", &rc.to_string())],
+                );
                 crate::log::fail(&msg);
                 result = Err(msg);
                 break;
             }
-            crate::log::ok(format!("wrote ARP value {name}"));
+            crate::log::ok(i18n::t_fmt(
+                "platform_setup.sys.wrote_arp_value",
+                &[("name", name)],
+            ));
         }
         // SAFETY: key was returned by RegCreateKeyExW.
         unsafe {
@@ -217,26 +256,41 @@ mod registry {
 
     pub(crate) fn unregister_uninstall_entry_at(hive: HKEY, subkey: &str) -> Result<(), String> {
         let sub = wide(subkey);
-        crate::log::info(format!("deleting registry key {subkey}"));
+        crate::log::info(i18n::t_fmt(
+            "platform_setup.sys.deleting_registry_key",
+            &[("key", subkey)],
+        ));
         // SAFETY: `sub` is a valid NUL-terminated UTF-16 string.
         let rc = unsafe { RegDeleteTreeW(hive, sub.as_ptr()) };
         if rc == ERROR_FILE_NOT_FOUND {
-            crate::log::info(format!("registry key {subkey} already absent"));
+            crate::log::info(i18n::t_fmt(
+                "platform_setup.sys.registry_key_absent",
+                &[("key", subkey)],
+            ));
             return Ok(());
         }
         if rc != ERROR_SUCCESS {
-            let msg = format!("cannot remove registry key {subkey} (Windows error {rc})");
+            let msg = i18n::t_fmt(
+                "platform_setup.sys.cannot_remove_registry_key",
+                &[("key", subkey), ("rc", &rc.to_string())],
+            );
             crate::log::fail(&msg);
             return Err(msg);
         }
         // SAFETY: `sub` is valid; the key may already have been removed by RegDeleteTreeW.
         let rc = unsafe { RegDeleteKeyW(hive, sub.as_ptr()) };
         if rc != ERROR_SUCCESS && rc != ERROR_FILE_NOT_FOUND {
-            let msg = format!("cannot remove registry key {subkey} (Windows error {rc})");
+            let msg = i18n::t_fmt(
+                "platform_setup.sys.cannot_remove_registry_key",
+                &[("key", subkey), ("rc", &rc.to_string())],
+            );
             crate::log::fail(&msg);
             return Err(msg);
         }
-        crate::log::ok(format!("deleted registry key {subkey}"));
+        crate::log::ok(i18n::t_fmt(
+            "platform_setup.sys.deleted_registry_key",
+            &[("key", subkey)],
+        ));
         Ok(())
     }
 
@@ -250,8 +304,9 @@ mod registry {
             return Ok(None);
         }
         if rc != ERROR_SUCCESS {
-            return Err(format!(
-                "cannot open service registry key {subkey} (Windows error {rc})"
+            return Err(i18n::t_fmt(
+                "platform_setup.sys.cannot_open_service_key",
+                &[("key", &subkey), ("rc", &rc.to_string())],
             ));
         }
         let value_name = wide("ImagePath");
@@ -274,21 +329,21 @@ mod registry {
             RegCloseKey(key);
         }
         if rc != ERROR_SUCCESS {
-            return Err(format!(
-                "cannot read ImagePath of service {} (Windows error {rc})",
-                plan::SERVICE_NAME
+            return Err(i18n::t_fmt(
+                "platform_setup.sys.cannot_read_imagepath",
+                &[("service", plan::SERVICE_NAME), ("rc", &rc.to_string())],
             ));
         }
         if kind != REG_SZ && kind != REG_EXPAND_SZ {
-            return Err(format!(
-                "ImagePath of service {} is not a string (registry type {kind})",
-                plan::SERVICE_NAME
+            return Err(i18n::t_fmt(
+                "platform_setup.sys.imagepath_not_string",
+                &[("service", plan::SERVICE_NAME), ("kind", &kind.to_string())],
             ));
         }
         if len as usize > data.len() {
-            return Err(format!(
-                "ImagePath of service {} is too long",
-                plan::SERVICE_NAME
+            return Err(i18n::t_fmt(
+                "platform_setup.sys.imagepath_too_long",
+                &[("service", plan::SERVICE_NAME)],
             ));
         }
         let bytes = &data[..len as usize];
@@ -303,9 +358,9 @@ mod registry {
     }
 
     pub fn register_uninstall_entry(install_dir: &Path) -> Result<(), String> {
-        crate::log::info(format!(
-            "writing Add/Remove Programs entry for {}",
-            install_dir.display()
+        crate::log::info(i18n::t_fmt(
+            "platform_setup.sys.writing_arp_entry",
+            &[("dir", &install_dir.display().to_string())],
         ));
         register_uninstall_entry_at(
             HKEY_LOCAL_MACHINE,
@@ -316,9 +371,9 @@ mod registry {
     }
 
     pub fn unregister_uninstall_entry() -> Result<(), String> {
-        crate::log::info(format!(
-            "removing Add/Remove Programs entry HKLM\\{}",
-            plan::REG_SUBKEY
+        crate::log::info(i18n::t_fmt(
+            "platform_setup.sys.removing_arp_entry",
+            &[("key", plan::REG_SUBKEY)],
         ));
         unregister_uninstall_entry_at(HKEY_LOCAL_MACHINE, plan::REG_SUBKEY)
     }
@@ -348,8 +403,9 @@ fn edit_machine_path(edit: impl Fn(&[u8]) -> Option<Vec<u8>>) -> Result<(), Stri
         )
     };
     if rc != ERROR_SUCCESS {
-        return Err(format!(
-            "cannot open the machine environment (Windows error {rc})"
+        return Err(i18n::t_fmt(
+            "platform_setup.sys.cannot_open_machine_env",
+            &[("rc", &rc.to_string())],
         ));
     }
     let result = (|| {
@@ -366,8 +422,9 @@ fn edit_machine_path(edit: impl Fn(&[u8]) -> Option<Vec<u8>>) -> Result<(), Stri
             )
         };
         if rc != ERROR_SUCCESS || (kind != REG_SZ && kind != REG_EXPAND_SZ) {
-            return Err(format!(
-                "cannot read the machine Path (Windows error {rc}, type {kind})"
+            return Err(i18n::t_fmt(
+                "platform_setup.sys.cannot_read_machine_path",
+                &[("rc", &rc.to_string()), ("kind", &kind.to_string())],
             ));
         }
         let mut data = vec![0u8; len as usize];
@@ -383,7 +440,10 @@ fn edit_machine_path(edit: impl Fn(&[u8]) -> Option<Vec<u8>>) -> Result<(), Stri
             )
         };
         if rc != ERROR_SUCCESS {
-            return Err(format!("cannot read the machine Path (Windows error {rc})"));
+            return Err(i18n::t_fmt(
+                "platform_setup.sys.cannot_read_machine_path_rc",
+                &[("rc", &rc.to_string())],
+            ));
         }
         let Some(new) = edit(&data[..len as usize]) else {
             return Ok(false);
@@ -392,8 +452,9 @@ fn edit_machine_path(edit: impl Fn(&[u8]) -> Option<Vec<u8>>) -> Result<(), Stri
         let rc =
             unsafe { RegSetValueExW(key, name.as_ptr(), 0, kind, new.as_ptr(), new.len() as u32) };
         if rc != ERROR_SUCCESS {
-            return Err(format!(
-                "cannot write the machine Path (Windows error {rc})"
+            return Err(i18n::t_fmt(
+                "platform_setup.sys.cannot_write_machine_path",
+                &[("rc", &rc.to_string())],
             ));
         }
         Ok(true)
@@ -436,11 +497,14 @@ pub fn remove_from_machine_path(_dir: &str) -> Result<(), String> {
 pub fn register_uninstall_entry(install_dir: &Path) -> Result<(), String> {
     let result = registry::register_uninstall_entry(install_dir);
     if let Err(e) = &result {
-        crate::log::fail(format!("Add/Remove Programs entry failed: {e}"));
+        crate::log::fail(i18n::t_fmt(
+            "platform_setup.sys.arp_entry_failed",
+            &[("error", e)],
+        ));
     } else {
-        crate::log::ok(format!(
-            "Add/Remove Programs entry written to HKLM\\{}",
-            plan::REG_SUBKEY
+        crate::log::ok(i18n::t_fmt(
+            "platform_setup.sys.arp_entry_written",
+            &[("key", plan::REG_SUBKEY)],
         ));
     }
     result
@@ -450,11 +514,14 @@ pub fn register_uninstall_entry(install_dir: &Path) -> Result<(), String> {
 pub fn unregister_uninstall_entry() -> Result<(), String> {
     let result = registry::unregister_uninstall_entry();
     if let Err(e) = &result {
-        crate::log::fail(format!("removing Add/Remove Programs entry failed: {e}"));
+        crate::log::fail(i18n::t_fmt(
+            "platform_setup.sys.removing_arp_entry_failed",
+            &[("error", e)],
+        ));
     } else {
-        crate::log::ok(format!(
-            "Add/Remove Programs entry removed from HKLM\\{}",
-            plan::REG_SUBKEY
+        crate::log::ok(i18n::t_fmt(
+            "platform_setup.sys.arp_entry_removed",
+            &[("key", plan::REG_SUBKEY)],
         ));
     }
     result
@@ -483,10 +550,14 @@ fn log_capture_output(program: &str, output: &std::process::Output) {
         .code()
         .map(|c| c.to_string())
         .unwrap_or_else(|| "?".to_string());
+    let message = i18n::t_fmt(
+        "platform_setup.sys.program_exited",
+        &[("program", program), ("code", &code)],
+    );
     if output.status.success() {
-        log::ok(format!("{program} exited with code {code}"));
+        log::ok(message);
     } else {
-        log::fail(format!("{program} exited with code {code}"));
+        log::fail(message);
     }
 }
 
@@ -506,7 +577,10 @@ fn run_capture(program: &str, args: &[String]) -> Result<std::process::Output, S
             Ok(output)
         }
         Err(e) => {
-            let msg = format!("cannot start {program}: {e}");
+            let msg = i18n::t_fmt(
+                "platform_setup.sys.cannot_start",
+                &[("program", program), ("error", &e.to_string())],
+            );
             log::fail(&msg);
             Err(msg)
         }
@@ -517,21 +591,27 @@ fn run_capture(program: &str, args: &[String]) -> Result<std::process::Output, S
 #[cfg(windows)]
 pub fn query_service_status() -> Result<Option<plan::ServiceStatus>, String> {
     let Some(bin_path) = registry::service_image_path()? else {
-        log::info(format!(
-            "service {} registry key not found",
-            plan::SERVICE_NAME
+        log::info(i18n::t_fmt(
+            "platform_setup.sys.service_key_not_found",
+            &[("service", plan::SERVICE_NAME)],
         ));
         return Ok(None);
     };
-    log::info(format!("service image path: {bin_path}"));
+    log::info(i18n::t_fmt(
+        "platform_setup.sys.service_image_path",
+        &[("path", &bin_path)],
+    ));
     let args = vec!["query".to_string(), plan::SERVICE_NAME.to_string()];
     let output = run_capture("sc.exe", &args)?;
     if !output.status.success() {
-        let msg = format!(
-            "cannot query service {} (exit code {}): {}",
-            plan::SERVICE_NAME,
-            output.status.code().unwrap_or(-1),
-            output_text(&output)
+        let output_text = output_text(&output);
+        let msg = i18n::t_fmt(
+            "platform_setup.sys.cannot_query_service",
+            &[
+                ("service", plan::SERVICE_NAME),
+                ("code", &output.status.code().unwrap_or(-1).to_string()),
+                ("output", &output_text),
+            ],
         );
         log::fail(&msg);
         return Err(msg);
@@ -544,15 +624,17 @@ pub fn query_service_status() -> Result<Option<plan::ServiceStatus>, String> {
         text.push_str(&String::from_utf8_lossy(&output.stderr));
     }
     let state = plan::parse_sc_state(&text).ok_or_else(|| {
-        let msg = format!(
-            "cannot determine the state of service {}: {}",
-            plan::SERVICE_NAME,
-            text.trim()
+        let msg = i18n::t_fmt(
+            "platform_setup.sys.cannot_determine_service_state",
+            &[("service", plan::SERVICE_NAME), ("text", text.trim())],
         );
         log::fail(&msg);
         msg
     })?;
-    log::info(format!("service state code: {state}"));
+    log::info(i18n::t_fmt(
+        "platform_setup.sys.service_state_code",
+        &[("state", &state.to_string())],
+    ));
     Ok(Some(plan::ServiceStatus { bin_path, state }))
 }
 
@@ -561,14 +643,20 @@ pub fn stop_service() -> Result<(), String> {
     let args = vec!["stop".to_string(), plan::SERVICE_NAME.to_string()];
     let output = run_capture("sc.exe", &args)?;
     if output.status.success() || output.status.code() == Some(1062) {
-        log::ok(format!("service {} stop accepted", plan::SERVICE_NAME));
+        log::ok(i18n::t_fmt(
+            "platform_setup.sys.service_stop_accepted",
+            &[("service", plan::SERVICE_NAME)],
+        ));
         return Ok(());
     }
-    let msg = format!(
-        "cannot stop service {} (exit code {}): {}",
-        plan::SERVICE_NAME,
-        output.status.code().unwrap_or(-1),
-        output_text(&output)
+    let output_text = output_text(&output);
+    let msg = i18n::t_fmt(
+        "platform_setup.sys.cannot_stop_service",
+        &[
+            ("service", plan::SERVICE_NAME),
+            ("code", &output.status.code().unwrap_or(-1).to_string()),
+            ("output", &output_text),
+        ],
     );
     log::fail(&msg);
     Err(msg)
@@ -586,10 +674,13 @@ pub fn desktop_running() -> Result<bool, String> {
     ];
     let listing = run_capture("tasklist.exe", &listing_args)?;
     if !listing.status.success() {
-        let msg = format!(
-            "cannot list processes with tasklist.exe (exit code {}): {}",
-            listing.status.code().unwrap_or(-1),
-            output_text(&listing)
+        let output_text = output_text(&listing);
+        let msg = i18n::t_fmt(
+            "platform_setup.sys.cannot_list_processes",
+            &[
+                ("code", &listing.status.code().unwrap_or(-1).to_string()),
+                ("output", &output_text),
+            ],
         );
         log::fail(&msg);
         return Err(msg);
@@ -604,14 +695,20 @@ pub fn start_service() -> Result<(), String> {
     let args = vec!["start".to_string(), plan::SERVICE_NAME.to_string()];
     let output = run_capture("sc.exe", &args)?;
     if output.status.success() || output.status.code() == Some(1056) {
-        log::ok(format!("service {} start accepted", plan::SERVICE_NAME));
+        log::ok(i18n::t_fmt(
+            "platform_setup.sys.service_start_accepted",
+            &[("service", plan::SERVICE_NAME)],
+        ));
         return Ok(());
     }
-    let msg = format!(
-        "cannot start service {} (exit code {}): {}",
-        plan::SERVICE_NAME,
-        output.status.code().unwrap_or(-1),
-        output_text(&output)
+    let output_text = output_text(&output);
+    let msg = i18n::t_fmt(
+        "platform_setup.sys.cannot_start_service",
+        &[
+            ("service", plan::SERVICE_NAME),
+            ("code", &output.status.code().unwrap_or(-1).to_string()),
+            ("output", &output_text),
+        ],
     );
     log::fail(&msg);
     Err(msg)
@@ -621,15 +718,18 @@ pub fn start_service() -> Result<(), String> {
 #[cfg(windows)]
 pub fn terminate_desktop() -> Result<bool, String> {
     if !desktop_running()? {
-        log::info("no running sql-audit-desktop.exe process found");
+        log::info(i18n::t("platform_setup.sys.no_running_desktop"));
         return Ok(false);
     }
     let kill = run_capture("taskkill.exe", &plan::taskkill_args())?;
     if !kill.status.success() {
-        let msg = format!(
-            "cannot terminate running sql-audit-desktop.exe (taskkill exit code {}): {}",
-            kill.status.code().unwrap_or(-1),
-            output_text(&kill)
+        let output_text = output_text(&kill);
+        let msg = i18n::t_fmt(
+            "platform_setup.sys.cannot_terminate_desktop",
+            &[
+                ("code", &kill.status.code().unwrap_or(-1).to_string()),
+                ("output", &output_text),
+            ],
         );
         log::fail(&msg);
         return Err(msg);
@@ -665,7 +765,10 @@ pub fn terminate_desktop() -> Result<bool, String> {
 /// Starts the installed desktop console detached from this setup process.
 pub fn launch_desktop(exe: &Path, workdir: &Path) -> Result<(), String> {
     if !exe.is_file() {
-        let msg = format!("desktop console not found at {}", exe.display());
+        let msg = i18n::t_fmt(
+            "platform_setup.sys.desktop_not_found",
+            &[("path", &exe.display().to_string())],
+        );
         log::fail(&msg);
         return Err(msg);
     }
@@ -679,14 +782,20 @@ pub fn launch_desktop(exe: &Path, workdir: &Path) -> Result<(), String> {
     cmd.creation_flags(CREATE_NO_WINDOW);
     match cmd.spawn() {
         Ok(_) => {
-            log::ok(format!(
-                "started desktop console {} (detached)",
-                exe.display()
+            log::ok(i18n::t_fmt(
+                "platform_setup.sys.started_desktop",
+                &[("path", &exe.display().to_string())],
             ));
             Ok(())
         }
         Err(e) => {
-            let msg = format!("cannot launch {}: {e}", exe.display());
+            let msg = i18n::t_fmt(
+                "platform_setup.sys.cannot_launch",
+                &[
+                    ("path", &exe.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            );
             log::fail(&msg);
             Err(msg)
         }

@@ -10,6 +10,8 @@ use gpui::{
 };
 use gpui_platform::application;
 
+use sql_audit_desktop::i18n;
+
 use crate::args::Args;
 use crate::core::{self, InstallOutcome, Session};
 use crate::log;
@@ -89,7 +91,7 @@ fn run_wizard(initial: Initial) {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: titlebar::titlebar_options("SQL Audit Platform Setup"),
+                titlebar: titlebar::titlebar_options(i18n::t("platform_setup.ui.window_title")),
                 window_decorations: Some(WindowDecorations::Client),
                 window_min_size: Some(size(px(640.0), px(480.0))),
                 focus: true,
@@ -159,16 +161,16 @@ impl Form {
 
     fn validate(&self) -> Result<(), String> {
         if self.http_addr.trim().is_empty() {
-            return Err("HTTP address is required".into());
+            return Err(i18n::t("platform_setup.ui.http_required").to_string());
         }
         if self.grpc_addr.trim().is_empty() {
-            return Err("gRPC address is required".into());
+            return Err(i18n::t("platform_setup.ui.grpc_required").to_string());
         }
         if self.install_dir.trim().is_empty() {
-            return Err("Install directory is required".into());
+            return Err(i18n::t("platform_setup.ui.install_dir_required").to_string());
         }
         if self.data_dir.trim().is_empty() {
-            return Err("Data directory is required".into());
+            return Err(i18n::t("platform_setup.ui.data_dir_required").to_string());
         }
         Ok(())
     }
@@ -350,12 +352,18 @@ impl Wizard {
             }
             Step::Config => {
                 if let Err(e) = self.form.validate() {
-                    log::warn(format!("configuration invalid: {e}"));
+                    log::warn(i18n::t_fmt(
+                        "platform_setup.ui.config_invalid",
+                        &[("error", &e)],
+                    ));
                     self.error = Some(e);
                 } else {
                     let cfg = self.form.apply();
                     if let Err(e) = cfg.validate() {
-                        log::warn(format!("configuration invalid: {e}"));
+                        log::warn(i18n::t_fmt(
+                            "platform_setup.ui.config_invalid",
+                            &[("error", &e)],
+                        ));
                         self.error = Some(e);
                     } else {
                         self.error = None;
@@ -414,7 +422,10 @@ impl Wizard {
                 }
             }
             Err(e) => {
-                log::fail(format!("cannot launch console: {e}"));
+                log::fail(i18n::t_fmt(
+                    "platform_setup.ui.cannot_launch_console",
+                    &[("error", &e)],
+                ));
                 self.error = Some(e);
             }
         }
@@ -423,7 +434,7 @@ impl Wizard {
 
     fn start_install(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.session.clone() else {
-            let msg = "the installer payload is not available".to_string();
+            let msg = i18n::t("platform_setup.ui.payload_unavailable").to_string();
             log::fail(&msg);
             self.error = Some(msg);
             return;
@@ -436,7 +447,7 @@ impl Wizard {
         self.error = None;
         let (tx, rx): (_, Receiver<Msg>) = mpsc::channel();
         std::thread::spawn(move || {
-            log::info("mode: wizard install");
+            log::info(i18n::t("platform_setup.ui.mode_wizard_install"));
             core::log_install_config(&cfg);
             let line_tx = tx.clone();
             let mut sink = |line: String| {
@@ -447,9 +458,15 @@ impl Wizard {
             match result {
                 Ok(info) => {
                     let lines = [
-                        format!("[OK] console URL: {}", info.console_url),
-                        format!("[OK] admin token: {}", info.token_path.display()),
-                        "[OK] result: success".to_string(),
+                        i18n::t_fmt(
+                            "platform_setup.ui.console_url_line",
+                            &[("url", &info.console_url)],
+                        ),
+                        i18n::t_fmt(
+                            "platform_setup.ui.admin_token_line",
+                            &[("path", &info.token_path.display().to_string())],
+                        ),
+                        i18n::t("platform_setup.ui.result_success_line").to_string(),
                     ];
                     for line in lines {
                         log::append_raw(&line);
@@ -460,7 +477,10 @@ impl Wizard {
                     let _ = tx.send(Msg::Done(true));
                 }
                 Err(e) => {
-                    let lines = [format!("[FAIL] {e}"), "[FAIL] result: failed".to_string()];
+                    let lines = [
+                        i18n::t_fmt("platform_setup.ui.fail_line", &[("message", &e)]),
+                        i18n::t("platform_setup.ui.result_failed_line").to_string(),
+                    ];
                     for line in lines {
                         log::append_raw(&line);
                         let _ = line_tx.send(Msg::Line(line));
@@ -485,7 +505,7 @@ impl Wizard {
         self.error = None;
         let (tx, rx): (_, Receiver<Msg>) = mpsc::channel();
         std::thread::spawn(move || {
-            log::info("mode: wizard uninstall");
+            log::info(i18n::t("platform_setup.ui.mode_wizard_uninstall"));
             core::log_uninstall_config(&cfg);
             let line_tx = tx.clone();
             let mut sink = |line: String| {
@@ -495,13 +515,16 @@ impl Wizard {
             let result = core::uninstall(&cfg, &mut sink);
             match result {
                 Ok(()) => {
-                    let line = "[OK] result: success".to_string();
+                    let line = i18n::t("platform_setup.ui.result_success_line").to_string();
                     log::append_raw(&line);
                     let _ = line_tx.send(Msg::Line(line));
                     let _ = tx.send(Msg::Done(true));
                 }
                 Err(e) => {
-                    let lines = [format!("[FAIL] {e}"), "[FAIL] result: failed".to_string()];
+                    let lines = [
+                        i18n::t_fmt("platform_setup.ui.fail_line", &[("message", &e)]),
+                        i18n::t("platform_setup.ui.result_failed_line").to_string(),
+                    ];
                     for line in lines {
                         log::append_raw(&line);
                         let _ = line_tx.send(Msg::Line(line));
@@ -731,17 +754,28 @@ impl Wizard {
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .child(heading("Welcome"))
-            .child(div().text_color(rgb(MUTED)).child(
-                "Install the SQL Audit Platform host on this server: control plane service, desktop console and agent factory",
+            .child(heading(i18n::t("platform_setup.ui.welcome_heading")))
+            .child(
+                div()
+                    .text_color(rgb(MUTED))
+                    .child(i18n::t("platform_setup.ui.welcome_text")),
+            )
+            .child(kv(
+                i18n::t("platform_setup.ui.service"),
+                plan::SERVICE_NAME.to_string(),
             ))
-            .child(kv("Service", plan::SERVICE_NAME.to_string()))
-            .child(kv("HTTP address", plan::DEFAULT_HTTP_ADDR.to_string()))
-            .child(kv("gRPC address", plan::DEFAULT_GRPC_ADDR.to_string()))
+            .child(kv(
+                i18n::t("platform_setup.ui.http_address"),
+                plan::DEFAULT_HTTP_ADDR.to_string(),
+            ))
+            .child(kv(
+                i18n::t("platform_setup.ui.grpc_address"),
+                plan::DEFAULT_GRPC_ADDR.to_string(),
+            ))
             .child(
                 div()
                     .text_color(rgb(FAINT))
-                    .child("Press Next to review the host configuration."),
+                    .child(i18n::t("platform_setup.ui.press_next_host")),
             )
     }
 
@@ -751,22 +785,30 @@ impl Wizard {
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(heading("Configuration"))
-            .child(self.text_field("HTTP address", Item::Http, cx))
-            .child(self.text_field("gRPC address", Item::Grpc, cx))
-            .child(self.text_field("Install dir", Item::InstallDir, cx))
-            .child(self.text_field("Data dir", Item::DataDir, cx))
-            .child(self.text_field("Advertise URL", Item::Advertise, cx))
+            .child(heading(i18n::t("platform_setup.ui.config_heading")))
+            .child(self.text_field(i18n::t("platform_setup.ui.http_address"), Item::Http, cx))
+            .child(self.text_field(i18n::t("platform_setup.ui.grpc_address"), Item::Grpc, cx))
+            .child(self.text_field(
+                i18n::t("platform_setup.ui.install_dir"),
+                Item::InstallDir,
+                cx,
+            ))
+            .child(self.text_field(i18n::t("platform_setup.ui.data_dir"), Item::DataDir, cx))
+            .child(self.text_field(
+                i18n::t("platform_setup.ui.advertise_url"),
+                Item::Advertise,
+                cx,
+            ))
             .child(
                 div()
                     .text_color(rgb(FAINT))
-                    .child("Advertise URL is optional — derived from the gRPC address when empty."),
+                    .child(i18n::t("platform_setup.ui.advertise_hint")),
             )
             .child(self.row(
-                "Console",
+                i18n::t("platform_setup.ui.console"),
                 div().child(self.option(
                     Item::Launch,
-                    "Open the console when finished",
+                    i18n::t("platform_setup.ui.open_console_when_finished"),
                     f.launch,
                     cx,
                     |w| w.form.launch = !w.form.launch,
@@ -802,14 +844,20 @@ impl Wizard {
 
     fn log_row(&self, cx: &mut Context<Self>) -> Div {
         self.row(
-            "Log file",
+            i18n::t("platform_setup.ui.log_file"),
             div()
                 .child(
                     div()
                         .text_color(rgb(TEXT))
                         .child(log::display_log_path().display().to_string()),
                 )
-                .child(self.button("Open log", true, false, cx, open_log_action)),
+                .child(self.button(
+                    i18n::t("platform_setup.ui.open_log"),
+                    true,
+                    false,
+                    cx,
+                    open_log_action,
+                )),
         )
     }
 
@@ -821,7 +869,7 @@ impl Wizard {
         cx: &mut Context<Self>,
     ) -> Div {
         let (text, color) = if self.running {
-            ("Running…", MUTED)
+            (i18n::t("platform_setup.ui.running"), MUTED)
         } else if self.success {
             (ok_text, OK)
         } else {
@@ -853,37 +901,45 @@ impl Wizard {
         };
         let upgraded = self.outcome.as_ref().is_some_and(|info| info.upgraded);
         let done_text = if upgraded {
-            "An existing SQL Audit Platform installation was upgraded; the control plane service is running."
+            i18n::t("platform_setup.ui.done_upgraded_text")
         } else {
-            "The SQL Audit Platform host is installed and the control plane service is running."
+            i18n::t("platform_setup.ui.done_installed_text")
         };
         let mut col = div()
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .child(heading("Done"))
+            .child(heading(i18n::t("platform_setup.ui.done_heading")))
             .child(div().text_color(rgb(OK)).child(done_text));
         if upgraded {
-            col = col.child(kv("Upgrade", "existing installation upgraded".to_string()));
+            col = col.child(kv(
+                i18n::t("platform_setup.ui.upgrade"),
+                i18n::t("platform_setup.ui.existing_upgraded").to_string(),
+            ));
         }
-        col.child(kv("Service", plan::SERVICE_NAME.to_string()))
-            .child(kv(
-                "Installed to",
-                self.applied_config.install_dir.display().to_string(),
-            ))
-            .child(kv("Console URL", console_url))
-            .child(kv("Admin token", token_path))
-            .child(self.log_row(cx))
-            .child(
-                self.button("Launch console", true, false, cx, |w, cx| {
-                    w.open_console(cx)
-                }),
-            )
-            .child(
-                div().text_color(rgb(MUTED)).child(
-                    "To uninstall, open Settings → Apps → Installed apps and remove \"SQL Audit Platform\".",
-                ),
-            )
+        col.child(kv(
+            i18n::t("platform_setup.ui.service"),
+            plan::SERVICE_NAME.to_string(),
+        ))
+        .child(kv(
+            i18n::t("platform_setup.ui.installed_to"),
+            self.applied_config.install_dir.display().to_string(),
+        ))
+        .child(kv(i18n::t("platform_setup.ui.console_url"), console_url))
+        .child(kv(i18n::t("platform_setup.ui.admin_token"), token_path))
+        .child(self.log_row(cx))
+        .child(self.button(
+            i18n::t("platform_setup.ui.launch_console"),
+            true,
+            false,
+            cx,
+            |w, cx| w.open_console(cx),
+        ))
+        .child(
+            div()
+                .text_color(rgb(MUTED))
+                .child(i18n::t("platform_setup.ui.uninstall_hint")),
+        )
     }
 
     fn render_confirm_uninstall(&self, cx: &mut Context<Self>) -> Div {
@@ -891,29 +947,35 @@ impl Wizard {
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .child(heading("Uninstall SQL Audit Platform"))
-            .child(div().text_color(rgb(MUTED)).child(
-                "This removes the control plane service, desktop console, Start Menu shortcut, admin token and Add/Remove Programs entry from this host.",
-            ))
+            .child(heading(i18n::t(
+                "platform_setup.ui.confirm_uninstall_heading",
+            )))
+            .child(
+                div()
+                    .text_color(rgb(MUTED))
+                    .child(i18n::t("platform_setup.ui.confirm_uninstall_text")),
+            )
             .child(kv(
-                "Install dir",
+                i18n::t("platform_setup.ui.install_dir"),
                 self.uninstall_install_dir.display().to_string(),
             ))
             .child(kv(
-                "Data dir",
+                i18n::t("platform_setup.ui.data_dir"),
                 self.uninstall_data_dir.display().to_string(),
             ))
             .child(self.option(
                 Item::DeleteData,
-                "Also delete data (database, CA, keys)?",
+                i18n::t("platform_setup.ui.delete_data_option"),
                 self.delete_data,
                 cx,
                 |w| w.delete_data = !w.delete_data,
             ));
         if self.delete_data {
-            col = col.child(div().text_color(rgb(WARN)).child(
-                "The database, CA and keys in the data directory will be permanently deleted.",
-            ));
+            col = col.child(
+                div()
+                    .text_color(rgb(WARN))
+                    .child(i18n::t("platform_setup.ui.delete_data_warning")),
+            );
         }
         col
     }
@@ -923,24 +985,23 @@ impl Wizard {
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .child(heading("Done"))
+            .child(heading(i18n::t("platform_setup.ui.done_heading")))
             .child(
                 div()
                     .text_color(rgb(OK))
-                    .child("The SQL Audit Platform host has been uninstalled."),
+                    .child(i18n::t("platform_setup.ui.uninstalled_text")),
             )
             .child(kv(
-                "Install dir",
+                i18n::t("platform_setup.ui.install_dir"),
                 self.uninstall_install_dir.display().to_string(),
             ));
-        col = col.child(kv(
-            "Data dir",
-            if self.delete_data {
-                format!("{} (removed)", self.uninstall_data_dir.display())
-            } else {
-                format!("{} (kept)", self.uninstall_data_dir.display())
-            },
-        ));
+        let data_dir = self.uninstall_data_dir.display().to_string();
+        let data_value = if self.delete_data {
+            i18n::t_fmt("platform_setup.ui.removed_suffix", &[("path", &data_dir)])
+        } else {
+            i18n::t_fmt("platform_setup.ui.kept_suffix", &[("path", &data_dir)])
+        };
+        col = col.child(kv(i18n::t("platform_setup.ui.data_dir"), data_value));
         col.child(self.log_row(cx))
     }
 }
@@ -968,12 +1029,15 @@ fn kv(key: &'static str, value: String) -> Div {
 
 impl Render for Wizard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let bar = titlebar::titlebar("SQL Audit · platform setup", false, window, |window, _| {
-            window.remove_window()
-        });
+        let bar = titlebar::titlebar(
+            i18n::t("platform_setup.ui.titlebar"),
+            false,
+            window,
+            |window, _| window.remove_window(),
+        );
         let confirm_text = match self.mode {
-            Mode::Install => "Installation is running. Close anyway?",
-            Mode::Uninstall => "Uninstall is running. Close anyway?",
+            Mode::Install => i18n::t("platform_setup.ui.confirm_close_install"),
+            Mode::Uninstall => i18n::t("platform_setup.ui.confirm_close_uninstall"),
         };
         let confirm = self.confirm_close.then(|| {
             div()
@@ -988,44 +1052,57 @@ impl Render for Wizard {
                 .border_color(rgb(LINE))
                 .bg(rgb(BG3))
                 .child(div().flex_1().text_color(rgb(WARN)).child(confirm_text))
-                .child(self.button("Keep running", true, true, cx, |w, cx| {
-                    w.confirm_close = false;
-                    cx.notify();
-                }))
-                .child(self.button("Close anyway", true, false, cx, |_, cx| cx.quit()))
+                .child(self.button(
+                    i18n::t("platform_setup.ui.keep_running"),
+                    true,
+                    true,
+                    cx,
+                    |w, cx| {
+                        w.confirm_close = false;
+                        cx.notify();
+                    },
+                ))
+                .child(self.button(
+                    i18n::t("platform_setup.ui.close_anyway"),
+                    true,
+                    false,
+                    cx,
+                    |_, cx| cx.quit(),
+                ))
         });
-        let body = match self.step {
-            Step::Welcome => self.render_welcome(),
-            Step::Config => self.render_config(cx),
-            Step::Install => self.render_job(
-                "Install",
-                "Installation finished. Press Next.",
-                "Installation failed. See the output above.",
-                cx,
-            ),
-            Step::ConfirmUninstall => self.render_confirm_uninstall(cx),
-            Step::Uninstalling => self.render_job(
-                "Uninstall",
-                "Uninstall finished. Press Next.",
-                "Uninstall failed. See the output above.",
-                cx,
-            ),
-            Step::Done => match self.mode {
-                Mode::Install => self.render_done_install(cx),
-                Mode::Uninstall => self.render_done_uninstall(cx),
-            },
-            Step::Fatal => div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(heading("SQL Audit Platform Setup"))
-                .child(
-                    div()
-                        .text_color(rgb(FAIL))
-                        .child(self.error.clone().unwrap_or_else(|| "setup failed".into())),
-                )
-                .child(self.log_row(cx)),
-        };
+        let body =
+            match self.step {
+                Step::Welcome => self.render_welcome(),
+                Step::Config => self.render_config(cx),
+                Step::Install => self.render_job(
+                    i18n::t("platform_setup.ui.install_title"),
+                    i18n::t("platform_setup.ui.install_ok"),
+                    i18n::t("platform_setup.ui.install_fail"),
+                    cx,
+                ),
+                Step::ConfirmUninstall => self.render_confirm_uninstall(cx),
+                Step::Uninstalling => self.render_job(
+                    i18n::t("platform_setup.ui.uninstall_title"),
+                    i18n::t("platform_setup.ui.uninstall_ok"),
+                    i18n::t("platform_setup.ui.uninstall_fail"),
+                    cx,
+                ),
+                Step::Done => match self.mode {
+                    Mode::Install => self.render_done_install(cx),
+                    Mode::Uninstall => self.render_done_uninstall(cx),
+                },
+                Step::Fatal => div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(heading(i18n::t("platform_setup.ui.fatal_title")))
+                    .child(div().text_color(rgb(FAIL)).child(
+                        self.error.clone().unwrap_or_else(|| {
+                            i18n::t("platform_setup.ui.setup_failed").to_string()
+                        }),
+                    ))
+                    .child(self.log_row(cx)),
+            };
         let fatal = self.step == Step::Fatal;
         let last = matches!(self.step, Step::Done | Step::Fatal);
         let mut footer = div()
@@ -1039,9 +1116,15 @@ impl Render for Wizard {
             .bg(rgb(BG2));
         if !fatal && self.step != Step::Done {
             footer = footer
-                .child(self.button("Cancel", !self.running, false, cx, |w, cx| w.cancel(cx)))
                 .child(self.button(
-                    "Back",
+                    i18n::t("platform_setup.ui.cancel"),
+                    !self.running,
+                    false,
+                    cx,
+                    |w, cx| w.cancel(cx),
+                ))
+                .child(self.button(
+                    i18n::t("platform_setup.ui.back"),
                     self.can_back() && !self.running,
                     false,
                     cx,
@@ -1049,11 +1132,11 @@ impl Render for Wizard {
                 ));
         }
         let primary_label: &'static str = if last {
-            "Close"
+            i18n::t("platform_setup.ui.close")
         } else if self.step == Step::ConfirmUninstall {
-            "Uninstall"
+            i18n::t("platform_setup.ui.uninstall")
         } else {
-            "Next"
+            i18n::t("platform_setup.ui.next")
         };
         footer =
             footer.child(self.button(primary_label, self.can_next(), true, cx, |w, cx| w.next(cx)));
@@ -1109,5 +1192,55 @@ impl Render for Wizard {
             .child(main)
             .child(footer);
         titlebar::frame(window, root)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sql_audit_desktop::i18n::Lang;
+
+    fn empty_form() -> Form {
+        Form {
+            http_addr: String::new(),
+            grpc_addr: String::new(),
+            install_dir: String::new(),
+            data_dir: String::new(),
+            advertise_addr: String::new(),
+            launch: false,
+        }
+    }
+
+    #[test]
+    fn validation_and_screen_copy_are_english_in_english_mode() {
+        let _locale = crate::test_locale(Lang::Es);
+        let form = empty_form();
+        assert_eq!(form.validate().unwrap_err(), "HTTP address is required");
+        assert_eq!(i18n::t("platform_setup.ui.welcome_heading"), "Welcome");
+        assert_eq!(
+            i18n::t("platform_setup.ui.confirm_uninstall_heading"),
+            "Uninstall SQL Audit Platform"
+        );
+
+        crate::apply_language(Lang::En);
+        assert_eq!(form.validate().unwrap_err(), "HTTP address is required");
+        assert_eq!(i18n::t("platform_setup.ui.welcome_heading"), "Welcome");
+        assert_eq!(
+            i18n::t("platform_setup.ui.confirm_uninstall_heading"),
+            "Uninstall SQL Audit Platform"
+        );
+        for key in [
+            "platform_setup.ui.welcome_heading",
+            "platform_setup.ui.welcome_text",
+            "platform_setup.ui.press_next_host",
+            "platform_setup.ui.config_heading",
+            "platform_setup.ui.confirm_uninstall_heading",
+            "platform_setup.ui.uninstall_hint",
+        ] {
+            let text = i18n::t(key);
+            for word in ["Configuración", "Desinstalar", "Ajustes"] {
+                assert!(!text.contains(word), "{key}: {text}");
+            }
+        }
     }
 }

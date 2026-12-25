@@ -1,5 +1,7 @@
 //! Unattended install: overrides, check, install, log to %TEMP%\sqlaudit-agent-setup.log.
 
+use sql_audit_desktop::i18n;
+
 use crate::args::Args;
 use crate::core;
 use crate::log;
@@ -10,7 +12,7 @@ pub fn log_error(message: &str) {
 
 /// Returns the process exit code (0 = installed and running).
 pub fn run(args: &Args) -> i32 {
-    log::info("mode: /quiet install");
+    log::info(i18n::t("setup.quiet.mode"));
     let (ok, install_dir) = match core::prepare() {
         Ok(session) => {
             let ok = pipeline(&session, args);
@@ -25,9 +27,9 @@ pub fn run(args: &Args) -> i32 {
         }
     };
     if ok {
-        log::ok("result: success");
+        log::ok(i18n::t("setup.quiet.result_success"));
     } else {
-        log::fail("result: failed");
+        log::fail(i18n::t("setup.quiet.result_failed"));
     }
     core::persist_agent_log(&install_dir);
     if ok {
@@ -57,11 +59,11 @@ fn pipeline(session: &core::Session, args: &Args) -> bool {
     for (key, value) in &args.overrides {
         conf.set(key, value);
         // Values are never logged: they may be secrets.
-        log::info(format!("override {key}"));
+        log::info(i18n::t_fmt("setup.quiet.override", &[("key", key)]));
     }
-    log::info(format!(
-        "saving agent.conf at {}",
-        session.conf_path().display()
+    log::info(i18n::t_fmt(
+        "setup.quiet.saving_conf",
+        &[("path", &session.conf_path().display().to_string())],
     ));
     if let Err(e) = session.save_conf(&conf) {
         log_error(&e);
@@ -69,18 +71,18 @@ fn pipeline(session: &core::Session, args: &Args) -> bool {
     }
     core::log_config(&conf);
     let agent = session.agent_path();
-    log::info("running pre-install check");
+    log::info(i18n::t("setup.quiet.pre_install_check"));
     if !core::run_agent(&agent, &core::check_args(session), |l| log::append_raw(&l)) {
-        log::fail("pre-install check failed");
+        log::fail(i18n::t("setup.quiet.pre_install_check_failed"));
         return false;
     }
-    log::info("running install");
+    log::info(i18n::t("setup.quiet.running_install"));
     if !core::run_agent(
         &agent,
         &core::install_args(session, args.install_dir.as_deref()),
         |l| log::append_raw(&l),
     ) {
-        log::fail("install failed");
+        log::fail(i18n::t("setup.quiet.install_failed"));
         return false;
     }
     true

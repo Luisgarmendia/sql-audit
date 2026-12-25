@@ -65,7 +65,10 @@ pub fn relaunch_if_needed(args: &[String]) -> Option<i32> {
                 }
                 Err(e) => {
                     // Never fall back to the command line: it would expose the values.
-                    crate::log::fail(format!("cannot create elevation handoff file: {e}"));
+                    crate::log::fail(sql_audit_desktop::i18n::t_fmt(
+                        "platform_setup.elevate.handoff_failed",
+                        &[("error", &e.to_string())],
+                    ));
                     return None;
                 }
             }

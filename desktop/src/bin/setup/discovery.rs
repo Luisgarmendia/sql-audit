@@ -6,6 +6,8 @@ use std::path::Path;
 
 use serde::Deserialize;
 
+use sql_audit_desktop::i18n;
+
 use crate::conf::Conf;
 
 /// One audit as printed by `agent-bin --discover-audits`.
@@ -140,21 +142,31 @@ pub fn discovery_args(conf: &Path) -> Vec<String> {
 
 /// Parses the agent stdout JSON array.
 pub fn parse_discovery(stdout: &str) -> Result<Vec<DiscoveredAudit>, String> {
-    serde_json::from_str(stdout.trim())
-        .map_err(|e| format!("La respuesta del descubrimiento no es válida: {e}"))
+    serde_json::from_str(stdout.trim()).map_err(|e| {
+        i18n::t_fmt(
+            "setup.discovery.invalid_response",
+            &[("error", &e.to_string())],
+        )
+    })
 }
 
-/// Spanish message for a failed discovery run, including the exit status.
+/// Message for a failed discovery run, including the exit status.
 pub fn failure_message(output: &AgentOutput) -> String {
     let status = match output.code {
-        Some(code) => format!("el agente terminó con el código {code}"),
-        None => "el agente terminó sin código de salida".to_string(),
+        Some(code) => i18n::t_fmt(
+            "setup.discovery.agent_exited_code",
+            &[("code", &code.to_string())],
+        ),
+        None => i18n::t("setup.discovery.agent_exited_no_code").to_string(),
     };
     let detail = output.stderr.trim();
     if detail.is_empty() {
-        format!("No se pudieron descubrir las rutas de auditoría: {status}.")
+        i18n::t_fmt("setup.discovery.failed_no_detail", &[("status", &status)])
     } else {
-        format!("No se pudieron descubrir las rutas de auditoría: {status}. Detalle: {detail}")
+        i18n::t_fmt(
+            "setup.discovery.failed_with_detail",
+            &[("status", &status), ("detail", detail)],
+        )
     }
 }
 
@@ -337,11 +349,43 @@ mod tests {
 
     #[test]
     fn invalid_discovery_json_is_a_spanish_error() {
+        let _locale = crate::test_locale(sql_audit_desktop::i18n::Lang::Es);
         let err = parse_discovery("not json").unwrap_err();
         assert!(
             err.starts_with("La respuesta del descubrimiento no es válida"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn discovery_errors_are_english_in_english_mode() {
+        let _locale = crate::test_locale(sql_audit_desktop::i18n::Lang::En);
+        let err = parse_discovery("not json").unwrap_err();
+        assert!(err.starts_with("Discovery response is not valid"), "{err}");
+        let err = run_with(
+            |_, _| output(Some(3), "", "Error: login failed for user"),
+            Path::new("agent-bin"),
+            Path::new("work/agent.conf"),
+        )
+        .unwrap_err();
+        assert!(err.starts_with("Could not discover audit paths"), "{err}");
+        assert!(err.contains("the agent exited with code 3"), "{err}");
+        assert!(
+            err.contains("Detail: Error: login failed for user"),
+            "{err}"
+        );
+        let err = run_with(
+            |_, _| output(None, "", ""),
+            Path::new("agent-bin"),
+            Path::new("work/agent.conf"),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("the agent exited without an exit code"),
+            "{err}"
+        );
+        assert!(!err.contains("código"), "{err}");
+        assert!(!err.contains("auditoría"), "{err}");
     }
 
     #[test]
@@ -371,6 +415,7 @@ mod tests {
 
     #[test]
     fn fake_runner_failure_reports_the_exit_status_and_stderr() {
+        let _locale = crate::test_locale(sql_audit_desktop::i18n::Lang::Es);
         let err = run_with(
             |_, _| output(Some(3), "", "Error: login failed for user"),
             Path::new("agent-bin"),
@@ -383,6 +428,7 @@ mod tests {
 
     #[test]
     fn fake_runner_without_an_exit_status_is_reported() {
+        let _locale = crate::test_locale(sql_audit_desktop::i18n::Lang::Es);
         let err = run_with(
             |_, _| output(None, "", ""),
             Path::new("agent-bin"),

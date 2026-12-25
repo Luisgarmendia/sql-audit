@@ -7,6 +7,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use sql_audit_desktop::i18n;
+
 use crate::sys;
 
 /// Upper bound for waiting on a terminated process and for retrying a sharing violation.
@@ -78,9 +80,9 @@ pub fn wait_for_desktop_exit(
     let mut delay = FIRST_DELAY;
     while ops.desktop_running()? {
         if waited >= WAIT_LIMIT {
-            on_line(format!(
-                "[WARN] sql-audit-desktop.exe still running after {}s",
-                WAIT_LIMIT.as_secs()
+            on_line(i18n::t_fmt(
+                "platform_setup.upgrade.desktop_still_running",
+                &[("seconds", &WAIT_LIMIT.as_secs().to_string())],
             ));
             return Ok(());
         }
@@ -89,7 +91,7 @@ pub fn wait_for_desktop_exit(
         waited += d;
         delay = (delay * 2).min(MAX_DELAY);
     }
-    on_line("[OK] sql-audit-desktop.exe has exited".to_string());
+    on_line(i18n::t("platform_setup.upgrade.desktop_exited").to_string());
     Ok(())
 }
 
@@ -130,18 +132,25 @@ fn place(
             let aside = with_suffix(dst, ".old");
             let _ = std::fs::remove_file(&aside);
             retry(ops, |o| o.rename(dst, &aside))?;
-            on_line(format!(
-                "[WARN] {} is locked; renamed aside to {}",
-                dst.display(),
-                aside.display()
+            on_line(i18n::t_fmt(
+                "platform_setup.upgrade.renamed_aside",
+                &[
+                    ("path", &dst.display().to_string()),
+                    ("aside", &aside.display().to_string()),
+                ],
             ));
             if let Err(e) = retry(ops, |o| o.rename(from, dst)) {
                 // Never leave the destination name empty: put the previous content back.
                 return Err(match retry(ops, |o| o.rename(&aside, dst)) {
                     Ok(()) => e,
-                    Err(r) => io::Error::other(format!(
-                        "{e}; the {held} is left at {} ({r})",
-                        aside.display()
+                    Err(r) => io::Error::other(i18n::t_fmt(
+                        "platform_setup.upgrade.left_at",
+                        &[
+                            ("error", &e.to_string()),
+                            ("held", held),
+                            ("aside", &aside.display().to_string()),
+                            ("rollback", &r.to_string()),
+                        ],
                     )),
                 });
             }
@@ -161,18 +170,44 @@ fn stage(
     tmp: &Path,
     on_line: &mut dyn FnMut(String),
 ) -> Result<(), String> {
-    let expected =
-        sha256_file(&item.src).map_err(|e| format!("cannot read {}: {e}", item.src.display()))?;
-    retry(ops, |o| o.copy(&item.src, tmp))
-        .map_err(|e| format!("cannot copy {}: {e}", name(&item.dst)))?;
-    let actual = sha256_file(tmp).map_err(|e| format!("cannot verify {}: {e}", name(&item.dst)))?;
+    let expected = sha256_file(&item.src).map_err(|e| {
+        i18n::t_fmt(
+            "platform_setup.upgrade.cannot_read",
+            &[
+                ("path", &item.src.display().to_string()),
+                ("error", &e.to_string()),
+            ],
+        )
+    })?;
+    retry(ops, |o| o.copy(&item.src, tmp)).map_err(|e| {
+        i18n::t_fmt(
+            "platform_setup.upgrade.cannot_copy",
+            &[("name", &name(&item.dst)), ("error", &e.to_string())],
+        )
+    })?;
+    let actual = sha256_file(tmp).map_err(|e| {
+        i18n::t_fmt(
+            "platform_setup.upgrade.cannot_verify",
+            &[("name", &name(&item.dst)), ("error", &e.to_string())],
+        )
+    })?;
     if actual != expected {
-        return Err(format!(
-            "cannot install {}: sha256 mismatch of the temporary copy (expected {expected}, got {actual})",
-            name(&item.dst)
+        return Err(i18n::t_fmt(
+            "platform_setup.upgrade.sha_mismatch",
+            &[
+                ("name", &name(&item.dst)),
+                ("expected", &expected),
+                ("actual", &actual),
+            ],
         ));
     }
-    on_line(format!("[OK] staged {} (sha256 {expected})", tmp.display()));
+    on_line(i18n::t_fmt(
+        "platform_setup.upgrade.staged",
+        &[
+            ("path", &tmp.display().to_string()),
+            ("expected", &expected),
+        ],
+    ));
     Ok(())
 }
 
@@ -194,8 +229,13 @@ pub fn replace_all(
     let result = replace_inner(ops, items, on_line);
     if result.is_err() && restart_service {
         match ops.start_service() {
-            Ok(()) => on_line("[OK] previous service started again".to_string()),
-            Err(e) => on_line(format!("[WARN] cannot start the previous service: {e}")),
+            Ok(()) => {
+                on_line(i18n::t("platform_setup.upgrade.previous_service_started").to_string())
+            }
+            Err(e) => on_line(i18n::t_fmt(
+                "platform_setup.upgrade.cannot_start_previous_service",
+                &[("error", &e)],
+            )),
         }
     }
     result
@@ -225,15 +265,27 @@ fn replace_inner(
         let tmp = with_suffix(&item.dst, ".new");
         match replace_one(ops, &tmp, &item.dst, on_line) {
             Ok(backup) => {
-                on_line(format!("[OK] replaced {}", item.dst.display()));
+                on_line(i18n::t_fmt(
+                    "platform_setup.upgrade.replaced",
+                    &[("path", &item.dst.display().to_string())],
+                ));
                 done.push(Replaced {
                     dst: item.dst.clone(),
                     backup,
                 });
             }
             Err(e) => {
-                let msg = format!("cannot replace {}: {e}", item.dst.display());
-                on_line(format!("[FAIL] {msg}"));
+                let msg = i18n::t_fmt(
+                    "platform_setup.upgrade.cannot_replace",
+                    &[
+                        ("path", &item.dst.display().to_string()),
+                        ("error", &e.to_string()),
+                    ],
+                );
+                on_line(i18n::t_fmt(
+                    "platform_setup.core.fail_line",
+                    &[("message", &msg)],
+                ));
                 for it in items {
                     remove_quiet(&with_suffix(&it.dst, ".new"));
                 }
@@ -289,7 +341,12 @@ fn rollback(
             Some(b) => place(ops, b, &r.dst, "new version", on_line).or_else(|first| {
                 retry(ops, |o| o.copy(b, &r.dst))
                     .map(|_| remove_quiet(b))
-                    .map_err(|e| format!("{first}; copy: {e}"))
+                    .map_err(|e| {
+                        i18n::t_fmt(
+                            "platform_setup.upgrade.copy_suffix",
+                            &[("first", &first.to_string()), ("error", &e.to_string())],
+                        )
+                    })
                     .map_err(io::Error::other)
             }),
             None => std::fs::remove_file(&r.dst),
@@ -297,7 +354,10 @@ fn rollback(
         match restored {
             Ok(()) => {
                 remove_quiet(&aside);
-                on_line(format!("[OK] restored {}", r.dst.display()));
+                on_line(i18n::t_fmt(
+                    "platform_setup.upgrade.restored",
+                    &[("path", &r.dst.display().to_string())],
+                ));
             }
             Err(e) => {
                 // The destination must never stay missing: as a last resort the new
@@ -310,23 +370,41 @@ fn rollback(
                     }
                 }
                 let state = match (r.dst.exists(), aside.exists()) {
-                    (true, _) => format!("the NEW version is in place at {}", r.dst.display()),
-                    (false, true) => format!(
-                        "{} is MISSING; the NEW version is at {}",
-                        r.dst.display(),
-                        aside.display()
+                    (true, _) => i18n::t_fmt(
+                        "platform_setup.upgrade.state_new_in_place",
+                        &[("path", &r.dst.display().to_string())],
                     ),
-                    (false, false) => format!("{} is MISSING", r.dst.display()),
+                    (false, true) => i18n::t_fmt(
+                        "platform_setup.upgrade.state_missing_new_at",
+                        &[
+                            ("path", &r.dst.display().to_string()),
+                            ("aside", &aside.display().to_string()),
+                        ],
+                    ),
+                    (false, false) => i18n::t_fmt(
+                        "platform_setup.upgrade.state_missing",
+                        &[("path", &r.dst.display().to_string())],
+                    ),
                 };
                 let kept = match &r.backup {
-                    Some(b) => format!(
-                        "; {state}; the original is kept at {} (the only remaining copy)",
-                        b.display()
+                    Some(b) => i18n::t_fmt(
+                        "platform_setup.upgrade.kept_original",
+                        &[("state", &state), ("backup", &b.display().to_string())],
                     ),
-                    None => format!("; {state}"),
+                    None => i18n::t_fmt("platform_setup.upgrade.kept_none", &[("state", &state)]),
                 };
-                let msg = format!("could not restore {}: {e}{kept}", r.dst.display());
-                on_line(format!("[FAIL] {msg}"));
+                let msg = i18n::t_fmt(
+                    "platform_setup.upgrade.could_not_restore",
+                    &[
+                        ("path", &r.dst.display().to_string()),
+                        ("error", &e.to_string()),
+                        ("kept", &kept),
+                    ],
+                );
+                on_line(i18n::t_fmt(
+                    "platform_setup.core.fail_line",
+                    &[("message", &msg)],
+                ));
                 failures.push(msg);
             }
         }
