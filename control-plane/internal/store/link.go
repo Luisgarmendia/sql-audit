@@ -146,6 +146,22 @@ func controlTokens(s string) []string {
 		return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '$' || r == '#' || r == '@'
 	}
 	for i := 0; i < len(s); {
+		if s[i] == '[' {
+			flush()
+			i++
+			for i < len(s) {
+				if s[i] == ']' {
+					if i+1 < len(s) && s[i+1] == ']' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
 		if s[i] == '-' && i+1 < len(s) && s[i+1] == '-' {
 			flush()
 			i += 2

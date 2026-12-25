@@ -457,6 +457,24 @@ func TestLinkRuleMultilineSetThenSelectIsReal(t *testing.T) {
 	}
 }
 
+func TestLinkRuleBracketIdentifierWithCommentMarker(t *testing.T) {
+	s, base := newLinkStore(t)
+	ctx := context.Background()
+	at := base
+	stmt := "SET IDENTITY_INSERT [Orders--2026] ON; SELECT * FROM [Orders--2026]"
+	insertLinkTestEvent(t, s, "b-real", "admin", "BATCH_COMPLETED", "App",
+		linkTestRawStmt("c1", "F1", 100, 1, "", 6, 6, 20, stmt), at, 1)
+	access := insertLinkTestEvent(t, s, "a1", "dml", "SELECT", "[Orders--2026]",
+		linkTestRawStmt("c1", "F1", 100, 1, "", 0, 0, 0, "SELECT * FROM [Orders--2026]"), at, 2)
+	qr, err := s.QueryResultForEvent(ctx, access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if qr == nil || qr.Unlinked != "" || qr.BatchID != "b-real" || qr.RowsReturned != 6 || qr.DurationMs != 20 {
+		t.Fatalf("query_result = %+v, want bracket-identifier batch linked", qr)
+	}
+}
+
 func TestLinkRuleControlStatementParsing(t *testing.T) {
 	for _, c := range []struct {
 		statement string
@@ -486,6 +504,14 @@ func TestLinkRuleControlStatementParsing(t *testing.T) {
 		{"SET X 'SELECT'", true},
 		{"-- ñandú SELECT\nSET NOCOUNT ON", true},
 		{"SET NOCOUNT ON\nSELECT N'ñandú'", false},
+		{"SET IDENTITY_INSERT [Orders--2026] ON; SELECT * FROM [Orders--2026]", false},
+		{"SET IDENTITY_INSERT [Orders/*2026] ON; SELECT * FROM [Orders/*2026]", false},
+		{"USE [SELECT]", true},
+		{"SET IDENTITY_INSERT [Orders--2026] ON", true},
+		{"SET IDENTITY_INSERT [a]]b--c] ON", true},
+		{"SET IDENTITY_INSERT [a]]b--c] ON; SELECT 1", false},
+		{"USE [abc", true},
+		{"SELECT [abc", false},
 	} {
 		if got := isControlOnlyBatchStatement(c.statement); got != c.want {
 			t.Errorf("isControlOnlyBatchStatement(%q) = %v, want %v", c.statement, got, c.want)
