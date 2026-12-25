@@ -130,12 +130,12 @@ func Evaluate(audits []store.AuditHealth, lastSeen, now time.Time, spec *SpecInp
 		if window > 0 {
 			var lag time.Duration
 			hasLag := false
-			switch {
-			case cov.NewestEventAt != nil:
+			if cov.NewestEventAt != nil {
 				if d := now.Sub(cov.NewestEventAt.UTC()); d >= 0 {
 					lag, hasLag = d, true
 				}
-			case cov.LagSeconds != nil && *cov.LagSeconds >= 0:
+			}
+			if !hasLag && cov.LagSeconds != nil && *cov.LagSeconds >= 0 {
 				lag, hasLag = time.Duration(*cov.LagSeconds)*time.Second, true
 			}
 			if hasLag {
@@ -177,7 +177,7 @@ func newestCoveragePath(audits []store.AuditHealth, now time.Time) *store.AuditH
 		a := &audits[i]
 		var at time.Time
 		switch {
-		case a.NewestEventAt != nil && !a.NewestEventAt.IsZero():
+		case a.NewestEventAt != nil && !a.NewestEventAt.IsZero() && !a.NewestEventAt.After(now):
 			at = a.NewestEventAt.UTC()
 		case a.LagSeconds != nil && *a.LagSeconds >= 0:
 			at = now.Add(-time.Duration(*a.LagSeconds) * time.Second)

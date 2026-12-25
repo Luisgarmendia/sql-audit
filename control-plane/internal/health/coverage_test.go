@@ -90,6 +90,15 @@ func TestEvaluateCoverageThresholds(t *testing.T) {
 			a.OldestFileUnixMs = ptr(evalNow.Add(time.Hour).UnixMilli())
 			a.NewestEventAt = ptr(evalNow.Add(-20 * time.Hour))
 		}), health.StatusOK, nil},
+		{"future newest falls back to lag_seconds", with(func(a *store.AuditHealth) {
+			a.OldestFileUnixMs = ptr(evalNow.Add(-10 * time.Hour).UnixMilli())
+			a.NewestEventAt = ptr(evalNow.Add(time.Hour))
+			a.LagSeconds = ptr(int64(6 * 3600))
+		}), health.StatusWarn, []string{health.CodeCoverageAtRisk}},
+		{"future newest without lag is unusable", with(func(a *store.AuditHealth) {
+			a.OldestFileUnixMs = ptr(evalNow.Add(-10 * time.Hour).UnixMilli())
+			a.NewestEventAt = ptr(evalNow.Add(time.Hour))
+		}), health.StatusOK, nil},
 		{"missing newest event uses lag_seconds", with(func(a *store.AuditHealth) {
 			a.OldestFileUnixMs = ptr(evalNow.Add(-10 * time.Hour).UnixMilli())
 			a.LagSeconds = ptr(int64(6 * 3600))
@@ -161,6 +170,17 @@ func TestEvaluateCoverageUsesNewestPathAndDegradedDoesNotSuppress(t *testing.T) 
 	r = health.Evaluate([]store.AuditHealth{oldestPath, newestNoFacts}, evalNow, evalNow, nil)
 	if hasCode(r, health.CodeCoverageAtRisk) || hasCode(r, health.CodeCoverageExceeded) {
 		t.Fatalf("newest path without oldest file must produce no coverage reason, got %v", codes(r))
+	}
+
+	// A future newest_event makes that path unusable; selection falls back to a stale path.
+	futureNewest := with(func(a *store.AuditHealth) {
+		a.Path = "future"
+		a.OldestFileUnixMs = ptr(evalNow.Add(-30 * time.Hour).UnixMilli())
+		a.NewestEventAt = ptr(evalNow.Add(time.Hour))
+	})
+	r = health.Evaluate([]store.AuditHealth{oldestPath, futureNewest}, time.Time{}, evalNow, nil)
+	if !hasCode(r, health.CodeCoverageAtRisk) {
+		t.Fatalf("future newest path must be skipped in favor of stale path, got %v", codes(r))
 	}
 
 	degradedAndCoverage := coverageAudit(10*time.Hour, 6*time.Hour)

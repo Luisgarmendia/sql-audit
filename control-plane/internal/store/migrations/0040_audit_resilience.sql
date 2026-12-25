@@ -29,3 +29,7 @@ CREATE TABLE integrity_seals (
     created_at   TEXT NOT NULL,
     UNIQUE (instance_id, period_start, period_end)
 );
+
+-- Supports reconciliation counts and seal period scans by instance and receive time.
+CREATE INDEX IF NOT EXISTS idx_audit_events_instance_received
+    ON audit_events (instance_id, received_at);
