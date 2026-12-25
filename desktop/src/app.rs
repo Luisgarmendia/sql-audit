@@ -135,6 +135,7 @@ enum AlarmPane {
 /// Keyboard-focusable lists of the Panel. Each keeps its own selected row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum DashboardPane {
+    Attention,
     #[default]
     Databases,
     Objects,
@@ -144,7 +145,8 @@ enum DashboardPane {
 }
 
 impl DashboardPane {
-    const ALL: [DashboardPane; 5] = [
+    const ALL: [DashboardPane; 6] = [
+        DashboardPane::Attention,
         DashboardPane::Databases,
         DashboardPane::Objects,
         DashboardPane::Applications,
@@ -154,32 +156,46 @@ impl DashboardPane {
 
     fn index(self) -> usize {
         match self {
-            DashboardPane::Databases => 0,
-            DashboardPane::Objects => 1,
-            DashboardPane::Applications => 2,
-            DashboardPane::Incidents => 3,
-            DashboardPane::Health => 4,
+            DashboardPane::Attention => 0,
+            DashboardPane::Databases => 1,
+            DashboardPane::Objects => 2,
+            DashboardPane::Applications => 3,
+            DashboardPane::Incidents => 4,
+            DashboardPane::Health => 5,
         }
     }
 
     fn next(self) -> DashboardPane {
         match self {
+            DashboardPane::Attention => DashboardPane::Databases,
             DashboardPane::Databases => DashboardPane::Objects,
             DashboardPane::Objects => DashboardPane::Applications,
             DashboardPane::Applications => DashboardPane::Incidents,
             DashboardPane::Incidents => DashboardPane::Health,
-            DashboardPane::Health => DashboardPane::Databases,
+            DashboardPane::Health => DashboardPane::Attention,
         }
     }
 
     fn label(self) -> &'static str {
         match self {
+            DashboardPane::Attention => "atención",
             DashboardPane::Databases => "por base",
             DashboardPane::Objects => "top objetos",
             DashboardPane::Applications => "top aplicaciones",
             DashboardPane::Incidents => "incidencias",
             DashboardPane::Health => "salud",
         }
+    }
+}
+
+/// Next pane with Tab; the attention pane only joins the cycle when it has
+/// actionable rows, so a hidden or all-clear band is never a dead focus stop.
+fn next_attention_aware_pane(current: DashboardPane, has_attention_rows: bool) -> DashboardPane {
+    let next = current.next();
+    if next == DashboardPane::Attention && !has_attention_rows {
+        next.next()
+    } else {
+        next
     }
 }
 
@@ -198,7 +214,7 @@ fn dashboard_key_action(key: &str) -> Option<DashboardKey> {
         "j" | "down" => Some(DashboardKey::Next),
         "k" | "up" => Some(DashboardKey::Previous),
         "tab" => Some(DashboardKey::NextPane),
-        "enter" => Some(DashboardKey::Activate),
+        "enter" | "space" => Some(DashboardKey::Activate),
         _ => None,
     }
 }
@@ -216,6 +232,8 @@ enum DashboardRowAction {
     Agents {
         instance_id: String,
     },
+    /// Open the view behind an actionable attention row.
+    Attention(AttentionAction),
     None,
 }
 
@@ -2072,7 +2090,7 @@ pub struct ControlPlane {
     dashboard_generation: u64,
     hover_bucket: Option<usize>,
     dashboard_pane: DashboardPane,
-    dashboard_selected: [usize; 5],
+    dashboard_selected: [usize; 6],
     alarm_pane: AlarmPane,
     recommended: recommended_view::RecommendedState,
     timeline: timeline_view::TimelineState,
@@ -2195,7 +2213,7 @@ impl ControlPlane {
             dashboard_generation: 0,
             hover_bucket: None,
             dashboard_pane: DashboardPane::default(),
-            dashboard_selected: [0; 5],
+            dashboard_selected: [0; 6],
             alarm_pane: AlarmPane::Incidents,
             recommended: Default::default(),
             timeline: timeline_view::TimelineState::new(),
@@ -3284,6 +3302,7 @@ impl ControlPlane {
             return 0;
         };
         match pane {
+            DashboardPane::Attention => attention_actionable(dashboard).len(),
             DashboardPane::Databases => dashboard.by_database.len(),
             DashboardPane::Objects => dashboard.top_objects.len(),
             DashboardPane::Applications => dashboard.top_applications.len(),
@@ -3297,6 +3316,11 @@ impl ControlPlane {
             let len = self.dashboard_row_count(pane);
             let slot = &mut self.dashboard_selected[pane.index()];
             *slot = (*slot).min(len.saturating_sub(1));
+        }
+        if self.dashboard_pane == DashboardPane::Attention
+            && self.dashboard_row_count(DashboardPane::Attention) == 0
+        {
+            self.dashboard_pane = DashboardPane::default();
         }
     }
 
@@ -3319,7 +3343,8 @@ impl ControlPlane {
     }
 
     fn dashboard_next_pane(&mut self, cx: &mut Context<Self>) {
-        self.dashboard_pane = self.dashboard_pane.next();
+        let has_attention_rows = self.dashboard_row_count(DashboardPane::Attention) > 0;
+        self.dashboard_pane = next_attention_aware_pane(self.dashboard_pane, has_attention_rows);
         cx.notify();
     }
 
@@ -3340,6 +3365,7 @@ impl ControlPlane {
                 };
                 let index = self.dashboard_selected[self.dashboard_pane.index()];
                 match self.dashboard_pane {
+                    DashboardPane::Attention => attention_activation(dashboard, index),
                     DashboardPane::Databases => dashboard.by_database.get(index).map(|row| {
                         DashboardRowAction::Drill(DashboardTarget::Database {
                             instance_id: row.instance_id.clone(),
@@ -3379,6 +3405,7 @@ impl ControlPlane {
             DashboardRowAction::Agents { instance_id } => {
                 self.open_agents_for_instance(instance_id, cx)
             }
+            DashboardRowAction::Attention(action) => self.open_attention_action(action, cx),
             DashboardRowAction::None => {}
         }
     }
@@ -8352,7 +8379,7 @@ impl ControlPlane {
         }
         match self.view {
             View::Dashboard => {
-                "j/k fila · Tab lista · Enter abrir · clic en barras/números/filas · t rango · r actualizar · F2 tema · 1-9 vistas · Ctrl+B panel · q salir"
+                "j/k fila · Tab lista · Enter/Espacio abrir · clic en barras/números/filas · t rango · r actualizar · F2 tema · 1-9 vistas · Ctrl+B panel · q salir"
             }
             View::Audit => {
                 "clic o j/k seleccionar · Enter detalles · c copiar JSON · / buscar · l línea de tiempo · F2 tema · 1-9 vistas · Ctrl+B panel · r actualizar · q salir"
@@ -10791,6 +10818,27 @@ fn attention_action(item: &DashboardAttentionItem) -> Option<AttentionAction> {
     }
 }
 
+fn attention_actionable(dashboard: &Dashboard) -> Vec<AttentionAction> {
+    dashboard
+        .attention
+        .as_ref()
+        .map(|attention| {
+            attention
+                .items
+                .iter()
+                .filter_map(attention_action)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn attention_activation(dashboard: &Dashboard, selected: usize) -> Option<DashboardRowAction> {
+    attention_actionable(dashboard)
+        .get(selected)
+        .cloned()
+        .map(DashboardRowAction::Attention)
+}
+
 fn attention_instance_label(
     instance_id: Option<&str>,
     instance_name: Option<&str>,
@@ -11113,14 +11161,20 @@ impl ControlPlane {
     ) -> Div {
         let view = attention_view(attention, now);
         let actionable = view.rows.iter().any(|row| row.action.is_some());
+        let focused = self.dashboard_pane == DashboardPane::Attention;
+        let selected = self.dashboard_selected[DashboardPane::Attention.index()];
         let hint = if view.all_clear {
             "sin elementos pendientes".to_string()
         } else if actionable {
-            "clic en un elemento para abrir su vista".to_string()
+            if focused {
+                "j/k fila · Enter/Espacio abre · Tab cambia de lista".to_string()
+            } else {
+                "Tab para navegar".to_string()
+            }
         } else {
             "solo información".to_string()
         };
-        let mut band = dash_section("REQUIERE ATENCIÓN", hint);
+        let mut band = dash_section_focus("REQUIERE ATENCIÓN", hint, focused && actionable);
         if view.all_clear {
             band = band.child(
                 div()
@@ -11130,20 +11184,28 @@ impl ControlPlane {
                     .child("● todo en orden: sin elementos que requieran atención"),
             );
         }
+        let mut actionable_index = 0usize;
         for (index, row) in view.rows.iter().enumerate() {
             let color = attention_severity_color(row.severity);
+            let is_actionable = row.action.is_some();
+            let is_focused =
+                focused && is_actionable && actionable_index == selected;
+            if is_actionable {
+                actionable_index += 1;
+            }
             let mut element = dashboard_list_row(
                 format!("dash-attention-{index}"),
-                false,
-                row.action.is_some(),
+                is_focused,
+                is_actionable,
             );
             if let Some(action) = &row.action {
                 let action = action.clone();
                 element = element.on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_attention_action(action.clone(), cx);
+                    this.dashboard_row_action(DashboardRowAction::Attention(action.clone()), cx);
                 }));
             }
             let mut line = element
+                .child(row_gutter(is_focused))
                 .child(div().flex_none().w(px(3.0)).h(px(24.0)).bg(rgb(color)))
                 .child(status_cell(row.severity_label, color, Some(96.0)))
                 .child(cell_text(&row.label, theme().text, None, true, 11.0));
@@ -14534,6 +14596,7 @@ mod tests {
         assert_eq!(dashboard_key_action("up"), Some(DashboardKey::Previous));
         assert_eq!(dashboard_key_action("tab"), Some(DashboardKey::NextPane));
         assert_eq!(dashboard_key_action("enter"), Some(DashboardKey::Activate));
+        assert_eq!(dashboard_key_action("space"), Some(DashboardKey::Activate));
         for key in ["r", "t", "1", "a", "escape", "/", "q"] {
             assert_eq!(
                 dashboard_key_action(key),
@@ -14544,16 +14607,99 @@ mod tests {
         assert_eq!(
             DashboardPane::ALL.map(DashboardPane::next),
             [
+                DashboardPane::Databases,
                 DashboardPane::Objects,
                 DashboardPane::Applications,
                 DashboardPane::Incidents,
                 DashboardPane::Health,
-                DashboardPane::Databases,
+                DashboardPane::Attention,
             ]
         );
         assert_eq!(
             DashboardPane::ALL.map(DashboardPane::index),
-            [0, 1, 2, 3, 4]
+            [0, 1, 2, 3, 4, 5]
+        );
+    }
+
+    #[test]
+    fn attention_keyboard_activation_routes_actionable_items_and_skips_others() {
+        let dashboard: Dashboard = serde_json::from_str(
+            r#"{
+                "attention": {
+                    "items": [
+                        {"kind":"integrity","code":"integrity_invalid","severity":"critical","count":1},
+                        {"kind":"agent","code":"agent_offline","severity":"critical",
+                         "instance_id":"sql-01","instance_name":"SQL 01","count":2,
+                         "last_at":"2026-03-05T14:00:00Z"},
+                        {"kind":"baseline","code":"baseline_changes","severity":"info","count":3},
+                        {"kind":"delivery","code":"deliveries_failed","severity":"warn","count":2}
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+        let actions = attention_actionable(&dashboard);
+        assert_eq!(actions.len(), 2, "non-actionable rows are skipped");
+        assert_eq!(
+            actions[0],
+            AttentionAction::Agents {
+                instance_id: Some("sql-01".to_string())
+            }
+        );
+        assert_eq!(actions[1], AttentionAction::Settings);
+        assert!(matches!(
+            attention_activation(&dashboard, 0),
+            Some(DashboardRowAction::Attention(AttentionAction::Agents {
+                instance_id: Some(ref id)
+            })) if id == "sql-01"
+        ));
+        assert!(matches!(
+            attention_activation(&dashboard, 1),
+            Some(DashboardRowAction::Attention(AttentionAction::Settings))
+        ));
+        assert!(attention_activation(&dashboard, 2).is_none());
+
+        // A delivery-only dashboard activates Settings from the first row.
+        let delivery: Dashboard = serde_json::from_str(
+            r#"{"attention":{"items":[
+                {"kind":"delivery","code":"deliveries_failed","severity":"warn","count":2}
+            ]}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            attention_activation(&delivery, 0),
+            Some(DashboardRowAction::Attention(AttentionAction::Settings))
+        ));
+
+        // Non-actionable-only attention can't be activated or trap focus.
+        let info_only: Dashboard = serde_json::from_str(
+            r#"{"attention":{"items":[
+                {"kind":"baseline","code":"baseline_changes","severity":"info","count":3}
+            ]}}"#,
+        )
+        .unwrap();
+        assert!(attention_actionable(&info_only).is_empty());
+        assert!(attention_activation(&info_only, 0).is_none());
+
+        // An older payload without attention is safe.
+        let old: Dashboard =
+            serde_json::from_str(r#"{"totals":{"events":0}}"#).unwrap();
+        assert!(attention_actionable(&old).is_empty());
+        assert!(attention_activation(&old, 0).is_none());
+
+        // Hidden or non-actionable attention is skipped by Tab instead of
+        // becoming a dead focus stop.
+        assert_eq!(
+            next_attention_aware_pane(DashboardPane::Health, false),
+            DashboardPane::Databases
+        );
+        assert_eq!(
+            next_attention_aware_pane(DashboardPane::Health, true),
+            DashboardPane::Attention
+        );
+        assert_eq!(
+            next_attention_aware_pane(DashboardPane::Attention, false),
+            DashboardPane::Databases
         );
     }
 
