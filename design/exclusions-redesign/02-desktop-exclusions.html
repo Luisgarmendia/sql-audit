@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ruido / Exclusiones · escritorio · SQL Audit</title>
+<style>
+  :root {
+    --bg:#f3f5f8; --surface:#ffffff; --surface-2:#f7f8fa; --surface-3:#eef1f5;
+    --border:#dfe3e9; --border-subtle:#eceff3; --text:#1d2630; --muted:#6b7785; --muted-2:#8a96a3;
+    --accent:#2f6fed; --accent-soft:#e8f0fe; --accent-border:#b8cdf8; --ok:#1f9d55; --warn:#a86a00; --danger:#c0392b;
+    --sans: "Segoe UI", ui-sans-serif, system-ui, -apple-system, Arial, sans-serif;
+    --mono: Consolas, ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 12px/1.4 var(--sans); }
+  button, input, select { font: inherit; color: inherit; }
+
+  .app { display: grid; grid-template-columns: 44px minmax(0, 1fr); height: 601px; width: 902px; overflow: hidden; border: 1px solid #c9d0d8; background: var(--bg); }
+  .rail { background: #eef1f5; border-right: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; padding: 6px 0; gap: 2px; }
+  .rail .logo { width: 24px; height: 24px; border-radius: 6px; background: #1b3a6b; color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 10px; margin-bottom: 6px; }
+  .rail .ic { width: 32px; height: 30px; display: grid; place-items: center; border-radius: 5px; color: #5c6a79; font-size: 14px; border: 0; background: transparent; }
+  .rail .ic.active { background: var(--accent-soft); color: var(--accent); box-shadow: inset 2px 0 0 var(--accent); }
+  .rail .sp { flex: 1; }
+
+  .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .top { display: flex; align-items: center; gap: 10px; padding: 8px 12px 6px; }
+  .top h1 { margin: 0; font-size: 11px; letter-spacing: .08em; font-weight: 700; color: var(--muted); white-space: nowrap; }
+  .top h1 b { color: var(--text); letter-spacing: .01em; font-size: 12.5px; margin-left: 7px; }
+  .top .controls { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+  .sel { height: 24px; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); font-size: 11.5px; }
+  .btn { height: 24px; padding: 0 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: #42505f; font-size: 11.5px; cursor: pointer; white-space: nowrap; }
+  .btn:hover { background: var(--surface-2); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .btn.small { height: 21px; padding: 0 7px; font-size: 11px; }
+  .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+
+  .help { padding: 0 12px 6px; color: var(--muted); font-size: 11px; }
+  .tabs { display: flex; gap: 4px; padding: 0 12px; border-bottom: 1px solid var(--border); }
+  .tab { padding: 5px 10px 6px; border: 0; background: transparent; color: var(--muted); font-size: 11.5px; border-bottom: 2px solid transparent; cursor: pointer; display: flex; gap: 5px; align-items: center; }
+  .tab.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+  .tab .b { background: var(--surface-3); border-radius: 999px; padding: 0 5px; font-size: 10px; color: var(--muted); }
+  .tab.active .b { background: var(--accent-soft); color: var(--accent); }
+
+  .panes { display: grid; grid-template-columns: 186px minmax(0, 1fr); gap: 8px; padding: 8px 12px 0; min-height: 0; flex: 1; }
+  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .panel-h { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border-subtle); }
+  .panel-h h2 { margin: 0; font-size: 10px; letter-spacing: .07em; font-weight: 700; color: var(--muted); text-transform: uppercase; }
+  .panel-h .meta { color: var(--muted); font-size: 10.5px; }
+  .panel-h .right { margin-left: auto; }
+  .search { display: flex; align-items: center; gap: 5px; height: 22px; border: 1px solid var(--border); border-radius: 4px; padding: 0 6px; background: var(--surface); }
+  .search input { border: 0; outline: 0; background: transparent; width: 140px; font-size: 11.5px; }
+  .search input::placeholder { color: var(--muted-2); }
+
+  .fields { list-style: none; margin: 0; padding: 4px; }
+  .fields button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 6px; border: 0; border-radius: 4px; background: transparent; color: #3a4756; text-align: left; cursor: pointer; }
+  .fields button:hover { background: var(--surface-2); }
+  .fields button.active { background: var(--accent-soft); color: var(--text); box-shadow: inset 2px 0 0 var(--accent); }
+  .fields .ic { width: 16px; text-align: center; color: var(--muted); font-size: 11px; }
+  .fields button.active .ic { color: var(--accent); }
+  .fields .nm { flex: 1; }
+  .fields .n { color: var(--muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  .fields button.active .n { color: var(--accent); }
+  .fields .zero { opacity: .45; }
+  .panel-note { margin-top: auto; border-top: 1px solid var(--border-subtle); background: #fafbfc; padding: 6px 8px; color: var(--muted); font-size: 10.5px; }
+
+  .vals { list-style: none; margin: 0; padding: 4px; overflow: auto; }
+  .val { position: relative; display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 4px; border: 1px solid transparent; overflow: hidden; }
+  .val + .val { margin-top: 1px; }
+  .val:hover { background: var(--surface-2); }
+  .val.sel { background: var(--accent-soft); border-color: var(--accent-border); }
+  .val .fill { position: absolute; left: 0; top: 0; bottom: 0; background: rgba(47,111,237,.10); pointer-events: none; }
+  .val.sel .fill { background: rgba(47,111,237,.16); }
+  .val .txt { position: relative; flex: 1; min-width: 0; }
+  .val .txt .v { font-family: var(--mono); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .val .count { position: relative; font-variant-numeric: tabular-nums; font-size: 11px; color: var(--muted); width: 62px; text-align: right; }
+  .val .act { position: relative; }
+  .chip { display: inline-block; font-size: 10px; padding: 0 5px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); color: var(--muted); margin-left: 4px; }
+  .chip.ex { color: #1b7f6b; border-color: rgba(45,160,140,.35); background: rgba(45,160,140,.1); }
+  .chip.warn { color: var(--warn); border-color: rgba(168,106,0,.3); background: rgba(242,193,78,.14); }
+
+  .foot { display: flex; align-items: center; gap: 10px; padding: 5px 12px; color: var(--muted); font-size: 11px; }
+  .foot .k { border: 1px solid var(--border); background: var(--surface); border-radius: 3px; padding: 0 4px; font-size: 10px; color: #55616e; }
+  .foot .right { margin-left: auto; color: var(--muted); }
+  .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); margin-right: 4px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <nav class="rail" aria-label="Secciones">
+    <span class="logo" aria-hidden="true">A</span>
+    <button class="ic" title="Panel">▦</button>
+    <button class="ic" title="Registro de auditoría">☰</button>
+    <button class="ic" title="Alarmas">⚑</button>
+    <button class="ic" title="Agentes">◉</button>
+    <button class="ic active" title="Ruido / Exclusiones">♫</button>
+    <button class="ic" title="Bases de datos">▤</button>
+    <button class="ic" title="Informes">▥</button>
+    <span class="sp"></span>
+    <button class="ic" title="Ajustes">⚙</button>
+  </nav>
+
+  <div class="main">
+    <div class="top">
+      <h1>RUIDO / EXCLUSIONES<b>todas las instancias · últimas 24 h</b></h1>
+      <div class="controls">
+        <select class="sel" aria-label="Ámbito"><option>todas las instancias</option><option>zamo-dev-rh-01</option></select>
+        <select class="sel" aria-label="Rango"><option>24 h</option><option>7 d</option><option>30 d</option><option>30d</option></select>
+        <button class="btn" type="button">↻ Actualizar (r)</button>
+        <button class="btn primary" type="button">＋ nueva regla (n)</button>
+      </div>
+    </div>
+    <p class="help">Se excluye solo si se cumplen TODOS los criterios · los eventos excluidos no se pueden recuperar · las reglas se aplican en ~60 s y no son retroactivas.</p>
+    <div class="tabs" role="tablist">
+      <button class="tab active" role="tab" aria-selected="true">Sugerencias (Tab) <span class="b">12</span></button>
+      <button class="tab" role="tab" aria-selected="false">Reglas <span class="b">1</span></button>
+    </div>
+
+    <div class="panes">
+      <section class="panel" aria-label="Campos">
+        <div class="panel-h"><h2>Campos</h2><span class="meta">(/ filtrar)</span></div>
+        <ul class="fields">
+          <li><button class="active" type="button"><span class="ic">◉</span><span class="nm">Usuario</span><span class="n">4</span></button></li>
+          <li><button type="button"><span class="ic">⚡</span><span class="nm">Acción</span><span class="n">5</span></button></li>
+          <li><button type="button"><span class="ic">▤</span><span class="nm">Aplicación</span><span class="n">0</span><span class="n zero"></span></button></li>
+          <li><button type="button"><span class="ic">◫</span><span class="nm">Base de datos</span><span class="n">2</span></button></li>
+          <li><button type="button"><span class="ic">⌂</span><span class="nm">Dirección IP</span><span class="n">1</span></button></li>
+          <li><button type="button"><span class="ic">▣</span><span class="nm">Máquina</span><span class="n">0</span></button></li>
+        </ul>
+        <div class="panel-note">Tab / Shift+Tab cambia de panel. En <b>Reglas</b> están las guardadas para editar o borrar.</div>
+      </section>
+
+      <section class="panel" aria-label="Valores de Usuario">
+        <div class="panel-h">
+          <h2>Usuario</h2><span class="meta">4 valores</span>
+          <span class="right"><label class="search"><span aria-hidden="true">⌕</span><input type="search" placeholder="filtrar valor…" aria-label="Filtrar valor"></label></span>
+        </div>
+        <ul class="vals">
+          <li class="val sel"><span class="fill" style="width:86%"></span><span class="txt"><span class="v">User_Dev_02</span></span><span class="count">805 · 85.6 %</span><span class="act"><button class="btn small primary" type="button">Excluir… (x)</button></span></li>
+          <li class="val"><span class="fill" style="width:13%"></span><span class="txt"><span class="v">CORP\maria.fernandez</span></span><span class="count">120 · 12.8 %</span><span class="act"><button class="btn small" type="button">Excluir… (x)</button></span></li>
+          <li class="val"><span class="fill" style="width:1.4%"></span><span class="txt"><span class="v">sa</span><span class="chip warn">administradora</span></span><span class="count">8 · 0.9 %</span><span class="act"><button class="btn small" type="button">Excluir… (x)</button></span></li>
+          <li class="val"><span class="fill" style="width:1%"></span><span class="txt"><span class="v">Usr_RespotServer</span><span class="chip ex">excluido</span></span><span class="count">2 · 0.2 %</span><span class="act"><button class="btn small ghost" type="button">Ver regla</button></span></li>
+        </ul>
+      </section>
+    </div>
+
+    <div class="foot">
+      <span class="dot"></span><span>conectado · 127.0.0.1:8080</span>
+      <span class="right">vista: ruido · ámbito todas · rango 24h</span>
+    </div>
+    <div class="foot" style="padding-top:0; margin-top:-3px">
+      <span><span class="k">↑</span> <span class="k">↓</span> mover</span>
+      <span><span class="k">x</span> excluir</span>
+      <span><span class="k">Tab</span> panel</span>
+      <span><span class="k">/</span> filtrar</span>
+      <span><span class="k">n</span> nueva regla</span>
+      <span class="right"><span style="color:#55616e">1 regla activa · 240 eventos ocultos en 24 h</span></span>
+    </div>
+  </div>
+</div>
+</body>
+</html>

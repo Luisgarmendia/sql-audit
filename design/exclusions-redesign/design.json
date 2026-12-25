@@ -1,0 +1,20 @@
+{
+  "title": "Exclusiones rediseñadas (web y escritorio)",
+  "brief": "Rediseño de Ruido / Exclusiones: en la web navegación por campos y reglas con resumen; en el escritorio, dos paneles (campos a la izquierda, valores del campo a la derecha) para que la lista larga deje de ser un scroll infinito.",
+  "artboards": [
+    {
+      "file": "01-web-exclusions.html",
+      "title": "Web · Exclusiones con campos a la izquierda, valores y filtro; pestaña de reglas",
+      "tradeoff": "Maestro-detalle por campo evita el muro de tarjetas; suma un clic para cambiar de campo.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "02-desktop-exclusions.html",
+      "title": "Escritorio 900×600 · Campos | valores | reglas en dos paneles y teclado",
+      "tradeoff": "Dos paneles fijos acortan la lista y todo entra sin scroll de página; menos contexto visible a la vez que en una lista única.",
+      "width": 902,
+      "height": 601
+    }
+  ]
+}

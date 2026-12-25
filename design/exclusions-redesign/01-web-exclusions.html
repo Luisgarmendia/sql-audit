@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ruido / Exclusiones · SQL Audit</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg:#0b0f14; --surface:#11161d; --surface-2:#161d26; --surface-3:#1c2531;
+    --border:#243040; --border-subtle:#1a222d; --text:#e6edf5; --muted:#93a4b8; --muted-strong:#b7c5d6;
+    --accent:#4c9aff; --accent-soft:#152a44; --accent-border:#2b4b74; --ok:#4ade80; --warn:#f2c14e; --danger:#ff7b72;
+    --sans: ui-sans-serif, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; --mono: ui-monospace, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.45 var(--sans); }
+  button, input, select { font: inherit; color: inherit; }
+  .topbar { display:flex; align-items:center; gap:12px; min-height:40px; padding:6px 14px; background:var(--surface); border-bottom:1px solid var(--border); }
+  .menu { display:grid; place-items:center; width:30px; height:28px; border:1px solid var(--border); border-radius:5px; background:var(--surface-2); color:var(--muted); }
+  .title { font-weight:650; white-space:nowrap; }
+  .sub { color:var(--muted); font-size:11.5px; }
+  .top-right { margin-left:auto; display:flex; gap:8px; align-items:center; }
+  .view { max-width:1280px; margin:0 auto; padding:16px 18px 24px; }
+  .head { display:flex; align-items:flex-end; gap:12px; flex-wrap:wrap; }
+  .head h1 { margin:0; font-size:11px; letter-spacing:.09em; color:var(--muted); font-weight:700; }
+  .head h1 b { color:var(--text); letter-spacing:.01em; font-size:13px; margin-left:8px; }
+  .head p { margin:3px 0 0; color:var(--muted); font-size:12px; }
+  .controls { margin-left:auto; display:flex; align-items:flex-end; gap:8px; flex-wrap:wrap; }
+  .f { display:flex; flex-direction:column; gap:3px; }
+  .f span { color:var(--muted); font-size:11px; }
+  select, .input { height:28px; padding:0 8px; background:var(--surface-2); border:1px solid var(--border); border-radius:5px; color:var(--text); }
+  .btn { display:inline-flex; align-items:center; gap:6px; height:28px; padding:0 11px; border-radius:5px; border:1px solid var(--border); background:var(--surface-2); color:var(--muted-strong); cursor:pointer; white-space:nowrap; font-size:12px; }
+  .btn:hover { background:var(--surface-3); border-color:var(--accent-border); color:var(--text); }
+  .btn.primary { background:var(--accent); border-color:var(--accent); color:#07111d; font-weight:600; }
+  .btn.primary:hover { background:#6fb0ff; }
+  .btn.small { height:24px; padding:0 8px; font-size:11.5px; }
+  .btn.ghost { background:transparent; }
+  .btn.danger { color:var(--danger); }
+
+  .kpis { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:10px; margin:14px 0 12px; }
+  .kpi { background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:10px 12px; display:flex; align-items:center; gap:10px; }
+  .kpi .n { font-size:20px; font-weight:650; font-variant-numeric:tabular-nums; }
+  .kpi .l { color:var(--muted); font-size:11.5px; }
+  .kpi .ico { width:30px; height:30px; border-radius:7px; display:grid; place-items:center; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent-border); font-size:14px; flex:none; }
+
+  .tabs { display:flex; gap:4px; border-bottom:1px solid var(--border); margin-bottom:12px; }
+  .tab { padding:7px 12px 8px; background:transparent; border:0; border-bottom:2px solid transparent; color:var(--muted); cursor:pointer; font-size:12.5px; display:flex; align-items:center; gap:6px; }
+  .tab:hover { color:var(--text); }
+  .tab.active { color:var(--text); border-bottom-color:var(--accent); font-weight:600; }
+  .tab .badge { background:var(--surface-3); border:1px solid var(--border); color:var(--muted); border-radius:999px; padding:0 6px; font-size:11px; }
+  .tab.active .badge { background:var(--accent-soft); border-color:var(--accent-border); color:var(--accent); }
+
+  .split { display:grid; grid-template-columns:236px minmax(0,1fr); gap:12px; align-items:start; }
+  .card { background:var(--surface); border:1px solid var(--border); border-radius:8px; overflow:hidden; }
+  .card-h { display:flex; align-items:center; gap:8px; padding:9px 12px; border-bottom:1px solid var(--border-subtle); }
+  .card-h h3 { margin:0; font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); font-weight:700; }
+  .card-h .meta { color:var(--muted); font-size:11.5px; }
+  .card-h .right { margin-left:auto; display:flex; gap:8px; align-items:center; }
+  .note { padding:8px 12px; color:var(--muted); font-size:11.5px; border-top:1px solid var(--border-subtle); background:#0e141b; }
+
+  .fields { list-style:none; margin:0; padding:6px; display:flex; flex-direction:column; gap:2px; }
+  .field { display:flex; align-items:center; gap:8px; width:100%; padding:8px 9px; border:1px solid transparent; border-radius:6px; background:transparent; color:var(--muted-strong); cursor:pointer; text-align:left; }
+  .field:hover { background:var(--surface-2); color:var(--text); }
+  .field.active { background:var(--accent-soft); border-color:var(--accent-border); color:var(--text); }
+  .field .ico { width:20px; text-align:center; color:var(--muted); }
+  .field.active .ico { color:var(--accent); }
+  .field .name { flex:1; }
+  .field .cnt { font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .field.active .cnt { color:var(--accent); }
+  .field .cnt.zero { opacity:.45; }
+
+  .vals { list-style:none; margin:0; padding:6px; display:flex; flex-direction:column; gap:2px; }
+  .val { position:relative; display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:12px; padding:9px 10px; border-radius:6px; overflow:hidden; border:1px solid transparent; }
+  .val:hover { background:var(--surface-2); border-color:var(--border); }
+  .val .fill { position:absolute; left:0; top:0; bottom:0; background:linear-gradient(90deg, rgba(76,154,255,.16), rgba(76,154,255,.04)); pointer-events:none; }
+  .val .n { position:relative; display:flex; align-items:center; gap:8px; min-width:0; }
+  .mono { font-family:var(--mono); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .val .d { position:relative; display:flex; align-items:center; gap:12px; white-space:nowrap; }
+  .val .count { font-variant-numeric:tabular-nums; font-weight:600; min-width:44px; text-align:right; }
+  .val .pct { color:var(--muted); font-size:11px; width:72px; text-align:right; }
+  .chip { display:inline-flex; align-items:center; gap:4px; font-size:10.5px; padding:1px 7px; border-radius:999px; border:1px solid; white-space:nowrap; }
+  .chip.covered { color:#5eead4; border-color:rgba(45,212,191,.38); background:rgba(45,212,191,.1); }
+  .chip.warn { color:var(--warn); border-color:rgba(242,193,78,.35); background:rgba(242,193,78,.08); }
+  .chip.login { color:#7cb7ff; border-color:rgba(124,183,255,.35); background:rgba(76,154,255,.12); }
+  .chip.filter { color:var(--muted-strong); border-color:var(--border); background:var(--surface-2); font-size:11.5px; padding:2px 8px; }
+  .val.excluded { opacity:.72; }
+
+  .search { display:flex; align-items:center; gap:6px; background:var(--surface-2); border:1px solid var(--border); border-radius:5px; padding:0 8px; height:28px; }
+  .search input { border:0; outline:0; background:transparent; width:220px; }
+  .search input::placeholder { color:var(--muted); }
+  .hint { color:var(--muted); font-size:11.5px; margin-top:8px; }
+
+  /* reglas tab */
+  .rule { display:flex; align-items:center; gap:10px; padding:11px 12px; border-bottom:1px solid var(--border-subtle); }
+  .rule:last-child { border-bottom:0; }
+  .rule .rule-main { flex:1; min-width:0; }
+  .rule .pills { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:4px; }
+  .rule .meta { color:var(--muted); font-size:11.5px; }
+  .rule .acts { display:flex; gap:6px; align-items:center; }
+  .empty { padding:22px 14px; text-align:center; color:var(--muted); }
+  .empty b { display:block; color:var(--muted-strong); margin-bottom:3px; }
+  .foot { display:flex; gap:14px; align-items:center; padding:5px 14px; background:var(--surface); border-top:1px solid var(--border); color:var(--muted); font-size:12px; }
+  .dot { display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--ok); margin-right:5px; }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <span class="menu" aria-hidden="true">☰</span>
+  <span class="title">Ruido / Exclusiones</span>
+  <span class="sub">todas las instancias · últimas 24 h</span>
+  <div class="top-right"><span class="menu" aria-hidden="true">⌘K</span><span class="menu" aria-hidden="true">◉</span></div>
+</header>
+<main class="view">
+  <div class="head">
+    <div>
+      <h1>RUIDO / EXCLUSIONES<b>Reglas que ocultan eventos</b></h1>
+      <p>Los eventos excluidos no se guardan y no se pueden recuperar. Las reglas se aplican dentro de ~60 s y no son retroactivas.</p>
+    </div>
+    <div class="controls">
+      <label class="f"><span>ámbito</span><select><option>todas las instancias</option><option>zamo-dev-rh-01</option></select></label>
+      <label class="f"><span>rango</span><select><option>24 h</option><option>7 d</option><option>30 d</option></select></label>
+      <button class="btn primary" type="button">＋ nueva regla <span style="opacity:.7;font-size:11px">n</span></button>
+    </div>
+  </div>
+
+  <div class="kpis">
+    <div class="kpi"><span class="ico" aria-hidden="true">⛔</span><div><div class="n">1</div><div class="l">regla activa</div></div></div>
+    <div class="kpi"><span class="ico" aria-hidden="true">◐</span><div><div class="n">936</div><div class="l">eventos ocultos en 24 h</div></div></div>
+    <div class="kpi"><span class="ico" aria-hidden="true">⚑</span><div><div class="n">0</div><div class="l">alarmas que perderían eventos</div></div></div>
+  </div>
+
+  <div class="tabs" role="tablist">
+    <button class="tab active" role="tab" aria-selected="true">Sugerencias <span class="badge">12</span></button>
+    <button class="tab" role="tab" aria-selected="false">Reglas <span class="badge">1</span></button>
+  </div>
+
+  <div class="split">
+    <section class="card" aria-label="Campos">
+      <div class="card-h"><h3>Campos</h3><span class="meta right">valores en 24 h</span></div>
+      <ul class="fields">
+        <li><button class="field active" type="button"><span class="ico">◉</span><span class="name">Usuario</span><span class="cnt">4</span></button></li>
+        <li><button class="field" type="button"><span class="ico">⚡</span><span class="name">Acción</span><span class="cnt">5</span></button></li>
+        <li><button class="field" type="button"><span class="ico">▤</span><span class="name">Aplicación</span><span class="cnt">0</span></button></li>
+        <li><button class="field" type="button"><span class="ico">◫</span><span class="name">Base de datos</span><span class="cnt">2</span></button></li>
+        <li><button class="field" type="button"><span class="ico">⌂</span><span class="name">Dirección IP</span><span class="cnt">1</span></button></li>
+        <li><button class="field" type="button"><span class="ico">▣</span><span class="name">Máquina</span><span class="cnt">0</span></button></li>
+      </ul>
+      <div class="note">Un valor con <b>Excluir…</b> crea una regla de un criterio. Desde ahí podés agregar más criterios para acotarla.</div>
+    </section>
+
+    <section class="card" aria-label="Valores de Usuario">
+      <div class="card-h">
+        <h3>Usuario</h3><span class="meta">4 valores en 24 h</span>
+        <div class="right"><label class="search"><span aria-hidden="true">⌕</span><input type="search" placeholder="filtrar valor…" aria-label="Filtrar valores"></label></div>
+      </div>
+      <ul class="vals">
+        <li class="val"><span class="fill" style="width:86%"></span><span class="n"><span class="mono">User_Dev_02</span></span><span class="d"><span class="count">805</span><span class="pct">85.6 %</span><button class="btn small" type="button">Excluir…</button></span></li>
+        <li class="val"><span class="fill" style="width:13%"></span><span class="n"><span class="mono">CORP\maria.fernandez</span></span><span class="d"><span class="count">120</span><span class="pct">12.8 %</span><button class="btn small" type="button">Excluir…</button></span></li>
+        <li class="val"><span class="fill" style="width:1.4%"></span><span class="n"><span class="mono">sa</span> <span class="chip warn">cuenta administradora</span></span><span class="d"><span class="count">8</span><span class="pct">0.9 %</span><button class="btn small" type="button">Excluir…</button></span></li>
+        <li class="val excluded"><span class="fill" style="width:1%"></span><span class="n"><span class="mono">Usr_RespotServer</span> <span class="chip covered">excluido</span></span><span class="d"><span class="count">2</span><span class="pct">0.2 %</span><button class="btn small ghost" type="button">Ver regla</button></span></li>
+      </ul>
+      <div class="note">El mayor volumen suele estar arriba: se ve de un vistazo dónde concentrar la exclusión sin recorrer seis tarjetas.</div>
+    </section>
+  </div>
+
+  <p class="hint">Las sugerencias cuentan eventos guardados en el rango elegido. Las reglas con varios criterios se ocultan solo si se cumplen todos (por ejemplo usuario + base + máquina).</p>
+</main>
+<footer class="foot"><span><span class="dot"></span>conectado · http://127.0.0.1:8080</span><span style="margin-left:auto">vista: ruido · ámbito todas las instancias · rango 24 h</span></footer>
+</body>
+</html>
