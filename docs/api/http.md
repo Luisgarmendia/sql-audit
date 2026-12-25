@@ -484,8 +484,13 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `window_seconds`, `silence_minutes`, `notify_channel`), `group` (the group key
   as an object, e.g. `{"principal":"EXAMPLE\\x","client_host":"172.16.1.9"}`),
   `range` (`from` = `opened_at` minus the rule window, `to` = `closed_at` or now,
-  half-open), `notified_at`, `activity`, `notes` and the additive
-  `distinct_statements`: the statements ([split statements](#split-statements)) among
+  half-open), `notified_at`, `activity`, `notes`, the additive
+  `changes` array and the additive `distinct_statements`. `changes` is always
+  present: `[]` for normal event incidents, and for an incident of the
+  `baseline` template one entry per covered change
+  `{id, detected_at, section, database_name, key, before, after, rollback}`
+  (oldest first; `rollback` nullable) from `alarm_incident_changes`.
+  `distinct_statements` counts the statements ([split statements](#split-statements)) among
   the incident's related events (same conditions as the related-events list),
   i.e. statements rather than audit parts. `event_count` keeps its stored value
   and is not recomputed. `activity` is the ordered history of
@@ -596,9 +601,10 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   disabled platform specification, missing server group, missing xp_cmdshell specification
   in master), `audit_drift_extra` (warn: extra group on the server specification),
   `audit_script_outdated` (informative, does not raise the status:
-  `LOGIN_CHANGE_PASSWORD_GROUP` is missing and was never reported, because the
-  instance was set up with an older script; password changes and unlocks are not
-  audited until `server-spec` is applied again) and
+  `LOGIN_CHANGE_PASSWORD_GROUP` or `SCHEMA_OBJECT_PERMISSION_CHANGE_GROUP` is
+  missing and was never reported, because the instance was set up with an older
+  script; password changes/unlocks or table permission changes are not audited
+  until `server-spec` is applied again) and
   `drift_unknown` (warn, "Sin permiso para verificar la configuración": the agent could not
   read the catalog). An agent that never sent spec state has no drift reason. `health` also
   has `followed_coverage[]` (`instance`, `database`, `schema`, `table`, `covered_by_spec`):
@@ -679,7 +685,9 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `text/plain; charset=utf-8`; `download=1` adds a
   `Content-Disposition: attachment` header. Unknown script names are 404
   `{"error":"script not found"}`; option validation errors are 400
-  (`factory.go:474-520`). The catalogue payload and the option names are owned
+  (`factory.go:474-520`). The `permission` category of `server-spec` includes
+  `LOGIN_CHANGE_PASSWORD_GROUP` and `SCHEMA_OBJECT_PERMISSION_CHANGE_GROUP`
+  (table GRANT/REVOKE/DENY); older scripts must be re-applied. The catalogue payload and the option names are owned
   by `control-plane/internal/factory`; request/response detail beyond the
   content types is TBD (owner: factory package). `server-audit` never reads the
   exclusion rules and never writes, replaces or removes the audit `WHERE`
@@ -1121,6 +1129,40 @@ non-negative integer`). Rows older than 30 days are purged by the retention job.
 - **No table audit script.** The former `GET /api/followed-tables/script`
   route is removed and answers 404 `not found`; there is no per-table database
   audit specification.
+
+### Baseline
+
+| Method | Path | Access | Handler |
+|---|---|---|---|
+| GET | `/api/baseline` | read-only (viewer) | `handler.go` → `baseline.go` `handleBaseline` |
+| GET | `/api/baseline/changes` | read-only (viewer) | `handler.go` → `baseline.go` `handleBaselineChanges` |
+
+- **Current snapshot.** `GET /api/baseline?instance_id=&section=&database_name=`
+  returns the current stored baseline items as an array of
+  `{instance_id, section, database_name, key, value, updated_at}` ordered by
+  instance, section, database and key. All filters are optional; an unknown
+  section is 400 `section must be one of server_config, server_permissions,
+  server_roles, logins, databases, db_permissions, db_roles, db_principals`.
+  Sections and value encodings are documented in the gRPC API and audit
+  ingestion docs.
+- **History.** `GET /api/baseline/changes?instance_id=&range=` returns the
+  recorded differences newest first as an array of
+  `{id, instance_id, detected_at, section, database_name, key, before, after,
+  rollback}`. `range` is `1h`, `24h` (default), `7d`, `30d` or `all`; anything
+  else is 400 `range must be 1h, 24h, 7d, 30d or all`. `before` is null for an
+  added item and `after` is null for a removed one. `rollback` is the derived
+  T-SQL to restore the before state, or null when it cannot be derived safely
+  (malformed/unknown encoding, added server config, object-level permission,
+  etc.). Hints: `server_config` → `EXEC sp_configure N'<name>', <before>;
+  RECONFIGURE;` (prefixed with `show advanced options` when advanced);
+  `databases` (key = database name) → `ALTER DATABASE [db] SET
+  TRUSTWORTHY|DB_CHAINING|AUTO_CLOSE|READ_ONLY ON|OFF;` for each changed flag;
+  `server_roles`/`db_roles` → `ALTER SERVER ROLE [role] ADD|DROP MEMBER
+  [member];` or `USE [db]; ALTER ROLE [role] ADD|DROP MEMBER [member];`;
+  `server_permissions`/`db_permissions` with class `SERVER`/`DATABASE` →
+  `GRANT|DENY <permission> TO [grantee];` or `REVOKE ... FROM [grantee];`
+  (with `WITH GRANT OPTION` when before was that state). Retention keeps the
+  latest 5,000 changes per instance and at most 90 days.
 
 ### Management reports
 

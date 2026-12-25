@@ -22,7 +22,7 @@ An array, in catalog order: (`massread` only when [offered](#row-counts)):
 | `inputs` | `[{"name": "...", "required": false}]`; names are body fields below |
 | `active` | a rule made from this template exists, enabled or not |
 | `rule_id`, `rule_enabled` | that rule, or `null` |
-| `coverage_gaps` | `[{"instance_id": "...", "missing_categories": ["ddl"], "missing_data": ["row_counts"]}]`, `[]` when covered. `missing_categories` may be `[]`; `missing_data` is present only for [`massread`](#row-counts) |
+| `coverage_gaps` | `[{"instance_id": "...", "missing_categories": ["ddl"], "missing_data": ["row_counts"], "message": "..."}]`, `[]` when covered. `missing_categories` may be `[]`; `missing_data` is present for [`massread`](#row-counts) (`row_counts`) and [`baseline`](#baseline-changes) (`baseline`, with `message: "sin línea base"`) |
 
 Coverage compares the categories configured for each instance with the ones the
 template needs. It does not inspect the audit specifications SQL Server really
@@ -65,7 +65,7 @@ it and activate again, or create a custom rule.
 
 ## Templates
 
-All windows are 600 s, except `bfok`, `offhours`, `newhost` and `massread`: 3600 s (see
+All windows are 600 s, except `bfok`, `offhours`, `newhost`, `massread` and `baseline`: 3600 s (see
 [late events](#late-events)).
 
 | Key | Condition | Group by | Threshold | Categories |
@@ -88,11 +88,53 @@ All windows are 600 s, except `bfok`, `offhours`, `newhost` and `massread`: 3600
 | `offhours` | successful events of category `permission` with `outside_schedule` Monday to Friday 08:00-18:00 | principal, instance | 1 | permission |
 | `newhost` | successful `LOGIN_SUCCEEDED` with `first_seen` 7 days | principal, client host | 1 | login |
 | `massread` (offered only with [row counts](#row-counts)) | successful events with `rows_over` 10000 | principal, instance | 1 | admin, dml |
+| `trustworthy` | category `ddl`, action `ALTER_DATABASE`, statement contains `trustworthy` | principal, instance | 1 | ddl |
+| `clr` | category `admin`, action `EXTERNAL_ACCESS_ASSEMBLY` or `UNSAFE_ASSEMBLY` (intento: may have failed; SAFE assemblies excluded) | principal, instance | 1 | admin |
+| `ownership` | category `permission`, action `TAKE_OWNERSHIP` | principal, instance | 1 | permission |
+| `serverrole` | category `permission`, action `ADD_MEMBER` or `DROP_MEMBER`, statement contains `server role` (database roles excluded) | principal, instance | 1 | permission |
+| `baseline` | changes between baseline snapshots of the instance (no audit filter, no inputs), see [Baseline changes](#baseline-changes) | instance | 1 | none |
 
 The `config` and `linked` templates also exclude the actions
 `BATCH_COMPLETED`, `SENSITIVE_BATCH_COMPLETED` and `RPC_COMPLETED` from their
 filter, so a batch statement that only mentions `sp_configure` or
-`sp_addlinkedserver` cannot fire them.
+`sp_addlinkedserver` cannot fire them. The statement-matching templates
+(`trustworthy`, `serverrole`) never fire on batch rows either: batch/RPC rows are
+hidden from ordinary rule evaluation and the filters select their exact actions.
+
+### Baseline changes
+
+The `baseline` template evaluates `baseline_changes` instead of audit events.
+Agents send a baseline snapshot at startup and every 6 hours
+(`ReportBaseline`; sections and encodings in the gRPC and audit ingestion docs).
+The first complete snapshot of an instance only seeds the baseline: no changes
+and no alert. Every later complete snapshot replaces the stored items and
+records changes (`before` null = added, `after` null = removed; retention: latest
+5,000 changes per instance and at most 90 days).
+
+The rule groups by instance. Uncovered changes in its window open an incident
+whose `event_count` is the number of changes it covers (table
+`alarm_incident_changes`). Covered changes never count again after the incident
+is resolved, like every other rule. An active incident is updated as new changes
+arrive and resolves after a full window (`window_seconds`) without a covering
+change. The notification lists one line per change
+`sección · base · clave: antes → después (rollback)`; the incident detail API
+carries `changes` (`[]` on normal incidents) with the structured fields and the
+same `rollback` hint (null when it cannot be derived safely: "sin rollback
+automático"). The template has no inputs, and `POST
+/api/alarm-templates/baseline/preview` counts baseline changes in the selected
+range instead of events. `GET /api/alarm-templates` reports a coverage gap
+`sin línea base` (`missing_data: ["baseline"]`, `message: "sin línea base"`) for
+instances that have never sent a snapshot.
+
+Rollback hints are T-SQL derived from the `before` value: `server_config` →
+`EXEC sp_configure N'<name>', <before>; RECONFIGURE;` (prefixed with show
+advanced options when advanced); `databases` → `ALTER DATABASE [db] SET
+TRUSTWORTHY|DB_CHAINING|AUTO_CLOSE|READ_ONLY ON|OFF;` for the changed flags;
+role memberships → `ALTER SERVER ROLE [role] ADD|DROP MEMBER [member];` or
+`USE [db]; ALTER ROLE [role] ADD|DROP MEMBER [member];`; permissions →
+`GRANT`/`REVOKE`/`DENY` when class (`SERVER`/`DATABASE`), permission and grantee
+are complete, else null. Unknown or malformed value encodings are skipped or
+yield null, never guessed.
 
 ## Rule conditions
 
@@ -330,10 +372,24 @@ What the capture showed beyond the names:
 
 ## Limits
 
-- **Password changes need a current script.** `server-spec` adds
-  `LOGIN_CHANGE_PASSWORD_GROUP`. Instances set up with an older script must
-  re-apply `server-spec` to see password changes and unlocks; agent health
-  reports them as `audit_script_outdated`. The coverage warning cannot tell.
+- **Password changes and table permissions need a current script.**
+  `server-spec` adds `LOGIN_CHANGE_PASSWORD_GROUP` and
+  `SCHEMA_OBJECT_PERMISSION_CHANGE_GROUP`. Instances set up with an older script
+  must re-apply `server-spec` to see password changes/unlocks and table
+  `GRANT`/`REVOKE`/`DENY`; agent health reports them as `audit_script_outdated`
+  until seen and critical drift if the group was seen and later removed. The
+  coverage warning cannot tell.
+- **Audit caveat for the new templates.** Failed statements often audit with
+  `succeeded=1` (permission-check semantics), so `trustworthy`, `clr`,
+  `ownership` and `serverrole` events do not prove the change was applied. The
+  `clr` template catches *attempts* with `EXTERNAL_ACCESS`/`UNSAFE`, including
+  ones blocked by `clr strict security` (default 1) or missing permission;
+  SAFE assemblies (`CREATE_OBJECT`/`DROP_OBJECT` in `ddl`) are not included.
+  `serverrole` matches only `ALTER SERVER ROLE` (`ADD_MEMBER`/`DROP_MEMBER` with
+  statement `server role`), never database roles (`ALTER ROLE`), and uses
+  `DROP MEMBER` (REMOVE MEMBER is invalid T-SQL). `sp_configure` is dml `EXECUTE`
+  and `RECONFIGURE` is admin `ALTER_SETTINGS`; `sp_OACreate` has no dedicated
+  group.
 - Not confirmed: other SQL Server versions and SQL Server on Windows, Windows
   logins, a real SSMS client (the application names were set by a test client),
   and `xp` on Windows. On Linux `xp_cmdshell` cannot be enabled; a blocked

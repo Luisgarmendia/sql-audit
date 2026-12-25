@@ -33,6 +33,8 @@ type templateJSON struct {
 	CoverageGaps []struct {
 		InstanceID        string   `json:"instance_id"`
 		MissingCategories []string `json:"missing_categories"`
+		MissingData       []string `json:"missing_data"`
+		Message           string   `json:"message"`
 	} `json:"coverage_gaps"`
 }
 
@@ -66,8 +68,8 @@ func TestAlarmTemplates(t *testing.T) {
 	h := api.NewHandler(st, slog.New(slog.NewTextHandler(io.Discard, nil)), testAdminToken)
 
 	list := listTemplates(t, h)
-	if len(list) != 17 {
-		t.Fatalf("templates = %d, want 17", len(list))
+	if len(list) != 22 {
+		t.Fatalf("templates = %d, want 22", len(list))
 	}
 	login := list["login"]
 	if login.Active || login.RuleID != nil || login.Name.ES == "" || login.Name.EN == "" || login.Explanation.ES == "" ||

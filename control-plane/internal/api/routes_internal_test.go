@@ -23,6 +23,8 @@ var routePolicy = map[string]struct{ public, viewerGET, viewerPOST bool }{
 	"/api/databases":                   {viewerGET: true},
 	"/api/inventories/databases":       {viewerGET: true},
 	"/api/inventories/tables":          {viewerGET: true},
+	"/api/baseline":                    {viewerGET: true},
+	"/api/baseline/changes":            {viewerGET: true},
 	"/api/followed-tables":             {viewerGET: true},
 	"/api/followed-tables/summary":     {viewerGET: true},
 	"/api/agents":                      {viewerGET: true},

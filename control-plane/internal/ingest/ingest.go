@@ -38,6 +38,7 @@ type Store interface {
 	CertificateStatus(ctx context.Context, serial, identity string) (store.CertStatus, error)
 	RecordRenewedClientCert(ctx context.Context, c store.IssuedCert) error
 	ReplaceInventory(ctx context.Context, instanceID, databaseName string, tables []store.InventoryTable, updatedAt time.Time) error
+	ReplaceBaseline(ctx context.Context, instanceID string, items []store.BaselineItem, detectedAt time.Time) (int, error)
 	ReplaceDatabaseStatus(ctx context.Context, instanceID string, dbs []store.DatabaseStatus, reportedAt time.Time) error
 	SetAgentRuntime(ctx context.Context, agentID string, r store.AgentRuntime) error
 	ListAgentOrders(ctx context.Context, agentID string, limit int) ([]store.AgentOrder, error)

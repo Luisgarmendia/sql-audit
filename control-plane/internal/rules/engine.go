@@ -83,7 +83,13 @@ func (e *Engine) Evaluate(ctx context.Context, now time.Time) error {
 			}
 			r.TimeZone = zone
 		}
-		if err := e.evaluateRule(ctx, r, now); err != nil {
+		var err error
+		if isBaselineRule(r) {
+			err = e.evaluateBaselineRule(ctx, r, now)
+		} else {
+			err = e.evaluateRule(ctx, r, now)
+		}
+		if err != nil {
 			errs = append(errs, fmt.Errorf("rule %s: %w", r.ID, err))
 		}
 	}

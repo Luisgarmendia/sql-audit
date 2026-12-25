@@ -35,8 +35,10 @@ type coverageGapResponse struct {
 	InstanceID        string   `json:"instance_id"`
 	MissingCategories []string `json:"missing_categories"`
 	// MissingData lists data the template needs that the instance has not sent:
-	// "row_counts".
+	// "row_counts" or "baseline".
 	MissingData []string `json:"missing_data,omitempty"`
+	// Message is the human-readable gap, e.g. "sin línea base".
+	Message string `json:"message,omitempty"`
 }
 
 type templateRequest struct {
@@ -65,6 +67,11 @@ func (s *server) handleAlarmTemplates(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "list instances with row counts failed", err)
 		return
 	}
+	withBaseline, err := s.store.InstancesWithBaseline(r.Context())
+	if err != nil {
+		s.internalError(w, "list instances with baseline failed", err)
+		return
+	}
 	active := make(map[string]store.AlarmRule, len(stored))
 	for _, x := range stored {
 		if x.TemplateID != "" {
@@ -86,6 +93,9 @@ func (s *server) handleAlarmTemplates(w http.ResponseWriter, r *http.Request) {
 		}
 		if t.RowsOver != nil {
 			resp.CoverageGaps = rowCountGaps(resp.CoverageGaps, categories, withRows)
+		}
+		if t.ID == "baseline" {
+			resp.CoverageGaps = baselineGaps(categories, withBaseline)
 		}
 		if x, ok := active[t.ID]; ok {
 			resp.Active, resp.RuleID, resp.RuleEnabled = true, &x.ID, &x.Enabled
@@ -127,6 +137,21 @@ func coverageGaps(needed []string, instances map[string]string) []coverageGapRes
 // once some instance sends row counts.
 func offered(t rules.Template, withRows map[string]bool) bool {
 	return t.RowsOver == nil || len(withRows) > 0
+}
+
+// baselineGaps reports the instances that have never sent a baseline snapshot;
+// the baseline template cannot see changes there yet.
+func baselineGaps(instances map[string]string, withBaseline map[string]bool) []coverageGapResponse {
+	out := []coverageGapResponse{}
+	for _, id := range slices.Sorted(maps.Keys(instances)) {
+		if withBaseline[id] {
+			continue
+		}
+		out = append(out, coverageGapResponse{
+			InstanceID: id, MissingCategories: []string{}, MissingData: []string{"baseline"}, Message: "sin línea base",
+		})
+	}
+	return out
 }
 
 // rowCountGaps adds to the category gaps the instances that have sent no row

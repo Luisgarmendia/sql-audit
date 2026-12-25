@@ -55,6 +55,7 @@ type Store interface {
 	ArchiveStore
 	ArchiveUnitStore
 	HealthNotifyStore
+	BaselineStore
 	TimeZoneStore
 	NotificationChannelStore
 	SessionStore
@@ -304,6 +305,8 @@ func (s *server) routes() []route {
 		{"/api/databases", s.handleDatabases, accessReadOnly},
 		{"/api/inventories/databases", s.handleInventoryDatabases, accessReadOnly},
 		{"/api/inventories/tables", s.handleInventoryTables, accessReadOnly},
+		{"/api/baseline", s.handleBaseline, accessReadOnly},
+		{"/api/baseline/changes", s.handleBaselineChanges, accessReadOnly},
 		{"/api/followed-tables", s.handleFollowedTables, accessReadOnly},
 		{"/api/followed-tables/summary", s.handleFollowedTablesSummary, accessReadOnly},
 		{"/api/agents", s.handleAgents, accessReadOnly},

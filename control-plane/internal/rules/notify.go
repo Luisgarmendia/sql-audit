@@ -76,9 +76,9 @@ func (l LogNotifier) Notify(ctx context.Context, n Notification) error {
 	msg := "alarm incident opened"
 	if n.Subject != "" {
 		msg = n.Subject
-		if len(n.Lines) > 0 {
-			attrs = append(attrs, "detail", strings.Join(n.Lines, " "))
-		}
+	}
+	if len(n.Lines) > 0 {
+		attrs = append(attrs, "detail", strings.Join(n.Lines, " "))
 	}
 	lg.WarnContext(ctx, msg, attrs...)
 	return nil
@@ -339,6 +339,9 @@ func slackSummary(n Notification) string {
 	if n.IncidentID != "" {
 		s += " - incident " + sanitizeLine(n.IncidentID)
 	}
+	for _, l := range n.Lines {
+		s += "\n" + sanitizeLine(l)
+	}
 	if n.IncidentURL != "" {
 		s += " " + sanitizeLine(n.IncidentURL)
 	}
@@ -522,6 +525,9 @@ func renderEmailText(n Notification) string {
 	fmt.Fprintf(&b, "Opened at: %s\r\n", n.localTime(n.OpenedAt))
 	if n.IncidentID != "" {
 		fmt.Fprintf(&b, "Incident: %s\r\n", sanitizeLine(n.IncidentID))
+	}
+	for _, l := range n.Lines {
+		fmt.Fprintf(&b, "%s\r\n", sanitizeLine(l))
 	}
 	if n.IncidentURL != "" {
 		fmt.Fprintf(&b, "Link: %s\r\n", sanitizeLine(n.IncidentURL))
