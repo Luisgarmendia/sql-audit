@@ -65,6 +65,9 @@ type Store interface {
 	LogStore
 	OrderStore
 	ReportStore
+	EvidenceStore
+	ReportScheduleStore
+	MaintenanceWindowStore
 	RowCountStore
 	IntegrityStore
 }
@@ -300,6 +303,7 @@ func (s *server) routes() []route {
 		{"/api/session", s.handleSession, accessReadOnly},
 		{"/api/events", s.handleEvents, accessReadOnly},
 		{"/api/events/", s.handleEventByID, accessReadOnly},
+		{"/api/evidence", s.handleEvidence, accessReadOnly},
 		{"/api/timeline", s.handleTimeline, accessReadOnly},
 		{"/api/row-counts", s.handleRowCounts, accessReadOnly},
 		{"/api/row-counts/script", s.handleRowCountsScript, accessAdmin},
@@ -327,12 +331,16 @@ func (s *server) routes() []route {
 		{"/api/reports/export", s.handleReportExport, accessReadOnly},
 		{"/api/reports/decisions", s.handleReportDecisions, accessReadOnly},
 		{"/api/reports/decisions/", s.handleReportDecisionByID, accessAdmin},
+		{"/api/report-schedules", s.handleReportSchedules, accessReadOnly},
+		{"/api/report-schedules/", s.handleReportScheduleByID, accessReadOnly},
 		{"/api/alarm-rules", s.handleAlarmRules, accessReadOnly},
 		{"/api/alarm-rules/", s.handleAlarmRuleByID, accessReadOnly},
 		{"/api/alarm-templates", s.handleAlarmTemplates, accessReadOnly},
 		{"/api/alarm-templates/", s.handleAlarmTemplateAction, accessReadOnly},
 		{"/api/incidents", s.handleIncidents, accessReadOnly},
 		{"/api/incidents/", s.handleIncidentSub, accessReadOnly},
+		{"/api/maintenance-windows", s.handleMaintenanceWindows, accessReadOnly},
+		{"/api/maintenance-windows/", s.handleMaintenanceWindowByID, accessReadOnly},
 		{"/api/exclusions", s.handleExclusions, accessReadOnly},
 		{"/api/exclusions/", s.handleExclusionSub, accessReadOnly},
 		{"/api/storage", s.handleStorage, accessReadOnly},

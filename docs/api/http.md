@@ -130,6 +130,7 @@ header when it is wrong (`requireGET`, `handler.go:294`; `methodNotAllowed`,
 |---|---|---|---|
 | GET | `/api/events` | read-only | `handler.go:193` → `handler.go:363` `handleEvents` |
 | GET | `/api/events/{id}` | read-only | `handler.go:194` → `handler.go:447` `handleEventByID` |
+| GET | `/api/evidence` | read-only (viewer GET) | `handler.go` → `evidence.go` `handleEvidence` |
 | GET | `/api/timeline` | read-only (viewer allowed) | `handler.go` → `timeline.go` `handleTimeline` |
 
 `GET /api/events` query parameters (`handleEvents`):
@@ -321,6 +322,44 @@ match it, keeping their other filters and conditions: the templates `sa`,
 different one of the same category. Rule preview and the incident's event list do
 not include these matches: search the events by action `UNREADABLE_RECORD`.
 
+### Evidence package (signed ZIP)
+
+`GET /api/evidence` (viewer allowed) returns an `application/zip` attachment
+`evidence-<...>.zip` with a self-verifying, signed evidence package:
+
+| Entry | Content |
+|---|---|
+| `events.jsonl` | canonical JSON lines of every stored column plus `raw` parsed as a JSON value/object, ordered chronologically by `occurred_at` then `sequence_no` |
+| `incident.json` | only for `incident_id=` mode: incident metadata (same fields as incident detail), rule snapshot, group, range, activity, notes, `event_ids` and `changes` (including baseline/config incident changes) |
+| `manifest.json` | `format: "sqlaudit-evidence-v1"`, `kind: "incident"|"range"`, `generated_at`, `event_count`, `first_event_id`, `last_event_id`, `events_sha256` (SHA-256 hex of `events.jsonl` bytes), `incident_id` or `filters`, `key_id`, `controld_version` |
+| `manifest.sig` | raw Ed25519 signature of the exact `manifest.json` bytes using the archive signing key (`<data-dir>/archive-signing.key.enc`) |
+
+Choose one mode:
+
+- **Incident:** `?incident_id=<id>` exports the incident's related events as the
+  incident detail shows them (hidden batch rows excluded; `rows_over` incidents
+  list their linked access events) plus `incident.json`; unknown incident is 404.
+- **Range:** `from` and `to` (RFC3339, required, `to > from`) plus optional
+  `instance_id` (alias `instance`), `principal`, `client_host`, `category`,
+  `action`, `object`, `database` and `include_batches=1`. Events are the stored
+  events matching like `/api/events`; hidden batch/RPC rows are excluded unless
+  `include_batches=1`.
+
+Missing both/neither mode, combining `incident_id` with range filters, invalid
+RFC3339/reversed range, unknown category, invalid `include_batches` and unknown
+parameters are 400. The endpoint needs the archive signing key
+(`503` when it is unavailable).
+
+Offline verification (same published PEM as `/api/settings/archive/public-key`):
+
+```
+controld verify-evidence evidence.zip --public-key archive-public.pem
+```
+
+Exit code 0 prints `evidence ok: N events ...`; tampering of `events.jsonl`,
+`manifest.json` or `manifest.sig`, a wrong key, or missing entries exits
+non-zero with the failing check. See the [evidence runbook](../operations/evidence-package.md).
+
 ### Agent logs
 
 | Method | Path | Access | Handler |
@@ -399,6 +438,8 @@ changes.
 | GET | `/api/incidents/{id}`, `/api/incidents/{id}/events`, `/api/incidents/{id}/breakdown` | read-only | `handler.go:209` → `incident_detail.go` `handleIncidentDetail`, `handleIncidentEvents`, `handleIncidentBreakdown` (dispatched from `handleIncidentSub`) |
 | POST | `/api/incidents/{id}/ack`, `/api/incidents/{id}/resolve` | read-only | `handler.go:209` → `alarms.go:526` `handleIncidentSub` |
 | POST | `/api/incidents/{id}/notes` | admin only (viewers get 403 from the route policy) | `handler.go:209` → `incident_detail.go` `handleAddIncidentNote` (dispatched from `handleIncidentSub`) |
+| GET, POST | `/api/maintenance-windows` | read-only (viewer GET; POST admin) | `handler.go` → `maintenance_windows.go` `handleMaintenanceWindows` |
+| PUT, DELETE | `/api/maintenance-windows/{id}` | admin only | `handler.go` → `maintenance_windows.go` `handleMaintenanceWindowByID` |
 
 Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
 
@@ -1328,6 +1369,9 @@ non-negative integer`). Rows older than 30 days are purged by the retention job.
 | GET | `/api/reports/export` | read-only | `handler.go` → `reports_export.go` `handleReportExport` |
 | GET, POST | `/api/reports/decisions` | read-only (viewer GET; POST is admin-only) | `handler.go` → `reports.go` `handleReportDecisions` |
 | DELETE | `/api/reports/decisions/{id}` | admin | `handler.go` → `reports.go` `handleReportDecisionByID` |
+| GET, POST | `/api/report-schedules` | read-only (viewer GET; POST admin) | `handler.go` → `report_schedules.go` `handleReportSchedules` |
+| PUT, DELETE | `/api/report-schedules/{id}` | admin only | `handler.go` → `report_schedules.go` `handleReportScheduleByID` |
+| GET | `/api/report-schedules/{id}/latest` | read-only | `handler.go` → `report_schedules.go` `handleReportScheduleLatest` |
 
 The principal, instance and risk reports, and the export, share the period
 parameters and `instance` (optional).
@@ -1471,6 +1515,31 @@ keeps only the latest decision of each subject when it is still
 decisions unchanged; `DELETE /api/reports/decisions/{id}` answers 204 or 404
 `report decision not found`.
 
+### Maintenance windows
+
+Maintenance windows silence alarm notifications for planned work without
+stopping incident creation/coverage.
+
+- `GET /api/maintenance-windows` (viewer) returns an array of
+  `{id, instance_id, starts_at, ends_at, note, created_by, created_at, active}`.
+  `instance_id` is `null` for all instances; `active` is computed server-side on
+  the half-open interval `[starts_at, ends_at)`.
+- `POST /api/maintenance-windows` (admin) takes
+  `{instance_id?, starts_at, ends_at, note?}`; timestamps are RFC3339, stored in
+  UTC and `ends_at` must be after `starts_at` (400 otherwise).
+- `PUT /api/maintenance-windows/{id}` (admin, partial) updates the supplied
+  fields; sending `instance_id: null` makes the window global. Validation
+  errors are 400 and leave the stored window unchanged.
+- `DELETE /api/maintenance-windows/{id}` (admin) answers 204 or 404.
+
+While a window is active the rules engine still opens, updates and covers
+incident events, but does not send the incident notification and logs the
+suppression. A window matches when `instance_id` is null, when the rule filter
+`instance_id` equals it, or when the rule groups by `instance_id` with that
+group value. An unscoped rule (no instance filter and no `instance_id` group)
+matches only a global window. Health notices are not affected; after the window
+ends behaviour returns to normal and `silence_minutes` is unchanged.
+
 ### Catch-all
 
 | Method | Path | Access | Handler |
@@ -1480,6 +1549,37 @@ decisions unchanged; `DELETE /api/reports/decisions/{id}` answers 204 or 404
 Unmatched `/api` paths answer 404 `{"error":"not found"}`. Because the policy
 is `accessAnyRole`, an authenticated viewer sees the same 404 as an admin; no
 authentication still yields 401 first (`auth.go:106-107`).
+
+### Scheduled reports
+
+Scheduled reports run inside `controld` every minute in the platform time zone.
+
+- `GET /api/report-schedules` (viewer) returns an array of schedules with
+  `id, name, kind (principal|instance|risk), instance_id, range (24h|7d|30d|all),
+  cadence (daily|weekly), weekday (0=Sunday..6=Saturday, null for daily),
+  time_of_day (HH:MM), format (csv|pdf), channel_ids, enabled, last_run_at,
+  last_status, last_file, principal/preset (optional selectors), created_at,
+  created_by, updated_at`.
+- `POST /api/report-schedules` (admin) validates the same fields; `weekday` is
+  required for `weekly` and must be null for `daily`; `channel_ids` must
+  reference existing notification channels (unknown channel is 400).
+- `PUT /api/report-schedules/{id}` (admin, partial) updates only supplied
+  fields; `weekday: null` clears the weekday when switching to daily. Invalid
+  input is 400 and leaves the schedule unchanged; unknown id is 404.
+- `DELETE /api/report-schedules/{id}` (admin) answers 204 or 404.
+- `GET /api/report-schedules/{id}/latest` (viewer) downloads the last generated
+  file as an attachment (`text/csv` or `application/pdf`); 404 when the schedule
+  never generated a report or the file is missing.
+
+Each due schedule runs once per period (protected by `last_run_at`). The report
+is built with the same report builders as `/api/reports/export` and saved under
+`<data-dir>/report-runs/<schedule-id>/<UTC timestamp>.<ext>`; only the newest 5
+files per schedule are kept. A successful run sends a notification through the
+configured channels with source `report` (recorded in notification deliveries),
+subject `Informe programado: <name>` and summary lines (name, kind, range,
+generated_at, file name and "descargue desde Informes programados"). Generation
+failures are recorded in `last_status`/`last_run_at` and do not stop the loop or
+other schedules; they are retried in the next period.
 
 ## UI mount
 

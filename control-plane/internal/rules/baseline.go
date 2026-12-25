@@ -82,6 +82,12 @@ func (e *Engine) evaluateBaselineRule(ctx context.Context, r store.AlarmRule, no
 				continue
 			}
 		}
+		if suppressed, err := e.maintenanceSuppressed(ctx, r, g.Key, now); err != nil {
+			errs = append(errs, err)
+			continue
+		} else if suppressed {
+			continue
+		}
 		changes, err := e.store.BaselineIncidentChanges(ctx, inc.ID)
 		if err != nil {
 			errs = append(errs, err)

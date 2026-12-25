@@ -41,6 +41,9 @@ Exact request and response shapes are in
 | GET | `/api/reports/export` | S7 CSV/PDF export of any report |
 | GET, POST | `/api/reports/decisions` | list decisions / save a decision (admin) |
 | DELETE | `/api/reports/decisions/{id}` | delete a decision (admin) |
+| GET, POST | `/api/report-schedules` | list schedules / create a schedule (admin) |
+| PUT, DELETE | `/api/report-schedules/{id}` | update partially / delete a schedule (admin) |
+| GET | `/api/report-schedules/{id}/latest` | download the last generated file (viewer) |
 
 Common parameters are `range` (`today`, `7d`, `30d`) or `from` and `to`
 (RFC3339 or `YYYY-MM-DD`, at most 366 days), `timezone` (IANA name, default
@@ -138,6 +141,32 @@ every match.
 (boolean), `limit` and `offset`. `pending=true` keeps only the latest decision
 of each subject when it is still `requiere_accion`; it cannot be combined with
 `status`. `DELETE /api/reports/decisions/{id}` returns 204 or 404.
+
+## Scheduled reports
+
+A schedule stores `name`, `kind` (`principal`|`instance`|`risk`), optional
+`instance_id`, `range` (`24h`|`7d`|`30d`|`all`), `cadence` (`daily`|`weekly`),
+`weekday` (`0`=Sunday..`6`=Saturday, required weekly and null daily),
+`time_of_day` (`HH:MM` in the platform time zone), `format` (`csv`|`pdf`),
+`channel_ids`, `enabled`, and optional selectors `principal` (default `*`) and
+`preset` (default `brute_force_success`). Channel ids must reference existing
+notification channels; validation errors are 400.
+
+`controld` runs a minute ticker that evaluates each enabled schedule in the
+platform time zone and runs it at most once per daily/weekly period using
+`last_run_at`. The report is built with the same builders as the export
+endpoint (CSV/PDF), saved under
+`<data-dir>/report-runs/<schedule-id>/<UTC timestamp>.<ext>`, and only the
+newest 5 files are kept. A successful run sends a notification through the
+schedule channels with source `report`, subject `Informe programado: <name>` and
+a short summary (name, kind, range, generated_at, file name and where to
+download). Failures are stored in `last_status`/`last_run_at` and retried next
+period; one failing schedule never stops the loop. See
+[HTTP API § Scheduled reports](../../api/http.md#scheduled-reports) and the
+[evidence runbook](../../operations/evidence-package.md#scheduled-reports-and-maintenance-windows).
+
+The admin screens for scheduled reports are in the web console; the desktop app
+is out of scope for these admin screens in this version (API/CLI available).
 
 ## Performance and indexes
 

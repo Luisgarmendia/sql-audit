@@ -177,6 +177,12 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 				continue
 			}
 		}
+		if suppressed, err := e.maintenanceSuppressed(ctx, r, g.Key, now); err != nil {
+			errs = append(errs, err)
+			continue
+		} else if suppressed {
+			continue
+		}
 		var lines []string
 		if r.TemplateID == "config" {
 			changes, err := e.store.ConfigIncidentChanges(ctx, r, inc, now)
@@ -263,6 +269,21 @@ func (e *Engine) notify(ctx context.Context, n Notification) bool {
 		return false
 	}
 	return e.router.Send(ctx, SourceAlarm, n.IncidentID, ids, n).Sent > 0
+}
+
+// maintenanceSuppressed reports whether an active maintenance window covers
+// a notification for rule r and groupKey at now. It logs the suppression.
+func (e *Engine) maintenanceSuppressed(ctx context.Context, r store.AlarmRule, groupKey string, now time.Time) (bool, error) {
+	w, err := e.store.ActiveMaintenanceWindowFor(ctx, now, r, groupKey)
+	if err != nil {
+		return false, fmt.Errorf("check maintenance window: %w", err)
+	}
+	if w == nil {
+		return false, nil
+	}
+	e.Logger.InfoContext(ctx, fmt.Sprintf("notification suppressed for %s/%s (maintenance window %s)", r.Name, groupKey, w.ID),
+		"rule_id", r.ID, "rule", r.Name, "group_key", groupKey, "maintenance_window_id", w.ID)
+	return true, nil
 }
 
 // Run evaluates every interval until ctx is cancelled, returning ctx.Err().

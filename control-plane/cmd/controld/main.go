@@ -56,6 +56,11 @@ func main() {
 				commandError("verify-archive failed", err, log)
 			}
 			return
+		case "verify-evidence":
+			if err := verifyEvidenceCommand(os.Args[2:], os.Stdout); err != nil {
+				commandError("verify-evidence failed", err, log)
+			}
+			return
 		case "service":
 			if err := serviceCommand(os.Args[2:], log); err != nil {
 				commandError("service failed", err, log)
@@ -332,6 +337,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		httpTLSConfig, defaultHTTPTimeouts)
 	errC := make(chan error, 3)
 	router := &rules.Router{Store: st, Deliverer: rules.NewDeliverer(smtpLive), MasterKey: masterKey, Logger: log}
+	reportSched := &reportScheduler{Store: st, DataDir: cfg.DataDir, Router: router, Log: log, Now: time.Now}
+	reportSchedCtx, stopReportSched := context.WithCancel(ctx)
+	reportSchedDone := make(chan struct{})
+	defer func() { stopReportSched(); <-reportSchedDone }()
+	go func() {
+		defer close(reportSchedDone)
+		runReportSchedulerLoop(reportSchedCtx, reportSched, reportScheduleInterval)
+	}()
 	engine := rules.NewEngine(st, router)
 	engine.Logger = log
 	engine.PublicURL = cfg.PublicURL

@@ -13,6 +13,7 @@ const (
 	DeliverySourceAlarm  = "alarm"
 	DeliverySourceHealth = "health"
 	DeliverySourceTest   = "test"
+	DeliverySourceReport = "report"
 
 	DeliverySent       = "sent"
 	DeliveryFailed     = "failed"
