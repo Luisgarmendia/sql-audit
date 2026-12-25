@@ -5,6 +5,41 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.50] - 2026-12-25
+
+### Antes de actualizar
+
+- Haga una copia de seguridad.
+- Actualice el servidor, los agentes y las consolas; esta versión cambia el agente.
+- El primer arranque migra la base de datos para esta versión (migración 0040). **No lo
+  interrumpa.**
+- La reconciliación cuenta desde el arranque del agente y hasta 200 archivos, y puede mostrar
+  diferencias por eventos en búfer.
+- Los sellos son solo de horas UTC cerradas y no rellenan horas faltantes anteriores al último
+  sello.
+- Exporte los sellos fuera del servidor para que sirvan como prueba.
+- En Linux la cobertura es estimada.
+
+### Novedades
+
+- Aviso anticipado de riesgo de pérdida: el agente informa cuántos archivos de auditoría hay, el
+  más viejo, el tamaño total y los límites; la salud muestra cobertura y atraso (advertencia al
+  50 % y crítico al 100 %; también con el agente caído con lo último sabido).
+- Reconciliación por archivo entre filas entregadas y guardadas (panel Integridad en la web).
+- Sellos de integridad por hora UTC con cadena SHA-256, botón/API para sellar horas cerradas,
+  verificar (detecta eventos modificados o quitados) y exportar los sellos en JSON.
+
+### Mejoras
+
+- Las reglas de exclusión reducidas por un problema temporal de SQL Server reintentan el conjunto
+  completo a los 10 minutos (duplicando hasta 60) y se reportan como advertencia con cuántas
+  aplican y cuándo reintentan, no como error crítico de lectura.
+
+### Correcciones
+
+- En Linux el tiempo del archivo más viejo se estima por su última escritura (fecha de creación
+  1601), conservador para avisar antes.
+
 ## [0.1.49] - 2026-12-25
 
 ### Antes de actualizar
