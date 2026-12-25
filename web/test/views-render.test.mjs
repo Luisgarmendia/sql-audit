@@ -164,7 +164,7 @@ test("databases view groups by instance and opens the database inline with table
     { databases, instances: instancesInfo, now: testNow, ...wired }
   );
   has(html, 'class="group-row"', 'role="button"', 'tabindex="0"', 'aria-expanded="true"', "SQL 01", "6 bases", "2 seguidos",
-    "Tablas de ventas", "Procedimientos seguidos", "dbo.sp_ActualizaVentas", "ejecuciones 24 h", "última ejecución", "cuentas",
+    "Tablas de ventas", "Procedimientos seguidos", "dbo.sp_ActualizaVentas", "ejecuciones 24 h", "última actividad", "cuentas",
     "Ver todos los eventos", "Dejar de seguir", "Seguir un procedimiento", 'value="dbo"', "sp_CierraMes",
     "usuario1", "Reporting", "éxito", "falló", "dbo.clientes", "auditoría general", "ddl");
   assert.match(html, /followed-count[^>]*>\s*2\s*</);

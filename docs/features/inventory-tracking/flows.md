@@ -134,7 +134,7 @@ sequenceDiagram
     API->>ST: TableSummary + QueryEvents
     ST-->>API: EXECUTE count, last event, principals; latest executions
     API-->>W: 200 summary + events
-    Note over W: KPI executions (EXECUTE), last execution, accounts,<br/>hourly bars or none, latest 3 rows; notice names missing dml/ddl
+    Note over W: KPI executions (EXECUTE), last activity, accounts,<br/>hourly bars or none, latest 3 rows; notice names missing dml/ddl
 ```
 
 - `DatabasesView.svelte` keys rows by `instance_id` and `database_name` and
@@ -158,7 +158,8 @@ sequenceDiagram
 - `FollowedProcedure.svelte` loads its 24 h summary and execution events for
   each followed procedure (`object_type = procedure`) of the opened database;
   `by_action` gives the `EXECUTE` executions count, `last_event_at` the last
-  execution and `by_principal` the accounts count. The events query uses
+  activity on the object (any action, for example `ALTER_PROCEDURE`; the
+  summary does not filter by action) and `by_principal` the accounts count. The events query uses
   `action=EXECUTE`, the object name `schema.name`, `from` 24 h before the load
   and `limit=500` to draw the hourly bars and the latest three execution rows
   (time, account, application, result). "Ver todos los eventos" drills to the
@@ -226,10 +227,12 @@ sequenceDiagram
   longer drives any SQL Server audit. The store keeps the `actions` column for
   rows created before v0.1.47; an update without actions keeps the stored
   ones.
-- The upsert preserves `created_at` (`ON CONFLICT` updates `object_type`,
-  `label`, `updated_at` and `actions` only when provided,
+- The upsert preserves `created_at` (`ON CONFLICT` always updates
+  `object_type` and `label`, and updates `updated_at`; an omitted label on
+  `POST` stores `''`; `actions` keeps the stored legacy value when omitted;
   `control-plane/internal/store/followed.go:UpsertFollowedTable`), so editing a
-  follow does not reset coverage.
+  follow does not reset coverage. A `procedure` `POST` requires valid identifier
+  fields `database_name`, `schema_name` and `table_name` (no inventory check).
 - `POST` and `DELETE` are admin-only although the route is `accessReadOnly`:
   the viewer predicate accepts `GET` only (`control-plane/internal/api/auth.go:49`).
   A rejected request changes no row; the API tests assert the stored row keeps
@@ -240,7 +243,9 @@ sequenceDiagram
   error or success message, or the `FOLLOWED_ACTIONS` checkboxes; following a
   table only sends `object_type: "table"` (optional label) and following a
   procedure sends `object_type: "procedure"` (schema defaults to `dbo`), never
-  `actions`.
+  `actions`. The procedure panel's execution KPI counts `EXECUTE` (from `dml`),
+  while the newest-event KPI is labelled last activity because the summary
+  counts every action of the object.
 
 ## Where the events come from
 

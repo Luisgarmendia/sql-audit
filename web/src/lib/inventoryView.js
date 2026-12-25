@@ -83,7 +83,7 @@ export function procedureMetrics(summary) {
   const principals = Array.isArray(summary?.by_principal) ? summary.by_principal : [];
   return {
     executions: Number.isFinite(count) ? count : 0,
-    lastExecutionAt: summary?.last_event_at || null,
+    lastActivityAt: summary?.last_event_at || null,
     accounts: principals.length,
   };
 }

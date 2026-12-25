@@ -165,11 +165,11 @@
         <span class="summary-value">{fmtNumber(metrics.executions)}</span>
       </div>
       <div class="summary-stat">
-        <span class="summary-label">{t("procedures.lastExecution")}</span>
+        <span class="summary-label">{t("procedures.lastActivity")}</span>
         <span class="summary-value">
-          {#if metrics.lastExecutionAt}
-            <time datetime={metrics.lastExecutionAt} title={fmtExact(metrics.lastExecutionAt)}>
-              {fmtRelative(metrics.lastExecutionAt, now)}
+          {#if metrics.lastActivityAt}
+            <time datetime={metrics.lastActivityAt} title={fmtExact(metrics.lastActivityAt)}>
+              {fmtRelative(metrics.lastActivityAt, now)}
             </time>
           {:else}
             <span class="c-faint">—</span>

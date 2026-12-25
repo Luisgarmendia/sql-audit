@@ -137,9 +137,9 @@ only a platform bookmark over the general SQL Server audit.
 | `database_name` | `TEXT` PK | Database of the object | Non-empty | `UpsertFollowedTable` |
 | `schema_name` | `TEXT` PK | Schema of the object | Non-empty | `UpsertFollowedTable` |
 | `table_name` | `TEXT` PK | Object name: table name or procedure name | Non-empty | `UpsertFollowedTable` |
-| `object_type` | `TEXT` | Followed object kind; added by migration 0037 | `NOT NULL DEFAULT 'table'`, `CHECK (object_type IN ('table', 'procedure'))`; empty defaults to `table`, anything else is `ErrInvalidFollowedObjectType` | `UpsertFollowedTable`, after `api.handleCreateFollowedTable` |
+| `object_type` | `TEXT` | Followed object kind; added by migration 0037 | `NOT NULL DEFAULT 'table'`, `CHECK (object_type IN ('table', 'procedure'))`; empty defaults to `table`, anything else is `ErrInvalidFollowedObjectType`; `POST` defaults an omitted kind to `table`; a `procedure` `POST` requires valid identifier fields `database_name`, `schema_name` and `table_name` (no inventory check) | `UpsertFollowedTable`, after `api.handleCreateFollowedTable` |
 | `actions` | `TEXT` | Legacy action list, kept for rows created before v0.1.47 | `NOT NULL`; empty on new rows when omitted; uppercase, sorted, comma-separated subset of `SELECT`, `INSERT`, `UPDATE`, `DELETE` (`NormalizeFollowedActions`) when provided; an update without actions keeps the stored value | `UpsertFollowedTable` |
-| `label` | `TEXT` | Operator label, also searchable in the event log | `DEFAULT ''`; the API trims it and rejects more than 64 Unicode code points (`maxFollowedLabelRunes`); the store itself has no length check | `UpsertFollowedTable` |
+| `label` | `TEXT` | Operator label, also searchable in the event log | `DEFAULT ''`; the API trims it and rejects more than 64 Unicode code points (`maxFollowedLabelRunes`); an omitted label on `POST` stores `''` (empty); the store itself has no length check | `UpsertFollowedTable` |
 | `created_at` | `TEXT` | When the object was first followed; the coverage baseline | UTC `timeLayout`; set on insert and preserved by later upserts (`ON CONFLICT ... DO UPDATE` omits it) | `UpsertFollowedTable` |
 | `updated_at` | `TEXT` | Last change to kind, actions or label | UTC `timeLayout`; defaults to now when zero | `UpsertFollowedTable` |
 
@@ -198,7 +198,10 @@ event on the table counts.
 
 Unlike coverage, the summary does not need a `followed_tables` row: it works
 for any table or procedure that has events with that exact case-insensitive
-`object_name`; `by_action` shows `EXECUTE` etc. for a procedure.
+`object_name`; `by_action` shows `EXECUTE` etc. for a procedure (DML and
+`EXECUTE` come from the `dml` category; DDL from `ddl`). Its `events` and
+`last_event_at` cover any action of the object (for example `ALTER_PROCEDURE`),
+so the UI labels the newest time as last activity, not last execution.
 
 ## Consistency rules
 
@@ -223,10 +226,13 @@ for any table or procedure that has events with that exact case-insensitive
   columns per pair (`inventory.go:142`), and `ListInventoryDatabases`
   aggregates them for the whole store (`inventory.go:98`).
 - **Upsert preserves the coverage baseline.** `UpsertFollowedTable` inserts
-  `created_at` once; the `ON CONFLICT` branch updates `object_type`, `label`,
-  `updated_at` and `actions` only when provided, so editing a follow does not
-  reset `events_since_followed` and rows created before v0.1.47 keep their
-  actions.
+  `created_at` once; the `ON CONFLICT` branch always updates `object_type`
+  (defaults to `table` when omitted on `POST`) and `label` (an omitted label on
+  `POST` stores `''`), and updates `updated_at`. `actions` changes only when
+  non-empty actions are provided; otherwise the stored legacy value stays (the
+  API ignores `actions` and sends none). Editing a follow does not reset
+  `events_since_followed`. A `procedure` `POST` still requires valid identifier
+  fields `database_name`, `schema_name` and `table_name` (no inventory check).
 - **Object kind is validated before writing.** `object_type` is validated by
   the API (`table` or `procedure`) and by the store
   (`ErrInvalidFollowedObjectType`); a rejected upsert leaves the stored row
