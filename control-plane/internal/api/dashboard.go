@@ -139,6 +139,7 @@ type dashboardResponse struct {
 	AgentsByVersion           []dashboardAgentVersion   `json:"agents_by_version"`
 	CertsExpiring30d          int64                     `json:"certs_expiring_30d"`
 	InstancesWithoutInventory []dashboardInstanceRef    `json:"instances_without_inventory"`
+	Attention                 dashboardAttention        `json:"attention"`
 }
 
 // handleDashboard serves GET /api/dashboard?range=1h|24h|7d|30d|all&instance=<id>&database=<name>.
@@ -161,9 +162,10 @@ func (s *server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "load platform time zone failed", err)
 		return
 	}
+	now := s.now().UTC()
 	d, err := s.store.Dashboard(r.Context(), store.DashboardParams{
 		Range: rng, InstanceID: q.Get("instance"), DatabaseName: q.Get("database"),
-		Now: s.now(), OnlineWindow: agentOnlineWindow, Location: loc,
+		Now: now, OnlineWindow: agentOnlineWindow, Location: loc,
 	})
 	if err != nil {
 		s.internalError(w, "dashboard failed", err)
@@ -178,11 +180,17 @@ func (s *server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	for _, x := range rules {
 		names[x.ID] = x.Name
 	}
-	writeJSON(w, http.StatusOK, toDashboardResponse(d, names))
+	attention, err := s.dashboardAttention(r.Context(), d, q.Get("instance"), now)
+	if err != nil {
+		s.internalError(w, "dashboard attention failed", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toDashboardResponse(d, names, attention))
 }
 
-func toDashboardResponse(d store.Dashboard, ruleNames map[string]string) dashboardResponse {
+func toDashboardResponse(d store.Dashboard, ruleNames map[string]string, attention dashboardAttention) dashboardResponse {
 	out := dashboardResponse{
+		Attention: attention,
 		Range: dashboardRange{
 			From: d.From.UTC().Format(time.RFC3339), To: d.To.UTC().Format(time.RFC3339),
 			BucketSeconds: d.BucketSeconds,

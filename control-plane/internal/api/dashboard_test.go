@@ -288,7 +288,7 @@ func TestDashboardShape(t *testing.T) {
 			t.Errorf("incidents = %+v", body.Incidents)
 		}
 	}
-	// instance scoping: an unknown instance has no events but fleet still lists i1.
+	// instance scoping: an unknown instance has no events and no fleet rows.
 	w := alarmReq(h, "GET", "/api/dashboard?instance=nope", "")
 	got := decode[struct {
 		Totals map[string]int64 `json:"totals"`
@@ -297,7 +297,7 @@ func TestDashboardShape(t *testing.T) {
 		} `json:"fleet"`
 		Recent []any `json:"recent_changes"`
 	}](t, w)
-	if got.Totals["events"] != 0 || len(got.Fleet.Items) != 1 || got.Recent == nil || len(got.Recent) != 0 {
+	if got.Totals["events"] != 0 || len(got.Fleet.Items) != 0 || got.Recent == nil || len(got.Recent) != 0 {
 		t.Errorf("scoped = %+v", got)
 	}
 }
