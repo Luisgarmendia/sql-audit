@@ -1068,6 +1068,9 @@ mod tests {
             session_id: "session-9".into(),
             sequence_no: 12,
             raw: "{\"rows_affected\":1}".into(),
+            query_rows: None,
+            query_ms: None,
+            query_unlinked: false,
         }
     }
 

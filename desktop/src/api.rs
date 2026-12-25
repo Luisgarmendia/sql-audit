@@ -176,6 +176,8 @@ pub struct Filters {
     /// Page size requested from `/api/events`; `None` uses
     /// [`EVENT_PAGE_LIMIT`]. Not a user filter (see `is_empty`).
     pub limit: Option<usize>,
+    /// Advanced audit-log filter: `include_batches=1` shows batch/RPC rows.
+    pub include_batches: bool,
 }
 
 impl Filters {
@@ -200,6 +202,7 @@ impl Filters {
             && self.success.is_none()
             && self.range == RangePreset::All
             && self.window.is_none()
+            && !self.include_batches
     }
 }
 
@@ -227,6 +230,39 @@ pub struct Event {
     pub session_id: String,
     pub sequence_no: u64,
     pub raw: String,
+    /// Linked batch counts for an access event of a database with row counts
+    /// enabled; absent when row counts are disabled or unlinked.
+    #[serde(default)]
+    pub query_rows: Option<i64>,
+    #[serde(default)]
+    pub query_ms: Option<i64>,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub query_unlinked: bool,
+}
+
+/// Derived result of the batch/RPC linked to an access event.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct QueryResult {
+    #[serde(default)]
+    pub rows_returned: Option<i64>,
+    #[serde(default)]
+    pub rows_affected: Option<i64>,
+    #[serde(default)]
+    pub duration_ms: Option<i64>,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub tables: Vec<String>,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub batch_id: String,
+    #[serde(default)]
+    pub batch_occurred_at: Option<String>,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub unlinked: String,
+}
+
+impl QueryResult {
+    pub fn is_unlinked(&self) -> bool {
+        !self.unlinked.trim().is_empty()
+    }
 }
 
 /// One audit record of a split statement, as `GET /api/events/{id}` returns it.
@@ -252,6 +288,41 @@ pub struct EventDetail {
     pub parts: Vec<EventPart>,
     #[serde(default, deserialize_with = "null_as_empty_string")]
     pub joined_statement: String,
+    /// Derived result of the linked batch for row-count databases.
+    #[serde(default)]
+    pub query_result: Option<QueryResult>,
+}
+
+/// One enabled row-counts database from `GET /api/row-counts`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct RowCountDatabase {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub instance_id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub database_name: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub enabled_at: Option<String>,
+    #[serde(default)]
+    pub script_applied: bool,
+    #[serde(default)]
+    pub last_batch_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct RowCountsResponse {
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub items: Vec<RowCountDatabase>,
+}
+
+/// `PUT /api/row-counts`: the toggle fields plus the stored categories.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct RowCountPutResponse {
+    #[serde(flatten)]
+    pub item: RowCountDatabase,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub categories: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -3051,6 +3122,40 @@ fn path_with_query(path: &str, query: Vec<String>) -> String {
     }
 }
 
+pub fn row_counts_path() -> String {
+    "/api/row-counts".to_string()
+}
+
+pub fn row_counts_script_path(instance_id: &str, database_name: &str, download: bool) -> String {
+    let mut query = vec![
+        format!("instance_id={}", encode_query_value(instance_id)),
+        format!("database_name={}", encode_query_value(database_name)),
+    ];
+    if download {
+        query.push("download=1".to_string());
+    }
+    path_with_query("/api/row-counts/script", query)
+}
+
+pub fn row_counts_put_body(instance_id: &str, database_name: &str, enabled: bool) -> Value {
+    json!({
+        "instance_id": instance_id,
+        "database_name": database_name,
+        "enabled": enabled,
+    })
+}
+
+pub fn parse_row_counts(body: &[u8]) -> Result<Vec<RowCountDatabase>, String> {
+    let response: RowCountsResponse = serde_json::from_slice(body)
+        .map_err(|err| format!("Respuesta de filas y duración no válida: {err}"))?;
+    Ok(response.items)
+}
+
+pub fn parse_row_counts_put(body: &[u8]) -> Result<RowCountPutResponse, String> {
+    serde_json::from_slice(body)
+        .map_err(|err| format!("Respuesta de filas y duración no válida: {err}"))
+}
+
 pub fn incidents_path(rule_id: Option<&str>, status: &str) -> String {
     let mut query = Vec::new();
     push_param(&mut query, "rule_id", rule_id);
@@ -3096,6 +3201,9 @@ pub fn events_path_for_bounds(
     }
     if let Some(success) = filters.success {
         query.push(format!("success={success}"));
+    }
+    if filters.include_batches {
+        query.push("include_batches=1".to_string());
     }
     push_param(&mut query, "from", from);
     push_param(&mut query, "to", to);
@@ -3375,6 +3483,46 @@ fn request_json<T: DeserializeOwned>(
             Err((FetchError::Other(message), None))
         }
     }
+}
+
+/// `GET /api/row-counts` (viewer readable).
+pub fn fetch_row_counts(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+) -> Result<Vec<RowCountDatabase>, String> {
+    let path = row_counts_path();
+    let bytes = send_request(base, token, tls, "GET", &path, None, ACTION_TIMEOUT)?;
+    parse_row_counts(&bytes)
+}
+
+/// `PUT /api/row-counts` (admin only): enables or disables row counts for one
+/// database. The server error (e.g. missing dml) is returned verbatim.
+pub fn set_row_counts(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    instance_id: &str,
+    database_name: &str,
+    enabled: bool,
+) -> Result<RowCountPutResponse, String> {
+    let path = row_counts_path();
+    let body = row_counts_put_body(instance_id, database_name, enabled);
+    let bytes = send_request(base, token, tls, "PUT", &path, Some(&body), ACTION_TIMEOUT)?;
+    parse_row_counts_put(&bytes)
+}
+
+/// `GET /api/row-counts/script` (admin only): idempotent T-SQL for the DBA.
+pub fn fetch_row_counts_script(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    instance_id: &str,
+    database_name: &str,
+) -> Result<String, String> {
+    let path = row_counts_script_path(instance_id, database_name, true);
+    let bytes = send_request(base, token, tls, "GET", &path, None, ACTION_TIMEOUT)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 pub fn fetch_events(
@@ -7296,6 +7444,150 @@ mod tests {
     fn event_detail_path_encodes_the_id() {
         assert_eq!(event_detail_path("a b/c"), "/api/events/a%20b%2Fc");
         assert_eq!(event_detail_path("evt-1"), "/api/events/evt-1");
+    }
+
+    #[test]
+    fn event_list_and_detail_parse_query_counts_and_unlinked() {
+        let mut page: EventsResponse = serde_json::from_value(json!({
+            "items": [
+                {"id":"a1","occurred_at":"t","received_at":"t","instance_id":"i",
+                 "engine":"e","category":"dml","action":"SELECT","principal":"p",
+                 "success":true,"severity":"s","session_id":"s","sequence_no":1,"raw":"{}",
+                 "query_rows":7,"query_ms":1000},
+                {"id":"a2","occurred_at":"t","received_at":"t","instance_id":"i",
+                 "engine":"e","category":"dml","action":"SELECT","principal":"p",
+                 "success":true,"severity":"s","session_id":"s","sequence_no":2,"raw":"{}",
+                 "query_unlinked":true},
+                {"id":"a3","occurred_at":"t","received_at":"t","instance_id":"i",
+                 "engine":"e","category":"dml","action":"SELECT","principal":"p",
+                 "success":true,"severity":"s","session_id":"s","sequence_no":3,"raw":"{}"}
+            ],
+            "total":3,"limit":200,"offset":0
+        }))
+        .unwrap();
+        assert_eq!(page.items[0].query_rows, Some(7));
+        assert_eq!(page.items[0].query_ms, Some(1000));
+        assert!(!page.items[0].query_unlinked);
+        assert!(page.items[1].query_unlinked);
+        assert_eq!(page.items[1].query_rows, None);
+        assert!(!page.items[2].query_unlinked);
+        assert_eq!(page.items[2].query_rows, None);
+
+        let detail = parse_event_detail(
+            br#"{"id":"a1","occurred_at":"t","received_at":"t","instance_id":"i",
+                "engine":"e","category":"dml","action":"SELECT","principal":"p",
+                "success":true,"severity":"s","session_id":"s","sequence_no":1,"raw":"{}",
+                "query_result":{"rows_returned":4,"rows_affected":2,"duration_ms":35,
+                "tables":["dbo.A","sales.B"],"batch_id":"b1",
+                "batch_occurred_at":"2026-04-01T12:00:11Z"}}"#,
+        )
+        .unwrap();
+        let qr = detail.query_result.as_ref().unwrap();
+        assert_eq!(qr.rows_returned, Some(4));
+        assert_eq!(qr.rows_affected, Some(2));
+        assert_eq!(qr.duration_ms, Some(35));
+        assert_eq!(qr.tables, ["dbo.A", "sales.B"]);
+        assert_eq!(qr.batch_id, "b1");
+        assert_eq!(
+            qr.batch_occurred_at.as_deref(),
+            Some("2026-04-01T12:00:11Z")
+        );
+        assert!(!qr.is_unlinked());
+
+        let missing = parse_event_detail(
+            br#"{"id":"a1","occurred_at":"t","received_at":"t","instance_id":"i",
+                "engine":"e","category":"dml","action":"SELECT","principal":"p",
+                "success":true,"severity":"s","session_id":"s","sequence_no":1,"raw":"{}",
+                "query_result":{"unlinked":"ambiguous"}}"#,
+        )
+        .unwrap();
+        let qr = missing.query_result.as_ref().unwrap();
+        assert!(qr.is_unlinked());
+        assert_eq!(qr.unlinked, "ambiguous");
+        assert_eq!(qr.rows_returned, None);
+        assert!(qr.tables.is_empty());
+        let disabled = parse_event_detail(
+            br#"{"id":"a1","occurred_at":"t","received_at":"t","instance_id":"i",
+                "engine":"e","category":"dml","action":"SELECT","principal":"p",
+                "success":true,"severity":"s","session_id":"s","sequence_no":1,"raw":"{}"}"#,
+        )
+        .unwrap();
+        assert!(disabled.query_result.is_none());
+        page.total = 3;
+    }
+
+    #[test]
+    fn include_batches_is_an_optional_advanced_filter() {
+        let mut filters = Filters::cleared();
+        assert!(!filters.include_batches);
+        assert!(filters.is_empty());
+        filters.include_batches = true;
+        assert!(!filters.is_empty());
+        let path = events_path(&filters, fixed_now(), 0);
+        assert_eq!(path, "/api/events?include_batches=1&limit=200&offset=0");
+        let off = Filters::default();
+        assert!(!events_path(&off, fixed_now(), 0).contains("include_batches"));
+        assert!(Filters::cleared().is_empty());
+    }
+
+    #[test]
+    fn row_counts_paths_bodies_and_responses() {
+        assert_eq!(row_counts_path(), "/api/row-counts");
+        assert_eq!(
+            row_counts_script_path("sql 01", "Sales/2026", false),
+            "/api/row-counts/script?instance_id=sql%2001&database_name=Sales%2F2026"
+        );
+        assert_eq!(
+            row_counts_script_path("sql-01", "Sales", true),
+            "/api/row-counts/script?instance_id=sql-01&database_name=Sales&download=1"
+        );
+        assert_eq!(
+            row_counts_put_body("sql-01", "Sales", true),
+            json!({"instance_id":"sql-01","database_name":"Sales","enabled":true})
+        );
+        assert_eq!(
+            row_counts_put_body("sql-01", "Sales", false),
+            json!({"instance_id":"sql-01","database_name":"Sales","enabled":false})
+        );
+        let list = parse_row_counts(
+            br#"{"items":[{"instance_id":"i1","database_name":"App","enabled":true,
+                "enabled_at":"2026-04-01T12:00:00Z","script_applied":true,
+                "last_batch_at":"2026-04-01T12:00:11Z"},
+                {"instance_id":"i1","database_name":"HR","enabled":true,
+                 "enabled_at":"2026-04-01T12:00:00Z","script_applied":false,
+                 "last_batch_at":null}]}"#,
+        )
+        .unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].instance_id, "i1");
+        assert_eq!(list[0].database_name, "App");
+        assert!(list[0].enabled && list[0].script_applied);
+        assert_eq!(
+            list[0].last_batch_at.as_deref(),
+            Some("2026-04-01T12:00:11Z")
+        );
+        assert!(!list[1].script_applied);
+        assert_eq!(list[1].last_batch_at, None);
+        let empty = parse_row_counts(br#"{"items":null}"#).unwrap();
+        assert!(empty.is_empty());
+        assert!(parse_row_counts(b"nope").unwrap_err().contains("filas"));
+
+        let put = parse_row_counts_put(
+            br#"{"instance_id":"i1","database_name":"App","enabled":true,
+                "enabled_at":"2026-04-01T12:00:00Z","script_applied":false,
+                "last_batch_at":null,"categories":["login","dml","admin"]}"#,
+        )
+        .unwrap();
+        assert_eq!(put.item.database_name, "App");
+        assert!(put.item.enabled);
+        assert_eq!(put.categories, ["login", "dml", "admin"]);
+        let disabled = parse_row_counts_put(
+            br#"{"instance_id":"i1","database_name":"App","enabled":false,
+                "enabled_at":null,"script_applied":false,"last_batch_at":null,"categories":null}"#,
+        )
+        .unwrap();
+        assert!(!disabled.item.enabled);
+        assert!(disabled.categories.is_empty());
     }
 
     #[test]

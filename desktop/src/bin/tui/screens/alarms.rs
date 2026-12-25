@@ -963,6 +963,9 @@ mod tests {
             session_id: "s1".into(),
             sequence_no: 1,
             raw: "{}".into(),
+            query_rows: None,
+            query_ms: None,
+            query_unlinked: false,
         }
     }
 
