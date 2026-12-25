@@ -20,6 +20,12 @@ type AuditHealth struct {
 	DiskTotalBytes   *int64
 	LastErrorCode    *int32
 	LastErrorMessage *string
+	AuditFiles       *int64
+	OldestFileUnixMs *int64
+	TotalFileBytes   *int64
+	MaxFileSizeBytes *int64
+	MaxRolloverFiles *int64
+	DegradedMessage  *string
 	// ReportedAt is when the control plane received the report (set by the store).
 	ReportedAt time.Time
 }
@@ -45,16 +51,23 @@ func (s *Store) ReplaceAgentAuditHealth(ctx context.Context, agentID string, ite
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO agent_audit_health
 			(agent_id, path, audit_name, enabled, status_desc, newest_event_at, lag_seconds,
-			 disk_free_bytes, disk_total_bytes, last_error_code, last_error_message, reported_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 disk_free_bytes, disk_total_bytes, last_error_code, last_error_message,
+			 audit_files, oldest_file_unix_ms, total_file_bytes, max_file_size_bytes, max_rollover_files,
+			 degraded_message, reported_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (agent_id, path) DO UPDATE SET audit_name = excluded.audit_name,
 			enabled = excluded.enabled, status_desc = excluded.status_desc,
 			newest_event_at = excluded.newest_event_at, lag_seconds = excluded.lag_seconds,
 			disk_free_bytes = excluded.disk_free_bytes, disk_total_bytes = excluded.disk_total_bytes,
 			last_error_code = excluded.last_error_code, last_error_message = excluded.last_error_message,
+			audit_files = excluded.audit_files, oldest_file_unix_ms = excluded.oldest_file_unix_ms,
+			total_file_bytes = excluded.total_file_bytes, max_file_size_bytes = excluded.max_file_size_bytes,
+			max_rollover_files = excluded.max_rollover_files, degraded_message = excluded.degraded_message,
 			reported_at = excluded.reported_at`,
 			agentID, h.Path, h.AuditName, h.Enabled, h.StatusDesc, newest, h.LagSeconds,
-			h.DiskFreeBytes, h.DiskTotalBytes, h.LastErrorCode, h.LastErrorMessage, ts); err != nil {
+			h.DiskFreeBytes, h.DiskTotalBytes, h.LastErrorCode, h.LastErrorMessage,
+			h.AuditFiles, h.OldestFileUnixMs, h.TotalFileBytes, h.MaxFileSizeBytes, h.MaxRolloverFiles,
+			h.DegradedMessage, ts); err != nil {
 			return fmt.Errorf("insert audit health of agent %s: %w", agentID, err)
 		}
 	}
@@ -68,7 +81,9 @@ func (s *Store) ReplaceAgentAuditHealth(ctx context.Context, agentID string, ite
 // id, each list ordered by path. Agents that never reported are absent.
 func (s *Store) ListAgentAuditHealth(ctx context.Context) (map[string][]AuditHealth, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT agent_id, path, audit_name, enabled, status_desc, newest_event_at,
-		lag_seconds, disk_free_bytes, disk_total_bytes, last_error_code, last_error_message, reported_at
+		lag_seconds, disk_free_bytes, disk_total_bytes, last_error_code, last_error_message,
+		audit_files, oldest_file_unix_ms, total_file_bytes, max_file_size_bytes, max_rollover_files,
+		degraded_message, reported_at
 		FROM agent_audit_health ORDER BY agent_id, path`)
 	if err != nil {
 		return nil, fmt.Errorf("list agent audit health: %w", err)
@@ -80,8 +95,11 @@ func (s *Store) ListAgentAuditHealth(ctx context.Context) (map[string][]AuditHea
 		var h AuditHealth
 		var enabled, lag, free, total, code sql.NullInt64
 		var status, newest, msg sql.NullString
+		var auditFiles, oldest, totalBytes, maxSize, maxRollover sql.NullInt64
+		var degraded sql.NullString
 		if err := rows.Scan(&agentID, &h.Path, &h.AuditName, &enabled, &status, &newest,
-			&lag, &free, &total, &code, &msg, &reported); err != nil {
+			&lag, &free, &total, &code, &msg,
+			&auditFiles, &oldest, &totalBytes, &maxSize, &maxRollover, &degraded, &reported); err != nil {
 			return nil, fmt.Errorf("scan agent audit health: %w", err)
 		}
 		if enabled.Valid {
@@ -113,6 +131,30 @@ func (s *Store) ListAgentAuditHealth(ctx context.Context) (map[string][]AuditHea
 		if code.Valid {
 			c := int32(code.Int64)
 			h.LastErrorCode = &c
+		}
+		if auditFiles.Valid {
+			v := auditFiles.Int64
+			h.AuditFiles = &v
+		}
+		if oldest.Valid {
+			v := oldest.Int64
+			h.OldestFileUnixMs = &v
+		}
+		if totalBytes.Valid {
+			v := totalBytes.Int64
+			h.TotalFileBytes = &v
+		}
+		if maxSize.Valid {
+			v := maxSize.Int64
+			h.MaxFileSizeBytes = &v
+		}
+		if maxRollover.Valid {
+			v := maxRollover.Int64
+			h.MaxRolloverFiles = &v
+		}
+		if degraded.Valid {
+			v := degraded.String
+			h.DegradedMessage = &v
 		}
 		if h.ReportedAt, err = time.Parse(timeLayout, reported); err != nil {
 			return nil, fmt.Errorf("parse reported_at of agent %s: %w", agentID, err)

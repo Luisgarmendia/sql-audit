@@ -606,12 +606,22 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `status` (`ok`, `warn`, `critical` or `unknown`), `reasons[]`
   (`code`, Spanish `message`, `path`), `audits[]` (`path`, `audit_name`,
   `enabled`, `status_desc`, `newest_event_at`, `lag_seconds`,
-  `disk_free_bytes`, `disk_total_bytes`, `last_error` `{code, message}`; unmeasured
+  `disk_free_bytes`, `disk_total_bytes`, `last_error` `{code, message}`,
+  `audit_files`, `oldest_file_unix_ms`, `total_file_bytes`, `max_file_size_bytes`,
+  `max_rollover_files`, `degraded_message`; unmeasured
   values are `null`) and `reported_at`. An agent that never reported (older agent)
   is `unknown` with the single reason `no_data` ("sin datos de salud"), empty
   `audits` and `reported_at` null. Reason codes: `audit_disabled`,
   `audit_stopped`, `read_error`, `lag`, `disk_low`, `agent_offline` (critical: last heartbeat
-  older than 5 minutes, "Agente sin reportar desde hace N min"), `no_data`; configuration
+  older than 5 minutes, "Agente sin reportar desde hace N min"), `no_data`,
+  `exclusions_degraded` (warn, message = `degraded_message`: reduced exclusion rules
+  retry in the background, never critical `read_error`; old agents that put the text in
+  `last_error_message` still show `read_error`), `coverage_at_risk` (warn when the agent
+  is behind by at least half of the coverage window) and `coverage_exceeded` (critical
+  when behind by the full coverage window, so audit files may already be rolling over and
+  losing events); both coverage messages include hours with one decimal (e.g.
+  "Cobertura de auditoría: ~10.0 h; el agente está atrasado 6.0 h") and use the last known
+  audit health of the newest active path, also while the agent is offline. Configuration
   drift (from `HeartbeatRequest.audit_spec_state`): `audit_drift` (critical: missing or
   disabled platform specification, missing server group, missing xp_cmdshell specification
   in master), `audit_drift_extra` (warn: extra group on the server specification),
@@ -1187,6 +1197,71 @@ non-negative integer`). Rows older than 30 days are purged by the retention job.
   absent or invalid schema/object/column fields yield null. Identifiers are
   bracket-quoted (a `]` is doubled). Retention keeps the
   latest 5,000 changes per instance and at most 90 days.
+
+### Integrity and reconciliation
+
+| Method | Path | Access | Handler |
+|---|---|---|---|
+| GET | `/api/integrity/reconciliation` | read-only (viewer) | `integrity.go` `handleIntegrityReconciliation` |
+| GET | `/api/integrity/seals` | read-only (viewer) | `integrity.go` `handleIntegritySeals` |
+| POST | `/api/integrity/seal` | admin | `integrity.go` `handleIntegritySeal` |
+| GET | `/api/integrity/verify` | read-only (viewer) | `integrity.go` `handleIntegrityVerify` |
+
+- **Reconciliation.** `GET /api/integrity/reconciliation?instance_id=` (viewer;
+  missing `instance_id` is 400 `instance_id is required`) compares what the agent
+  reports delivered per audit file with what the platform stored. Response:
+  `{instance_id, started_at, rows:[{file_name, delivered, stored, difference}],
+  summary:{files, delivered, stored, ok}}`. `delivered` is `agent_file_counts.rows_delivered`
+  from the latest heartbeat; `stored` counts stored `audit_events` of that instance
+  whose `raw` has `file_name` equal to the file and whose `received_at` is at or after
+  the newest stored `agents.started_at` (the agent process start reported in the
+  heartbeat); `difference` is `stored - delivered`; `ok` is true when every difference is
+  0. When no agent start is stored (older agent or before its first heartbeat carrying
+  `started_unix_ms`), `started_at` is null and all stored events of the file count,
+  a reference independent of server restarts. Limits: only files the agent reports
+  (at most 200 per instance, zero-row files omitted, in-memory counts reset on agent
+  restart) are listed. Rows still buffered on the agent or not yet accepted appear as
+  delivered-only (negative difference) until sent; stored-only rows (positive difference)
+  can appear after an agent restart, from events stored before the reported start, or
+  from files beyond the cap.
+- **Seals.** A seal covers a closed UTC hour `[period_start, period_end)` of one
+  instance's stored events, ordered by `sequence_no`. The canonical event hash is
+  SHA-256 over the length-prefixed fields `id`, `sequence_no`, `received_at`,
+  `occurred_at`, `instance`, `database` (nullable), `category`, `action`, `principal`,
+  `success` and `raw`; the seal hash is
+  SHA-256(`prev_hash` 32 bytes || concatenated event hashes), and `prev_hash` is the
+  previous seal's `hash` for that instance (or 32 zero bytes for the first seal).
+  Hours without stored events are skipped (no seal is created) and the next seal chains
+  from the last seal before the gap. The current open hour is never sealed. The
+  background job in `controld` seals missing completed hours every ~15 minutes, at most
+  24 hours per instance per run.
+- **Seal creation.** `POST /api/integrity/seal` (admin; JSON body, unknown fields
+  rejected, `application/json` required) with optional `instance_id`, `from` and `to`
+  (RFC3339). Omitting `instance_id` seals every instance with stored events. `to`
+  defaults to the current UTC hour start; `from` defaults to after the latest seal (or
+  the beginning). Both must be exact UTC hours, `from < to`, and `to` must not be after
+  the current hour start, so the open hour is never sealed; invalid input is 400
+  (`from must be RFC3339`, `to must be RFC3339`, `to must be a closed UTC hour not in the
+  current hour`, `from must be an exact UTC hour before to`). Success is 200
+  `{"created": n}`; repeating it is idempotent and returns `created: 0`. Seals are
+  append-only: only missing hours after the latest seal are sealed, so an earlier
+  missing hour is not backfilled (it would break the existing chain).
+- **Seal list and export.** `GET /api/integrity/seals?instance_id=&from=&to=&format=json`
+  (viewer) returns the seals ordered by instance and `period_start`, filtered by
+  optional `instance_id`, `from` and `to` (RFC3339 bounds on `period_start`, `[from, to)`).
+  `format` defaults to and accepts only `json` (anything else 400 `format must be json`);
+  `format=json` adds a `Content-Disposition` attachment for exporting them. Each seal is
+  `{id, instance_id, period_start, period_end, event_count, prev_hash, hash, created_at}`.
+  Keep exports off-site: deleting events, changing rows, rebuilding the database or
+  losing seals breaks the chain against exported seals and cannot be repaired.
+- **Verification.** `GET /api/integrity/verify?instance_id=&from=&to=` (viewer;
+  missing `instance_id` is 400 `instance_id is required`, invalid dates 400
+  `from must be RFC3339` / `to must be RFC3339`) recomputes every sealed hour in range
+  from the currently stored events, compares `event_count`, `hash` and previous-seal
+  continuity, and answers `{valid, checked, mismatches:[{period_start, period_end, reason}]}`.
+  Reasons are `event_count_mismatch` (events added or removed), `hash_mismatch` (event
+  content changed) and `prev_hash_mismatch` (chain discontinuity or invalid previous
+  hash). No seals in range is valid with `checked: 0`.
 
 ### Management reports
 

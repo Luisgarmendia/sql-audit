@@ -71,6 +71,15 @@ The shared wire contract is documented in [the gRPC audit API](../../api/grpc-au
   reduced exclusion rules (warning-level, retried in full after 10 minutes,
   doubling to 60 minutes); see
   [Data](data.md#coverage-delivered-progress-and-degraded-exclusions).
+- **Stores resilience state**: every heartbeat replaces the path's coverage
+  fields and `degraded_message` in `agent_audit_health` (migration 0040; degraded
+  never sets `last_error_*`) and replaces the instance's `agent_file_counts` from
+  `file_progress` (cap 200 distinct files). `controld` health evaluates
+  `exclusions_degraded`, `coverage_at_risk` and `coverage_exceeded`; the
+  reconciliation endpoint compares delivered vs stored events per file; a
+  background job seals completed UTC hours into `integrity_seals` with a
+  SHA-256 chain (export/verify endpoints). Details in
+  [Agent audit health](../agents/README.md) and [HTTP API](../../api/http.md).
 
 Use cases:
 
@@ -171,8 +180,9 @@ flowchart TB
   `control-plane/cmd/controld/main.go:run`).
 - **Used by** the [audit log](../audit-log/README.md) and its API, the
   instance and agent views (`docs/features/instances-and-certificates/`), the
-  inventory views (`docs/features/inventory-tracking/`) and the dashboard's
-  agent counters, which derive online state from `last_seen_at`
+  inventory views (`docs/features/inventory-tracking/`), the reconciliation and
+  integrity seal endpoints (`GET /api/integrity/*`) and the dashboard's agent
+  counters, which derive online state from `last_seen_at`
   (`control-plane/internal/api/handler.go:isAgentOnline`).
 - `CONTROLD_ADDR` must match the address `controld` advertises; both defaults
   and their overrides are in [Configuration](../../operations/config.md).

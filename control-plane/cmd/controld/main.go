@@ -351,6 +351,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		defer close(healthDone)
 		healthMonitor.Run(healthCtx, health.DefaultInterval)
 	}()
+	sealCtx, stopSeal := context.WithCancel(ctx)
+	sealDone := make(chan struct{})
+	defer func() { stopSeal(); <-sealDone }()
+	go func() {
+		defer close(sealDone)
+		runIntegritySealLoop(sealCtx, st, integritySealInterval, log)
+	}()
 	retentionCtx, stopRetention := context.WithCancel(ctx)
 	retentionDone := make(chan struct{})
 	defer func() { stopRetention(); <-retentionDone }()

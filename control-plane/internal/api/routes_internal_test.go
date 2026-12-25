@@ -69,6 +69,10 @@ var routePolicy = map[string]struct{ public, viewerGET, viewerPOST bool }{
 	"/api/settings/ldap":               {},
 	"/api/settings/ldap/test":          {},
 	"/api/settings/ldap/groups":        {},
+	"/api/integrity/reconciliation":    {viewerGET: true},
+	"/api/integrity/seals":             {viewerGET: true},
+	"/api/integrity/seal":              {},
+	"/api/integrity/verify":            {viewerGET: true},
 	"/api/":                            {viewerGET: true, viewerPOST: true},
 	"/api":                             {viewerGET: true, viewerPOST: true},
 }
