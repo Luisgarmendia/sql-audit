@@ -29,12 +29,17 @@ fn main() {
     theme::set(theme::initial_theme(&args));
     i18n::init(&args);
     let api_base = api::resolve_api_base(args.clone(), std::env::var("SQLAUDIT_API").ok());
-    logging::info(format!(
-        "inicio: versión={} usuario={} datos={} api={}",
-        env!("CARGO_PKG_VERSION"),
-        logging::current_user(),
-        logging::data_dir().display(),
-        logging::redact(&api_base),
+    let user = logging::current_user();
+    let data = logging::data_dir().display().to_string();
+    let api = logging::redact(&api_base);
+    logging::info(i18n::t_fmt(
+        "main.startup_log",
+        &[
+            ("version", env!("CARGO_PKG_VERSION")),
+            ("user", &user),
+            ("data", &data),
+            ("api", &api),
+        ],
     ));
     let token = api::resolve_token(
         &args,
@@ -46,7 +51,10 @@ fn main() {
         Some(path) => match api::TlsConfig::from_ca_file(&path) {
             Ok(tls) => (tls, None),
             Err(error) => {
-                logging::error(format!("no se pudo cargar la CA {path}: {error}"));
+                logging::error(i18n::t_fmt(
+                    "main.ca_load_failed",
+                    &[("path", &path), ("error", &error)],
+                ));
                 (api::TlsConfig::default(), Some(error))
             }
         },

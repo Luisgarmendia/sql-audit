@@ -43,6 +43,7 @@ pub mod smtp_view;
 pub mod tables_view;
 pub mod text_fields;
 pub mod timeline_view;
+pub mod titlebar;
 pub mod tui;
 pub mod zone_view;
 
@@ -63,6 +64,11 @@ pub static TABLES: &[Table] = &[
         name: "main",
         es: main::ES,
         en: main::EN,
+    },
+    Table {
+        name: "titlebar",
+        es: titlebar::ES,
+        en: titlebar::EN,
     },
     Table {
         name: "alerts",

@@ -10,6 +10,7 @@ use gpui::{
     HitboxBehavior, Hsla, IntoElement, MouseButton, PathBuilder, Pixels, Point, Render, ResizeEdge,
     SharedString, Size, TitlebarOptions, Window, WindowControlArea,
 };
+use sql_audit_desktop::i18n;
 
 // Shared with the setup wizards, which include this file without the app's
 // module tree; the palette module travels with the title bar.
@@ -164,16 +165,16 @@ pub fn titlebar(
     let maximized = window.is_maximized();
     let mut controls = div().flex().flex_none().h_full().child(control_button(
         "win-min",
-        "Minimizar",
+        i18n::t("titlebar.minimize"),
         Icon::Minimize,
         WindowControlArea::Min,
         |window, _| window.minimize_window(),
     ));
     if maximizable {
         let (label, icon) = if maximized {
-            ("Restaurar", Icon::Restore)
+            (i18n::t("titlebar.restore"), Icon::Restore)
         } else {
-            ("Maximizar", Icon::Maximize)
+            (i18n::t("titlebar.maximize"), Icon::Maximize)
         };
         controls = controls.child(control_button(
             "win-max",
@@ -185,7 +186,7 @@ pub fn titlebar(
     }
     controls = controls.child(control_button(
         "win-close",
-        "Cerrar",
+        i18n::t("titlebar.close"),
         Icon::Close,
         WindowControlArea::Close,
         on_close,
