@@ -93,6 +93,13 @@ pub fn reason_text(agent: &Agent) -> String {
             Some(free) => format!("disco {} libres", format_disk(free)),
             None => reason.message.clone(),
         },
+        "exclusions_degraded" | "coverage_at_risk" | "coverage_exceeded" => {
+            if reason.message.trim().is_empty() {
+                crate::api::health_reason_fallback(&reason.code).to_string()
+            } else {
+                reason.message.clone()
+            }
+        }
         "no_data" => no_data,
         code if super::health_detail::is_drift(code) => {
             let others = health
@@ -747,6 +754,51 @@ mod tests {
             reason_text(&agent("a", "i", Some(unknown))),
             "Sin permiso para verificar la configuración"
         );
+    }
+
+    #[test]
+    fn coverage_and_degraded_reasons_use_the_server_message_or_a_descriptor() {
+        for (code, message, fallback) in [
+            (
+                "exclusions_degraded",
+                "Reglas de exclusión reducidas: 3 aplican; se reintentará el conjunto completo en 10 min",
+                "reglas de exclusión reducidas; se reintentará aplicar el conjunto completo",
+            ),
+            (
+                "coverage_at_risk",
+                "Cobertura de auditoría: ~10.0 h; el agente está atrasado 6.0 h",
+                "cobertura de auditoría en riesgo: el agente va retrasado",
+            ),
+            (
+                "coverage_exceeded",
+                "Cobertura de auditoría: ~10.0 h; el agente está atrasado 11.0 h",
+                "cobertura de auditoría superada: el agente puede estar perdiendo eventos",
+            ),
+        ] {
+            let with_message = json!({"status":"warn","reasons":[
+                {"code":code,"message":message,"path":"D:/a"}],"audits":[]});
+            assert_eq!(
+                reason_text(&agent("a", "i", Some(with_message))),
+                message,
+                "{code}"
+            );
+            let without_message = json!({"status":"warn","reasons":[
+                {"code":code,"message":"","path":"D:/a"}],"audits":[]});
+            assert_eq!(
+                reason_text(&agent("a", "i", Some(without_message))),
+                fallback,
+                "{code}"
+            );
+        }
+        let multiple = json!({"status":"critical","reasons":[
+            {"code":"coverage_exceeded","message":"Cobertura superada 11.0 h","path":"D:/a"},
+            {"code":"exclusions_degraded","message":"Reglas reducidas 10 min","path":"D:/a"},
+            {"code":"lag","message":"Atraso 42 min","path":"D:/a"}],
+            "audits":[]});
+        let agent = agent("a", "i", Some(multiple));
+        assert_eq!(reason_text(&agent), "Cobertura superada 11.0 h");
+        assert_eq!(agent.health.as_ref().unwrap().reasons.len(), 3);
+        assert!(health_detail::has_detail(&agent));
     }
 
     #[test]

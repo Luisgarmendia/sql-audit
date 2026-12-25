@@ -145,7 +145,13 @@ fn card_for_agent(agent: &Agent) -> HealthCard {
     };
     let reason = health
         .and_then(|health| health.reasons.first())
-        .map(|reason| reason.message.clone())
+        .map(|reason| {
+            if reason.message.trim().is_empty() {
+                sql_audit_desktop::api::health_reason_fallback(&reason.code).to_string()
+            } else {
+                reason.message.clone()
+            }
+        })
         .filter(|message| !message.trim().is_empty())
         .unwrap_or_else(|| {
             if agent.online {
