@@ -14,9 +14,9 @@ use serde_json::Value;
 
 use crate::alerts;
 use crate::api::{
-    self, Agent, AlarmPreview, AlarmPreviewGroup, AlarmRule, DashRange, Dashboard, DashboardDelta,
-    DashboardRecentIncident, DashboardTarget, DeltaTrend, Event, Filters, Incident, IncidentStatus,
-    Instance, PreviewRange, RangePreset, Snapshot,
+    self, Agent, AlarmPreview, AlarmPreviewGroup, AlarmRule, DashRange, Dashboard, DashboardAttention,
+    DashboardAttentionItem, DashboardDelta, DashboardRecentIncident, DashboardTarget, DeltaTrend,
+    Event, Filters, Incident, IncidentStatus, Instance, PreviewRange, RangePreset, Snapshot,
 };
 use crate::auth;
 use crate::backup;
@@ -3399,6 +3399,23 @@ impl ControlPlane {
         self.expanded_agent = None;
         self.selected[View::Agents.index()] = 0;
         cx.notify();
+    }
+
+    /// Opens the existing view behind an actionable attention item.
+    fn open_attention_action(&mut self, action: AttentionAction, cx: &mut Context<Self>) {
+        match action {
+            AttentionAction::Agents { instance_id } => match instance_id {
+                Some(instance_id) => self.open_agents_for_instance(instance_id, cx),
+                None => {
+                    self.agents_filter = None;
+                    self.expanded_agent = None;
+                    self.set_view(View::Agents, cx);
+                    self.selected[View::Agents.index()] = 0;
+                    cx.notify();
+                }
+            },
+            AttentionAction::Settings => self.set_view(View::Settings, cx),
+        }
     }
 
     /// Enter on an agent row: shows or hides its audit health detail.
@@ -10689,6 +10706,288 @@ fn dashboard_empty_state(range: DashRange) -> (&'static str, String) {
     (message, format!("Ventana: {}", range.window_label()))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttentionSeverity {
+    Critical,
+    Warn,
+    Info,
+    Other,
+}
+
+impl AttentionSeverity {
+    fn parse(value: &str) -> Self {
+        match value.trim() {
+            "critical" => Self::Critical,
+            "warn" => Self::Warn,
+            "info" => Self::Info,
+            _ => Self::Other,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Critical => "crítico",
+            Self::Warn => "advertencia",
+            Self::Info => "info",
+            Self::Other => "atención",
+        }
+    }
+}
+
+fn attention_severity_color(severity: AttentionSeverity) -> u32 {
+    match severity {
+        AttentionSeverity::Critical => theme().danger,
+        AttentionSeverity::Warn => theme().warn,
+        AttentionSeverity::Info => theme().accent,
+        AttentionSeverity::Other => theme().muted,
+    }
+}
+
+fn attention_code_label(code: &str) -> String {
+    match code.trim() {
+        "agent_offline" => "Agente sin conexión".to_string(),
+        "audit_error" => "Error de auditoría".to_string(),
+        "coverage_at_risk" => "Cobertura de auditoría en riesgo".to_string(),
+        "coverage_exceeded" => "Cobertura de auditoría superada".to_string(),
+        "exclusions_degraded" => "Reglas de exclusión reducidas".to_string(),
+        "integrity_invalid" => "Cadena de integridad inválida".to_string(),
+        "integrity_missing_hours" => "Horas sin sello de integridad".to_string(),
+        "deliveries_failed" => "Entregas de notificación fallidas".to_string(),
+        "baseline_changes" => "Cambios en la línea base".to_string(),
+        "" => "Elemento de atención".to_string(),
+        other => other.to_string(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AttentionAction {
+    Agents { instance_id: Option<String> },
+    Settings,
+}
+
+impl AttentionAction {
+    fn label(&self) -> &'static str {
+        match self {
+            AttentionAction::Agents { .. } => "Abrir Agentes ›",
+            AttentionAction::Settings => "Abrir Ajustes ›",
+        }
+    }
+}
+
+fn attention_action(item: &DashboardAttentionItem) -> Option<AttentionAction> {
+    match item.kind.trim() {
+        "agent" => Some(AttentionAction::Agents {
+            instance_id: item
+                .instance_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string),
+        }),
+        // Settings already hosts the channels and delivery history sections.
+        "delivery" => Some(AttentionAction::Settings),
+        // Integrity, baseline and unknown kinds have no desktop destination yet.
+        _ => None,
+    }
+}
+
+fn attention_instance_label(
+    instance_id: Option<&str>,
+    instance_name: Option<&str>,
+) -> Option<String> {
+    let id = instance_id.map(str::trim).filter(|value| !value.is_empty());
+    let name = instance_name.map(str::trim).filter(|value| !value.is_empty());
+    match (id, name) {
+        (None, None) => None,
+        (Some(id), None) => Some(id.to_string()),
+        (None, Some(name)) => Some(name.to_string()),
+        (Some(id), Some(name)) => Some(instance_title(id, name)),
+    }
+}
+
+fn attention_time_value(value: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() {
+        "—".to_string()
+    } else {
+        format::format_exact(value)
+    }
+}
+
+fn attention_time_label(value: Option<&str>, now: DateTime<Utc>) -> String {
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => format!(
+            "{} · {}",
+            format::format_relative(value, now),
+            format::format_exact(value)
+        ),
+        None => "—".to_string(),
+    }
+}
+
+fn attention_item_meta(item: &DashboardAttentionItem, now: DateTime<Utc>) -> String {
+    let mut parts = Vec::new();
+    if item.count > 0 {
+        parts.push(format!("× {}", format::format_count(item.count)));
+    }
+    if let Some(last_at) = item
+        .last_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format::format_relative(last_at, now));
+    }
+    parts.join(" · ")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AttentionRowView {
+    label: String,
+    severity: AttentionSeverity,
+    severity_label: &'static str,
+    instance: Option<String>,
+    meta: String,
+    action: Option<AttentionAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct IntegrityWidgetView {
+    last_seal: String,
+    missing_hours: i64,
+    invalid_instances: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DeliveriesWidgetView {
+    failed: i64,
+    last_failed: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BaselineWidgetView {
+    changes: i64,
+    last_change: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MaintenanceNoticeView {
+    instance: String,
+    starts_at: String,
+    ends_at: String,
+    note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AttentionView {
+    rows: Vec<AttentionRowView>,
+    all_clear: bool,
+    integrity: IntegrityWidgetView,
+    deliveries: DeliveriesWidgetView,
+    baseline: BaselineWidgetView,
+    maintenance: Vec<MaintenanceNoticeView>,
+}
+
+fn attention_view(attention: &DashboardAttention, now: DateTime<Utc>) -> AttentionView {
+    let rows: Vec<AttentionRowView> = attention
+        .items
+        .iter()
+        .map(|item| {
+            let severity = AttentionSeverity::parse(&item.severity);
+            AttentionRowView {
+                label: attention_code_label(&item.code),
+                severity,
+                severity_label: severity.label(),
+                instance: attention_instance_label(
+                    item.instance_id.as_deref(),
+                    item.instance_name.as_deref(),
+                ),
+                meta: attention_item_meta(item, now),
+                action: attention_action(item),
+            }
+        })
+        .collect();
+    let maintenance: Vec<MaintenanceNoticeView> = attention
+        .maintenance_active
+        .iter()
+        .map(|window| {
+            let instance = attention_instance_label(
+                window.instance_id.as_deref(),
+                window.instance_name.as_deref(),
+            )
+            .unwrap_or_else(|| "todas las instancias".to_string());
+            let note = window.note.trim();
+            MaintenanceNoticeView {
+                instance,
+                starts_at: attention_time_value(&window.starts_at),
+                ends_at: attention_time_value(&window.ends_at),
+                note: (!note.is_empty()).then(|| note.to_string()),
+            }
+        })
+        .collect();
+    let invalid_instances = attention
+        .integrity
+        .instances
+        .iter()
+        .filter(|instance| instance.valid == Some(false))
+        .count();
+    let all_clear = rows.is_empty() && maintenance.is_empty();
+    AttentionView {
+        rows,
+        all_clear,
+        integrity: IntegrityWidgetView {
+            last_seal: attention_time_label(
+                attention.integrity.last_seal_at.as_deref(),
+                now,
+            ),
+            missing_hours: attention.integrity.missing_hours,
+            invalid_instances,
+        },
+        deliveries: DeliveriesWidgetView {
+            failed: attention.deliveries.failed,
+            last_failed: attention_time_label(
+                attention.deliveries.last_failed_at.as_deref(),
+                now,
+            ),
+        },
+        baseline: BaselineWidgetView {
+            changes: attention.baseline.changes,
+            last_change: attention_time_label(
+                attention.baseline.last_change_at.as_deref(),
+                now,
+            ),
+        },
+        maintenance,
+    }
+}
+
+fn attention_widget_line(label: &str, value: String, color: u32) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .py(px(2.0))
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(10.5))
+                .text_color(rgb(theme().muted))
+                .child(label.to_string()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .justify_end()
+                .truncate()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(color))
+                .child(value),
+        )
+}
+
 impl ControlPlane {
     fn render_dashboard(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
         let instance_label = self
@@ -10806,6 +11105,159 @@ impl ControlPlane {
         }
     }
 
+    fn render_dashboard_attention(
+        &self,
+        attention: &DashboardAttention,
+        now: DateTime<Utc>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let view = attention_view(attention, now);
+        let actionable = view.rows.iter().any(|row| row.action.is_some());
+        let hint = if view.all_clear {
+            "sin elementos pendientes".to_string()
+        } else if actionable {
+            "clic en un elemento para abrir su vista".to_string()
+        } else {
+            "solo información".to_string()
+        };
+        let mut band = dash_section("REQUIERE ATENCIÓN", hint);
+        if view.all_clear {
+            band = band.child(
+                div()
+                    .py(px(4.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme().success))
+                    .child("● todo en orden: sin elementos que requieran atención"),
+            );
+        }
+        for (index, row) in view.rows.iter().enumerate() {
+            let color = attention_severity_color(row.severity);
+            let mut element = dashboard_list_row(
+                format!("dash-attention-{index}"),
+                false,
+                row.action.is_some(),
+            );
+            if let Some(action) = &row.action {
+                let action = action.clone();
+                element = element.on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_attention_action(action.clone(), cx);
+                }));
+            }
+            let mut line = element
+                .child(div().flex_none().w(px(3.0)).h(px(24.0)).bg(rgb(color)))
+                .child(status_cell(row.severity_label, color, Some(96.0)))
+                .child(cell_text(&row.label, theme().text, None, true, 11.0));
+            if let Some(instance) = &row.instance {
+                line = line.child(cell_text(instance, theme().muted, Some(150.0), false, 10.5));
+            }
+            if !row.meta.is_empty() {
+                line = line.child(cell_text(&row.meta, theme().muted, Some(140.0), false, 10.5));
+            }
+            if let Some(action) = &row.action {
+                line = line.child(cell_text(
+                    action.label(),
+                    theme().accent,
+                    Some(112.0),
+                    true,
+                    10.5,
+                ));
+            }
+            band = band.child(line);
+        }
+        for notice in &view.maintenance {
+            let mut text = format!(
+                "Mantenimiento activo · {} · {} – {}",
+                notice.instance, notice.starts_at, notice.ends_at
+            );
+            if let Some(note) = &notice.note {
+                text.push_str(&format!(" · {note}"));
+            }
+            band = band.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .py(px(3.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme().warn))
+                    .child("◆")
+                    .child(text),
+            );
+        }
+        let widgets = div()
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .gap(px(10.0))
+            .child(
+                dash_section("INTEGRIDAD", "último sello y huecos".to_string())
+                    .flex_1()
+                    .min_w(px(210.0))
+                    .child(attention_widget_line(
+                        "Último sello",
+                        view.integrity.last_seal.clone(),
+                        theme().text,
+                    ))
+                    .child(attention_widget_line(
+                        "Horas sin sellar",
+                        format::format_count(view.integrity.missing_hours),
+                        if view.integrity.missing_hours > 0 {
+                            theme().warn
+                        } else {
+                            theme().muted
+                        },
+                    ))
+                    .child(attention_widget_line(
+                        "Instancias inválidas",
+                        format::format_count(view.integrity.invalid_instances as i64),
+                        if view.integrity.invalid_instances > 0 {
+                            theme().danger
+                        } else {
+                            theme().muted
+                        },
+                    )),
+            )
+            .child(
+                dash_section("ENTREGAS FALLIDAS", "en el rango".to_string())
+                    .flex_1()
+                    .min_w(px(210.0))
+                    .child(attention_widget_line(
+                        "Fallidas",
+                        format::format_count(view.deliveries.failed),
+                        if view.deliveries.failed > 0 {
+                            theme().warn
+                        } else {
+                            theme().muted
+                        },
+                    ))
+                    .child(attention_widget_line(
+                        "Última fallida",
+                        view.deliveries.last_failed.clone(),
+                        theme().text,
+                    )),
+            )
+            .child(
+                dash_section("LÍNEA BASE", "en el rango".to_string())
+                    .flex_1()
+                    .min_w(px(210.0))
+                    .child(attention_widget_line(
+                        "Cambios",
+                        format::format_count(view.baseline.changes),
+                        if view.baseline.changes > 0 {
+                            theme().accent
+                        } else {
+                            theme().muted
+                        },
+                    ))
+                    .child(attention_widget_line(
+                        "Último cambio",
+                        view.baseline.last_change.clone(),
+                        theme().text,
+                    )),
+            );
+        div().flex().flex_col().gap(px(10.0)).child(band).child(widgets)
+    }
+
     fn render_dashboard_body(
         &self,
         d: &Dashboard,
@@ -10831,6 +11283,9 @@ impl ControlPlane {
                         "Error al actualizar — mostrando los últimos datos: {error}"
                     )),
             );
+        }
+        if let Some(attention) = d.attention.as_ref() {
+            body = body.child(self.render_dashboard_attention(attention, now, cx));
         }
         body = body.child(self.render_health_card(cx));
         body = body.child(self.render_activity(d, cx));
@@ -14100,6 +14555,244 @@ mod tests {
             DashboardPane::ALL.map(DashboardPane::index),
             [0, 1, 2, 3, 4]
         );
+    }
+
+    #[test]
+    fn attention_item_labels_cover_every_code_and_fallback() {
+        for (code, label) in [
+            ("agent_offline", "Agente sin conexión"),
+            ("audit_error", "Error de auditoría"),
+            ("coverage_at_risk", "Cobertura de auditoría en riesgo"),
+            ("coverage_exceeded", "Cobertura de auditoría superada"),
+            ("exclusions_degraded", "Reglas de exclusión reducidas"),
+            ("integrity_invalid", "Cadena de integridad inválida"),
+            ("integrity_missing_hours", "Horas sin sello de integridad"),
+            ("deliveries_failed", "Entregas de notificación fallidas"),
+            ("baseline_changes", "Cambios en la línea base"),
+        ] {
+            assert_eq!(attention_code_label(code), label, "{code}");
+        }
+        assert_eq!(attention_code_label(""), "Elemento de atención");
+        assert_eq!(attention_code_label("nuevo_codigo"), "nuevo_codigo");
+    }
+
+    #[test]
+    fn attention_severity_maps_to_labels_and_theme_colors() {
+        assert_eq!(
+            AttentionSeverity::parse("critical"),
+            AttentionSeverity::Critical
+        );
+        assert_eq!(AttentionSeverity::parse("warn"), AttentionSeverity::Warn);
+        assert_eq!(AttentionSeverity::parse("info"), AttentionSeverity::Info);
+        assert_eq!(AttentionSeverity::parse("weird"), AttentionSeverity::Other);
+        assert_eq!(AttentionSeverity::parse(""), AttentionSeverity::Other);
+        for (severity, label, color) in [
+            (
+                AttentionSeverity::Critical,
+                "crítico",
+                theme().danger,
+            ),
+            (AttentionSeverity::Warn, "advertencia", theme().warn),
+            (AttentionSeverity::Info, "info", theme().accent),
+            (AttentionSeverity::Other, "atención", theme().muted),
+        ] {
+            assert_eq!(severity.label(), label);
+            assert_eq!(attention_severity_color(severity), color);
+        }
+    }
+
+    #[test]
+    fn attention_band_lists_items_with_instance_count_and_time() {
+        format::set_zone(None);
+        let now = format::parse_time("2026-03-05T15:00:00Z").unwrap();
+        let attention: DashboardAttention = serde_json::from_str(
+            r#"{"items":[
+                {"kind":"agent","code":"agent_offline","severity":"critical",
+                 "instance_id":"sql-01","instance_name":"SQL 01","count":2,
+                 "last_at":"2026-03-05T14:00:00Z"},
+                {"kind":"integrity","code":"integrity_invalid","severity":"critical",
+                 "instance_id":null,"instance_name":null,"count":1,"last_at":null},
+                {"kind":"baseline","code":"baseline_changes","severity":"info",
+                 "instance_id":null,"instance_name":null,"count":4,
+                 "last_at":"2026-03-05T14:30:00Z"}
+            ]}"#,
+        )
+        .unwrap();
+        let view = attention_view(&attention, now);
+        assert!(!view.all_clear);
+        assert_eq!(view.rows.len(), 3);
+        assert_eq!(view.rows[0].label, "Agente sin conexión");
+        assert_eq!(view.rows[0].severity, AttentionSeverity::Critical);
+        assert_eq!(view.rows[0].severity_label, "crítico");
+        assert_eq!(
+            view.rows[0].instance.as_deref(),
+            Some("SQL 01 (sql-01)")
+        );
+        assert_eq!(view.rows[0].meta, "× 2 · hace 1 h");
+        assert_eq!(
+            view.rows[0].action,
+            Some(AttentionAction::Agents {
+                instance_id: Some("sql-01".to_string())
+            })
+        );
+        assert_eq!(view.rows[1].label, "Cadena de integridad inválida");
+        assert_eq!(view.rows[1].instance, None);
+        assert_eq!(view.rows[1].meta, "× 1");
+        assert_eq!(view.rows[1].action, None);
+        assert_eq!(view.rows[2].label, "Cambios en la línea base");
+        assert_eq!(view.rows[2].severity, AttentionSeverity::Info);
+        assert_eq!(view.rows[2].meta, "× 4 · hace 30 min");
+        assert_eq!(view.rows[2].action, None);
+    }
+
+    #[test]
+    fn attention_all_clear_is_shown_only_for_present_empty_attention() {
+        format::set_zone(None);
+        let now = format::parse_time("2026-03-05T15:00:00Z").unwrap();
+        let old: Dashboard =
+            serde_json::from_str(r#"{"totals":{"events":0}}"#).unwrap();
+        assert!(old.attention.is_none());
+        let empty: Dashboard = serde_json::from_str(r#"{"attention":{}}"#).unwrap();
+        let view = attention_view(empty.attention.as_ref().unwrap(), now);
+        assert!(view.all_clear);
+        assert!(view.rows.is_empty());
+        assert!(view.maintenance.is_empty());
+        assert_eq!(view.integrity.last_seal, "—");
+        assert_eq!(view.deliveries.last_failed, "—");
+        assert_eq!(view.baseline.last_change, "—");
+        let with_item: Dashboard = serde_json::from_str(
+            r#"{"attention":{"items":[{"kind":"delivery","code":"deliveries_failed","severity":"warn","count":1}]}}"#,
+        )
+        .unwrap();
+        assert!(!attention_view(with_item.attention.as_ref().unwrap(), now).all_clear);
+        let with_maintenance: Dashboard = serde_json::from_str(
+            r#"{"attention":{"maintenance_active":[{"id":"m","starts_at":"2026-03-05T14:00:00Z","ends_at":"2026-03-05T16:00:00Z"}]}}"#,
+        )
+        .unwrap();
+        let view = attention_view(with_maintenance.attention.as_ref().unwrap(), now);
+        assert!(!view.all_clear);
+        assert_eq!(view.maintenance.len(), 1);
+
+        let sparse: DashboardAttention = serde_json::from_str(
+            r#"{"items":[{}]}"#,
+        )
+        .unwrap();
+        let view = attention_view(&sparse, now);
+        assert_eq!(view.rows[0].label, "Elemento de atención");
+        assert_eq!(view.rows[0].severity, AttentionSeverity::Other);
+        assert_eq!(view.rows[0].severity_label, "atención");
+        assert_eq!(view.rows[0].instance, None);
+        assert_eq!(view.rows[0].meta, "");
+        assert_eq!(view.rows[0].action, None);
+    }
+
+    #[test]
+    fn attention_widgets_summarize_integrity_deliveries_and_baseline() {
+        format::set_zone(None);
+        let now = format::parse_time("2026-03-05T15:00:00Z").unwrap();
+        let attention: DashboardAttention = serde_json::from_str(
+            r#"{
+                "integrity": {
+                    "last_seal_at": "2026-03-05T14:50:00Z",
+                    "missing_hours": 6,
+                    "instances": [
+                        {"instance_id":"sql-01","name":"SQL 01","valid":false},
+                        {"instance_id":"sql-02","name":"SQL 02","valid":true},
+                        {"instance_id":"sql-03","name":"SQL 03","valid":null},
+                        {"instance_id":"sql-04","name":"SQL 04","valid":false}
+                    ]
+                },
+                "deliveries": {"failed": 3, "last_failed_at": "2026-03-05T14:55:00Z"},
+                "baseline": {"changes": 4, "last_change_at": "2026-03-05T14:40:00Z"}
+            }"#,
+        )
+        .unwrap();
+        let view = attention_view(&attention, now);
+        assert_eq!(
+            view.integrity.last_seal,
+            "hace 10 min · 2026-03-05 14:50:00 UTC"
+        );
+        assert_eq!(view.integrity.missing_hours, 6);
+        assert_eq!(view.integrity.invalid_instances, 2);
+        assert_eq!(view.deliveries.failed, 3);
+        assert_eq!(
+            view.deliveries.last_failed,
+            "hace 5 min · 2026-03-05 14:55:00 UTC"
+        );
+        assert_eq!(view.baseline.changes, 4);
+        assert_eq!(
+            view.baseline.last_change,
+            "hace 20 min · 2026-03-05 14:40:00 UTC"
+        );
+    }
+
+    #[test]
+    fn attention_maintenance_uses_instance_or_global_and_local_times() {
+        let now = format::parse_time("2026-03-05T15:00:00Z").unwrap();
+        format::set_zone(format::Zone::new(
+            "Prueba",
+            vec![(
+                format::parse_time("2000-01-01T00:00:00Z").unwrap(),
+                3600,
+            )],
+        ));
+        let attention: DashboardAttention = serde_json::from_str(
+            r#"{"maintenance_active":[
+                {"id":"m1","instance_id":"sql-01","instance_name":"SQL 01",
+                 "starts_at":"2026-03-05T14:00:00Z","ends_at":"2026-03-05T16:00:00Z",
+                 "note":"Mantenimiento programado"},
+                {"id":"m2","instance_id":null,"instance_name":null,
+                 "starts_at":"2026-03-05T15:00:00Z","ends_at":"2026-03-05T15:30:00Z",
+                 "note":""}
+            ]}"#,
+        )
+        .unwrap();
+        let view = attention_view(&attention, now);
+        assert_eq!(view.maintenance.len(), 2);
+        assert_eq!(view.maintenance[0].instance, "SQL 01 (sql-01)");
+        assert_eq!(view.maintenance[0].starts_at, "2026-03-05 15:00:00");
+        assert_eq!(view.maintenance[0].ends_at, "2026-03-05 17:00:00");
+        assert_eq!(
+            view.maintenance[0].note.as_deref(),
+            Some("Mantenimiento programado")
+        );
+        assert_eq!(view.maintenance[1].instance, "todas las instancias");
+        assert_eq!(view.maintenance[1].starts_at, "2026-03-05 16:00:00");
+        assert_eq!(view.maintenance[1].note, None);
+        format::set_zone(None);
+    }
+
+    #[test]
+    fn attention_navigation_opens_existing_views_and_skips_missing_ones() {
+        let item = |kind: &str, instance_id: Option<&str>| DashboardAttentionItem {
+            kind: kind.to_string(),
+            instance_id: instance_id.map(str::to_string),
+            ..DashboardAttentionItem::default()
+        };
+        assert_eq!(
+            attention_action(&item("agent", Some("sql-01"))),
+            Some(AttentionAction::Agents {
+                instance_id: Some("sql-01".to_string())
+            })
+        );
+        assert_eq!(
+            attention_action(&item("agent", None)),
+            Some(AttentionAction::Agents { instance_id: None })
+        );
+        assert_eq!(
+            attention_action(&item("delivery", None)),
+            Some(AttentionAction::Settings)
+        );
+        // Integrity, baseline and unknown kinds have no desktop destination
+        // yet: they render as plain information, never a dead keybinding.
+        assert_eq!(attention_action(&item("integrity", Some("sql-01"))), None);
+        assert_eq!(attention_action(&item("baseline", None)), None);
+        assert_eq!(attention_action(&item("", None)), None);
+        assert_eq!(
+            AttentionAction::Agents { instance_id: None }.label(),
+            "Abrir Agentes ›"
+        );
+        assert_eq!(AttentionAction::Settings.label(), "Abrir Ajustes ›");
     }
 
     fn sample_alarm_rule() -> api::AlarmRule {
