@@ -197,9 +197,10 @@ type linkResult struct {
 }
 
 // linkAccess applies the verified rule: same connection_id and database_name,
-// next batch in file order, and access time in
-// [batch_end - duration_ms - 10 ms, batch_end]. More than one remaining
-// candidate is ambiguous; none is missing.
+// candidate batches whose window [occurred_at_end - duration_ms - 10 ms,
+// occurred_at_end] contains the access occurred_at; the candidate with the
+// smallest occurred_at_end wins. A tie between distinct batches on the smallest
+// end is ambiguous; none is missing. Stored/file order never decides a link.
 func linkAccessToCatalog(access Event, raw eventRaw, cat *linkCatalog) linkResult {
 	if access.DatabaseName == nil || raw.ConnectionID == "" {
 		return linkResult{unlinked: "missing"}
@@ -208,64 +209,27 @@ func linkAccessToCatalog(access Event, raw eventRaw, cat *linkCatalog) linkResul
 	if len(cands) == 0 {
 		return linkResult{unlinked: "missing"}
 	}
-	inWindow := func(b *logicalBatch) bool {
-		return !access.OccurredAt.Before(b.windowStart()) && !access.OccurredAt.After(b.occurred)
-	}
-	accessPos := eventPos(access, raw)
-	if !accessPos.has {
-		var windowed []*logicalBatch
-		for _, b := range cands {
-			if inWindow(b) {
-				windowed = append(windowed, b)
-			}
-		}
-		if len(windowed) == 0 {
-			return linkResult{unlinked: "missing"}
-		}
-		if len(windowed) > 1 {
-			return linkResult{unlinked: "ambiguous"}
-		}
-		return linkResult{batch: windowed[0]}
-	}
-	var ordered, unordered []*logicalBatch
+	var winners []*logicalBatch
+	var minEnd time.Time
 	for _, b := range cands {
-		if b.occurred.Before(access.OccurredAt) {
+		if access.OccurredAt.Before(b.windowStart()) || access.OccurredAt.After(b.occurred) {
 			continue
 		}
-		if !b.pos.has {
-			if inWindow(b) {
-				unordered = append(unordered, b)
-			}
-			continue
-		}
-		if comparePos(b.pos, accessPos) > 0 {
-			ordered = append(ordered, b)
+		switch {
+		case len(winners) == 0 || b.occurred.Before(minEnd):
+			minEnd = b.occurred
+			winners = []*logicalBatch{b}
+		case b.occurred.Equal(minEnd):
+			winners = append(winners, b)
 		}
 	}
-	if len(ordered) > 0 {
-		if len(unordered) > 0 {
-			return linkResult{unlinked: "ambiguous"}
-		}
-		sort.Slice(ordered, func(i, j int) bool { return comparePos(ordered[i].pos, ordered[j].pos) < 0 })
-		first := ordered[0]
-		for _, b := range ordered[1:] {
-			if comparePos(b.pos, first.pos) == 0 {
-				return linkResult{unlinked: "ambiguous"}
-			}
-			break
-		}
-		if !inWindow(first) {
-			return linkResult{unlinked: "missing"}
-		}
-		return linkResult{batch: first}
-	}
-	if len(unordered) == 0 {
+	if len(winners) == 0 {
 		return linkResult{unlinked: "missing"}
 	}
-	if len(unordered) > 1 {
+	if len(winners) > 1 {
 		return linkResult{unlinked: "ambiguous"}
 	}
-	return linkResult{batch: unordered[0]}
+	return linkResult{batch: winners[0]}
 }
 
 func queryResultFromBatch(b *logicalBatch) *QueryResult {

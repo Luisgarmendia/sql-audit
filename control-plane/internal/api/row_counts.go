@@ -93,7 +93,8 @@ func (s *server) handleRowCounts(w http.ResponseWriter, r *http.Request) {
 		item, categories, err := s.store.SetRowCounts(r.Context(), req.InstanceID, req.DatabaseName, actorName(r), *req.Enabled, s.now())
 		switch {
 		case errors.Is(err, store.ErrRowCountsDMLRequired):
-			writeError(w, http.StatusConflict, err.Error())
+			s.log.Warn("row counts enable refused", "instance_id", req.InstanceID, "database_name", req.DatabaseName, "error", err)
+			writeError(w, http.StatusConflict, store.ErrRowCountsDMLRequired.Error())
 			return
 		case errors.Is(err, store.ErrRowCountsInstanceNotFound):
 			writeError(w, http.StatusNotFound, "instance not found")
