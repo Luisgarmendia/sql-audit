@@ -164,7 +164,7 @@ func TestDashboardTotalsSeriesAndTops24h(t *testing.T) {
 	}
 }
 
-func TestDashboardInstanceScopeKeepsFleet(t *testing.T) {
+func TestDashboardInstanceScopeScopesFleet(t *testing.T) {
 	s := seedDashboard(t)
 	all, one := dash(t, s, "24h", ""), dash(t, s, "24h", "i1")
 	if one.Totals != (store.DashboardTotals{Events: 4, Failed: 2, FailedLogins: 2}) {
@@ -173,8 +173,12 @@ func TestDashboardInstanceScopeKeepsFleet(t *testing.T) {
 	if len(one.RecentChanges) != 0 || len(one.TopFailedPrincipals) != 1 {
 		t.Errorf("i1 recent=%d principals=%d", len(one.RecentChanges), len(one.TopFailedPrincipals))
 	}
-	if fmt.Sprint(one.Fleet) != fmt.Sprint(all.Fleet) {
-		t.Errorf("fleet changed with instance scope:\n%v\n%v", all.Fleet, one.Fleet)
+	if all.Fleet.Instances != 3 || len(all.Fleet.Items) != 3 {
+		t.Errorf("unscoped fleet = %+v", all.Fleet)
+	}
+	if one.Fleet.Instances != 1 || one.Fleet.AgentsOnline != 1 || one.Fleet.AgentsOffline != 0 ||
+		one.Fleet.InstancesWithoutAgent != 0 || len(one.Fleet.Items) != 1 || one.Fleet.Items[0].ID != "i1" {
+		t.Errorf("i1 fleet = %+v", one.Fleet)
 	}
 }
 

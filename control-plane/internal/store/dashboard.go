@@ -139,7 +139,8 @@ type FleetItem struct {
 	EventsInRange   int64
 }
 
-// DashboardFleet summarizes instances and agents. It is never instance-scoped.
+// DashboardFleet summarizes instances and agents, scoped to the instance when
+// the dashboard instance filter is set.
 type DashboardFleet struct {
 	Instances             int
 	AgentsOnline          int
@@ -179,6 +180,7 @@ type Dashboard struct {
 	AgentsByVersion           []DashboardAgentVersion
 	CertsExpiring30d          int64
 	InstancesWithoutInventory []DashboardInstanceRef
+	Attention                 DashboardAttention
 }
 
 // Dashboard aggregates events, fleet and incidents for the management view.
@@ -257,20 +259,23 @@ func (s *Store) Dashboard(ctx context.Context, p DashboardParams) (Dashboard, er
 	if d.TopApplications, err = s.dashboardNamedTop(ctx, scope, "application_name"); err != nil {
 		return Dashboard{}, err
 	}
-	if d.Fleet, err = s.dashboardFleet(ctx, from, to, now, p.OnlineWindow); err != nil {
+	if d.Fleet, err = s.dashboardFleet(ctx, p.InstanceID, from, to, now, p.OnlineWindow); err != nil {
 		return Dashboard{}, err
 	}
-	if d.Incidents, err = s.dashboardIncidents(ctx); err != nil {
+	if d.Incidents, err = s.dashboardIncidents(ctx, p.InstanceID); err != nil {
 		return Dashboard{}, err
 	}
 	d.RecentIncidents = d.Incidents.Recent
-	if d.AgentsByVersion, err = s.dashboardAgentsByVersion(ctx); err != nil {
+	if d.AgentsByVersion, err = s.dashboardAgentsByVersion(ctx, p.InstanceID); err != nil {
 		return Dashboard{}, err
 	}
 	if d.CertsExpiring30d, err = s.dashboardCertsExpiring(ctx, now, 30*24*time.Hour); err != nil {
 		return Dashboard{}, err
 	}
-	if d.InstancesWithoutInventory, err = s.dashboardInstancesWithoutInventory(ctx); err != nil {
+	if d.InstancesWithoutInventory, err = s.dashboardInstancesWithoutInventory(ctx, p.InstanceID); err != nil {
+		return Dashboard{}, err
+	}
+	if d.Attention, err = s.dashboardAttention(ctx, from, to, now, p.InstanceID); err != nil {
 		return Dashboard{}, err
 	}
 	return d, nil
@@ -466,17 +471,23 @@ func (s *Store) recentChanges(ctx context.Context, scope EventFilter) ([]Event, 
 	return out, nil
 }
 
-func (s *Store) dashboardFleet(ctx context.Context, from, to, now time.Time, window time.Duration) (DashboardFleet, error) {
+func (s *Store) dashboardFleet(ctx context.Context, instanceID string, from, to, now time.Time, window time.Duration) (DashboardFleet, error) {
 	instances, err := s.ListInstances(ctx)
 	if err != nil {
 		return DashboardFleet{}, err
+	}
+	if instanceID != "" {
+		instances = slices.DeleteFunc(instances, func(i Instance) bool { return i.ID != instanceID })
 	}
 	agents, err := s.ListAgents(ctx)
 	if err != nil {
 		return DashboardFleet{}, err
 	}
+	if instanceID != "" {
+		agents = slices.DeleteFunc(agents, func(a Agent) bool { return a.InstanceID != instanceID })
+	}
 	counts := map[string]int64{}
-	where, args := eventConditions(EventFilter{From: from, To: to}, true)
+	where, args := eventConditions(EventFilter{InstanceID: instanceID, From: from, To: to}, true)
 	rows, err := s.db.QueryContext(ctx, "SELECT instance_id, COUNT(*) FROM audit_events "+where+" GROUP BY instance_id", args...)
 	if err != nil {
 		return DashboardFleet{}, fmt.Errorf("dashboard fleet events: %w", err)
@@ -527,62 +538,54 @@ func (s *Store) dashboardFleet(ctx context.Context, from, to, now time.Time, win
 	return fleet, nil
 }
 
-func (s *Store) dashboardIncidents(ctx context.Context) (DashboardIncidents, error) {
+func (s *Store) dashboardIncidents(ctx context.Context, instanceID string) (DashboardIncidents, error) {
 	out := DashboardIncidents{Latest: []Incident{}, Recent: []Incident{}}
-	rows, err := s.db.QueryContext(ctx, `SELECT status, COUNT(*) FROM alarm_incidents
-		WHERE status IN (?, ?) GROUP BY status`, IncidentOpen, IncidentAcknowledged)
-	if err != nil {
-		return out, fmt.Errorf("dashboard incident counts: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var status string
-		var n int
-		if err := rows.Scan(&status, &n); err != nil {
-			return out, fmt.Errorf("scan incident counts: %w", err)
-		}
-		if status == IncidentOpen {
-			out.Open = n
-		} else {
-			out.Ack = n
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return out, fmt.Errorf("iterate incident counts: %w", err)
-	}
-	latest, err := s.ListIncidents(ctx, "", IncidentOpen, IncidentAcknowledged)
+	all, err := s.ListIncidents(ctx, "", IncidentOpen, IncidentAcknowledged)
 	if err != nil {
 		return out, err
 	}
-	if len(latest) > DashboardIncidentLimit {
-		latest = latest[:DashboardIncidentLimit]
-	}
-	out.Latest = latest
-
-	recent, err := s.db.QueryContext(ctx, `SELECT id, rule_id, group_key, status, event_count, opened_at, last_event_at
-		FROM alarm_incidents WHERE status IN (?, ?) ORDER BY last_event_at DESC, id LIMIT ?`,
-		IncidentOpen, IncidentAcknowledged, DashboardIncidentLimit)
-	if err != nil {
-		return out, fmt.Errorf("dashboard recent incidents: %w", err)
-	}
-	defer recent.Close()
-	for recent.Next() {
-		var i Incident
-		var opened, last string
-		if err := recent.Scan(&i.ID, &i.RuleID, &i.GroupKey, &i.Status, &i.EventCount, &opened, &last); err != nil {
-			return out, fmt.Errorf("scan recent incident: %w", err)
+	if instanceID != "" {
+		rules, err := s.ListRules(ctx)
+		if err != nil {
+			return out, err
 		}
-		if i.OpenedAt, err = time.Parse(timeLayout, opened); err != nil {
-			return out, fmt.Errorf("parse opened_at of incident %s: %w", i.ID, err)
+		byID := make(map[string]AlarmRule, len(rules))
+		for _, r := range rules {
+			byID[r.ID] = r
 		}
-		if i.LastEventAt, err = time.Parse(timeLayout, last); err != nil {
-			return out, fmt.Errorf("parse last_event_at of incident %s: %w", i.ID, err)
+		filtered := make([]Incident, 0, len(all))
+		for _, inc := range all {
+			rule, ok := byID[inc.RuleID]
+			if incidentMatchesInstance(inc, rule, ok, instanceID) {
+				filtered = append(filtered, inc)
+			}
 		}
-		out.Recent = append(out.Recent, i)
+		all = filtered
 	}
-	if err := recent.Err(); err != nil {
-		return out, fmt.Errorf("iterate recent incidents: %w", err)
+	for _, inc := range all {
+		switch inc.Status {
+		case IncidentOpen:
+			out.Open++
+		case IncidentAcknowledged:
+			out.Ack++
+		}
 	}
+	if len(all) > DashboardIncidentLimit {
+		out.Latest = append(out.Latest, all[:DashboardIncidentLimit]...)
+	} else {
+		out.Latest = append(out.Latest, all...)
+	}
+	recent := slices.Clone(all)
+	sort.SliceStable(recent, func(i, j int) bool {
+		if !recent[i].LastEventAt.Equal(recent[j].LastEventAt) {
+			return recent[i].LastEventAt.After(recent[j].LastEventAt)
+		}
+		return recent[i].ID < recent[j].ID
+	})
+	if len(recent) > DashboardIncidentLimit {
+		recent = recent[:DashboardIncidentLimit]
+	}
+	out.Recent = append(out.Recent, recent...)
 	return out, nil
 }
 
@@ -659,9 +662,15 @@ func (s *Store) dashboardNamedTop(ctx context.Context, scope EventFilter, column
 
 // dashboardAgentsByVersion counts agents per reported version, including the
 // empty version an agent that never reported a version leaves behind.
-func (s *Store) dashboardAgentsByVersion(ctx context.Context) ([]DashboardAgentVersion, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT version, COUNT(*) AS n FROM agents
-		GROUP BY version ORDER BY n DESC, version`)
+func (s *Store) dashboardAgentsByVersion(ctx context.Context, instanceID string) ([]DashboardAgentVersion, error) {
+	q := `SELECT version, COUNT(*) AS n FROM agents`
+	var args []any
+	if instanceID != "" {
+		q += ` WHERE instance_id = ?`
+		args = append(args, instanceID)
+	}
+	q += ` GROUP BY version ORDER BY n DESC, version`
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("dashboard agents by version: %w", err)
 	}
@@ -695,10 +704,17 @@ func (s *Store) dashboardCertsExpiring(ctx context.Context, now time.Time, withi
 
 // dashboardInstancesWithoutInventory lists instances with no inventory rows,
 // ordered by name.
-func (s *Store) dashboardInstancesWithoutInventory(ctx context.Context) ([]DashboardInstanceRef, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT i.id, i.name FROM instances i
-		WHERE NOT EXISTS (SELECT 1 FROM inventory_tables t WHERE t.instance_id = i.id)
-		ORDER BY i.name, i.id LIMIT ?`, DashboardTopLimit)
+func (s *Store) dashboardInstancesWithoutInventory(ctx context.Context, instanceID string) ([]DashboardInstanceRef, error) {
+	q := `SELECT i.id, i.name FROM instances i
+		WHERE NOT EXISTS (SELECT 1 FROM inventory_tables t WHERE t.instance_id = i.id)`
+	var args []any
+	if instanceID != "" {
+		q += ` AND i.id = ?`
+		args = append(args, instanceID)
+	}
+	q += ` ORDER BY i.name, i.id LIMIT ?`
+	args = append(args, DashboardTopLimit)
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("dashboard instances without inventory: %w", err)
 	}

@@ -425,7 +425,61 @@ changes.
   `ddl`, `dml`, `permission`, `admin`, `failed`), `top_failed_principals`,
   `top_failed_hosts`, `recent_changes`, `fleet`, `incidents`, `by_database`,
   `top_objects`, `top_applications`, `recent_incidents`, `agents_by_version`,
-  `certs_expiring_30d` and `instances_without_inventory`.
+  `certs_expiring_30d`, `instances_without_inventory` and the additive
+  `attention` object below. The addition is backward compatible: existing
+  clients ignore the new key, and `attention` is always present with stable
+  JSON types (`[]` arrays and `null`, never omitted).
+  With the `instance` filter set, `incidents` (`open`, `ack`, `latest`,
+  `recent`), `fleet` (counts and `items`), `instances_without_inventory` and
+  `agents_by_version` include only that instance; without it they are
+  unchanged. An incident belongs to an instance when its group key carries
+  `instance_id`, when its rule filters that instance, or (for a global rule
+  with no instance relation) it applies to every instance. All other existing
+  fields keep their current scoping.
+  - **`attention.items`**: array of at most 50 findings ordered by severity
+    `critical` > `warn` > `info`, then `last_at` descending. Item shape:
+    `{kind, code, severity, instance_id, instance_name, count, last_at}` where
+    `kind` is `agent`, `integrity`, `delivery` or `baseline`, nullable fields
+    are `null`, `count >= 1` and `last_at` is RFC3339 or `null`.
+    - `agent` findings come from the same health evaluation as `GET /api/agents`
+      (current state, never range-scoped, one item per problem): codes
+      `agent_offline` (`critical`), `audit_error` (`critical`; audit read
+      errors, disabled or stopped audits), `coverage_exceeded` (`critical`),
+      `coverage_at_risk` (`warn`) and `exclusions_degraded` (`warn`), with the
+      instance id and name; `last_at` is the report time for audit problems or
+      the last heartbeat for an offline agent when known.
+    - `integrity` findings are per affected instance within `from..to`:
+      `integrity_invalid` (`critical`, `count` = mismatches, at least 1) and
+      `integrity_missing_hours` (`warn`, `count` = missing hours); `last_at`
+      is the latest seal time when known.
+    - `delivery`: one global `deliveries_failed` item (`warn`) with `count` =
+      failed notification deliveries of all sources created in `from..to`,
+      `last_at` = latest failed `created_at`, and null instance fields.
+    - `baseline`: one `baseline_changes` item (`info`) with `count` = baseline
+      changes detected in `from..to`, `last_at` = latest `detected_at`; its
+      instance fields are set when the `instance` filter is set and null
+      otherwise.
+  - **`attention.integrity`**: `{last_seal_at, missing_hours, instances}`.
+    `instances` lists every known instance (or only the filtered one) as
+    `{instance_id, name, last_seal_at, missing_hours, valid}`; `missing_hours`
+    counts missing sealed hours of each instance in `from..to`, `valid` is the
+    chain verification result over the range using the same logic as
+    `GET /api/integrity/verify` (false when mismatches exist, null only when
+    verification cannot be computed), top-level `last_seal_at` is the latest
+    seal among in-scope instances and top-level `missing_hours` is their sum.
+  - **`attention.deliveries`**: `{failed, last_failed_at}` for failed
+    deliveries in `from..to` (global, as the corresponding item).
+  - **`attention.baseline`**: `{changes, last_change_at}` for baseline changes
+    in `from..to` within scope.
+  - **`attention.maintenance_active`**: array of maintenance windows active at
+    request time (`starts_at <= now < ends_at`) as
+    `{id, instance_id, instance_name, starts_at, ends_at, note}`. With the
+    `instance` filter set it includes that instance's windows and global
+    (`instance_id: null`) windows; otherwise all active windows.
+  - With `instance` set, all attention findings, counts, integrity instances
+    and maintenance windows are limited to that instance (maintenance also
+    includes global windows); agent health and maintenance are evaluated at
+    request time, the other parts use the dashboard range `from..to`.
 
 ### Alarms and incidents
 
