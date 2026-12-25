@@ -885,6 +885,21 @@ impl Agent {
     }
 }
 
+/// Fallback descriptor of a health reason code when the server did not send a
+/// message; empty for codes without one.
+pub fn health_reason_fallback(code: &str) -> &'static str {
+    match code {
+        "exclusions_degraded" => {
+            "reglas de exclusión reducidas; se reintentará aplicar el conjunto completo"
+        }
+        "coverage_at_risk" => "cobertura de auditoría en riesgo: el agente va retrasado",
+        "coverage_exceeded" => {
+            "cobertura de auditoría superada: el agente puede estar perdiendo eventos"
+        }
+        _ => "",
+    }
+}
+
 /// Formats a version as `v<version>` (without doubling an existing `v`).
 pub fn version_label(version: &str) -> String {
     let trimmed = version.trim();

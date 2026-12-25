@@ -9,20 +9,28 @@ use crate::api::{Agent, FollowedCoverage};
 /// and sends only the overall status, so the detail colours each line itself.
 pub fn reason_severity(code: &str) -> HealthStatus {
     match code {
-        "agent_offline" | "audit_drift" | "audit_disabled" | "audit_stopped" | "read_error" => {
-            HealthStatus::Critical
-        }
+        "agent_offline" | "audit_drift" | "audit_disabled" | "audit_stopped" | "read_error"
+        | "coverage_exceeded" => HealthStatus::Critical,
         "no_data" => HealthStatus::Unknown,
         "audit_script_outdated" => HealthStatus::Ok,
+        "exclusions_degraded"
+        | "coverage_at_risk"
+        | "audit_drift_extra"
+        | "drift_unknown"
+        | "lag"
+        | "disk_low" => HealthStatus::Warn,
         _ => HealthStatus::Warn,
     }
 }
 
 /// Text of one reason line. An outdated audit script is not a failure: it is
-/// said calmly, with what to do.
+/// said calmly, with what to do. Other reasons keep the server message (it
+/// carries hours and rule counts) and fall back to a descriptor when absent.
 pub fn reason_label<'a>(code: &str, message: &'a str) -> &'a str {
     if code == "audit_script_outdated" {
         "Informativo · El script de auditoría está desactualizado: los cambios de contraseña y desbloqueos de cuentas todavía no se auditan. Vuelva a generar el script server-spec y ejecútelo en ese SQL Server."
+    } else if message.trim().is_empty() {
+        crate::api::health_reason_fallback(code)
     } else {
         message
     }
@@ -128,14 +136,50 @@ mod tests {
             "audit_disabled",
             "audit_stopped",
             "read_error",
+            "coverage_exceeded",
         ] {
             assert_eq!(reason_severity(code), HealthStatus::Critical, "{code}");
         }
-        for code in ["audit_drift_extra", "drift_unknown", "lag", "disk_low"] {
+        for code in [
+            "audit_drift_extra",
+            "drift_unknown",
+            "lag",
+            "disk_low",
+            "exclusions_degraded",
+            "coverage_at_risk",
+        ] {
             assert_eq!(reason_severity(code), HealthStatus::Warn, "{code}");
         }
         assert_eq!(reason_severity("no_data"), HealthStatus::Unknown);
         assert_eq!(reason_severity("something_new"), HealthStatus::Warn);
+    }
+
+    #[test]
+    fn coverage_and_degraded_reasons_keep_the_server_message_and_have_a_fallback() {
+        for (code, message) in [
+            (
+                "exclusions_degraded",
+                "Reglas de exclusión reducidas: 3 aplican; se reintentará el conjunto completo en 10 min",
+            ),
+            (
+                "coverage_at_risk",
+                "Cobertura de auditoría: ~10.0 h; el agente está atrasado 6.0 h",
+            ),
+            (
+                "coverage_exceeded",
+                "Cobertura de auditoría: ~10.0 h; el agente está atrasado 11.0 h",
+            ),
+        ] {
+            assert_eq!(reason_label(code, message), message, "{code}");
+            let fallback = reason_label(code, "");
+            assert!(!fallback.trim().is_empty(), "{code}");
+            assert_ne!(fallback, message, "{code}");
+            assert_eq!(fallback, reason_label(code, "   "), "{code}");
+        }
+        assert!(reason_label("exclusions_degraded", "").contains("exclusión"));
+        assert!(reason_label("coverage_at_risk", "").contains("riesgo"));
+        assert!(reason_label("coverage_exceeded", "").contains("superada"));
+        assert_eq!(reason_label("new_thing", "Algo nuevo"), "Algo nuevo");
     }
 
     #[test]

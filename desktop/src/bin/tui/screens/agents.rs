@@ -303,10 +303,12 @@ fn detail_lines(state: &AgentsState, agent: &Agent) -> Vec<Line<'static>> {
     match health {
         Some(health) if !health.reasons.is_empty() => {
             for reason in &health.reasons {
-                lines.push(Line::from(format!(
-                    "  [{}] {}",
-                    reason.code, reason.message
-                )));
+                let message = if reason.message.trim().is_empty() {
+                    sql_audit_desktop::api::health_reason_fallback(&reason.code)
+                } else {
+                    reason.message.as_str()
+                };
+                lines.push(Line::from(format!("  [{}] {message}", reason.code)));
             }
         }
         _ => lines.push(muted("  sin motivos reportados")),
