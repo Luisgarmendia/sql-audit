@@ -71,11 +71,14 @@ type TemplateInputs struct {
 // excludable reports whether the template takes principals to leave out: only
 // when its filter does not already select or exclude principals.
 func (t Template) excludable() bool {
-	return t.Filter.Principal == nil && t.accounts == accountsNone
+	return t.ID != "baseline" && t.Filter.Principal == nil && t.accounts == accountsNone
 }
 
 // Inputs lists what the template accepts.
 func (t Template) Inputs() []TemplateInput {
+	if t.ID == "baseline" {
+		return []TemplateInput{}
+	}
 	out := []TemplateInput{{Name: "threshold"}, {Name: "window_seconds"}, {Name: "silence_minutes"}, {Name: "channel_ids"}}
 	if t.accounts != accountsNone {
 		out = append(out, TemplateInput{Name: "accounts", Required: true})
@@ -477,6 +480,68 @@ func Catalog() []Template {
 			Filter:     store.AlarmFilter{Success: &succeeded},
 			GroupBy:    by("principal", "instance_id"), Threshold: 1, WindowSeconds: lateWindow,
 			RowsOver: &massRows,
+		},
+		{
+			ID:       "trustworthy",
+			Name:     Localized{"Base de datos TRUSTWORTHY", "TRUSTWORTHY database"},
+			Severity: "high",
+			Explanation: Localized{
+				"Se ejecutó ALTER DATABASE para activar o desactivar TRUSTWORTHY. La auditoría puede marcar como exitoso (succeeded=1) un intento que falló: el evento no prueba por sí solo que el cambio se aplicó.",
+				"ALTER DATABASE was executed to turn TRUSTWORTHY on or off. The audit may record a failed attempt as succeeded (succeeded=1): the event alone does not prove the change was applied.",
+			},
+			Categories: by("ddl"),
+			Filter: store.AlarmFilter{Category: "ddl", Action: "ALTER_DATABASE",
+				Statement: containsAny("trustworthy")},
+			GroupBy: by("principal", "instance_id"), Threshold: 1, WindowSeconds: window,
+		},
+		{
+			ID:       "clr",
+			Name:     Localized{"Ensamblado CLR con permisos peligrosos", "CLR assembly with dangerous permissions"},
+			Severity: "critical",
+			Explanation: Localized{
+				"Intento de crear o modificar un ensamblado CLR con EXTERNAL_ACCESS o UNSAFE. Es un intento: la auditoría marca succeeded=1 incluso cuando la sentencia falló (por ejemplo, con clr strict security activado o sin el permiso), así que no prueba que el ensamblado se haya creado. Los ensamblados SAFE no se incluyen.",
+				"Attempt to create or alter a CLR assembly with EXTERNAL_ACCESS or UNSAFE. It is an attempt: the audit marks succeeded=1 even when the statement failed (for example, with clr strict security enabled or without the permission), so it does not prove the assembly was created. SAFE assemblies are not included.",
+			},
+			Categories: by("admin"),
+			Filter:     store.AlarmFilter{Category: "admin", ActionMatch: oneOf("EXTERNAL_ACCESS_ASSEMBLY", "UNSAFE_ASSEMBLY")},
+			GroupBy:    by("principal", "instance_id"), Threshold: 1, WindowSeconds: window,
+		},
+		{
+			ID:       "ownership",
+			Name:     Localized{"Cambio de propietario de un objeto", "Object ownership change"},
+			Severity: "high",
+			Explanation: Localized{
+				"Se ejecutó ALTER AUTHORIZATION o TAKE OWNERSHIP sobre un objeto. La auditoría puede marcar succeeded=1 en un intento fallido: no prueba por sí sola que el propietario cambió.",
+				"ALTER AUTHORIZATION or TAKE OWNERSHIP was executed on an object. The audit may mark succeeded=1 on a failed attempt: it does not by itself prove the owner changed.",
+			},
+			Categories: by("permission"),
+			Filter:     store.AlarmFilter{Category: "permission", Action: "TAKE_OWNERSHIP"},
+			GroupBy:    by("principal", "instance_id"), Threshold: 1, WindowSeconds: window,
+		},
+		{
+			ID:       "serverrole",
+			Name:     Localized{"Cambio en un rol de servidor", "Server role membership change"},
+			Severity: "high",
+			Explanation: Localized{
+				"Se agregó o quitó un miembro de un rol de servidor (ALTER SERVER ROLE). Los roles de base de datos (ALTER ROLE) no se incluyen. La auditoría puede marcar succeeded=1 en un intento fallido: no prueba por sí sola que la membresía cambió.",
+				"A member was added to or dropped from a server role (ALTER SERVER ROLE). Database roles (ALTER ROLE) are not included. The audit may mark succeeded=1 on a failed attempt: it does not by itself prove the membership changed.",
+			},
+			Categories: by("permission"),
+			Filter: store.AlarmFilter{Category: "permission", ActionMatch: oneOf("ADD_MEMBER", "DROP_MEMBER"),
+				Statement: containsAny("server role")},
+			GroupBy: by("principal", "instance_id"), Threshold: 1, WindowSeconds: window,
+		},
+		{
+			ID:       "baseline",
+			Name:     Localized{"Cambios de configuración y permisos del servidor", "Server configuration and permission changes"},
+			Severity: "critical",
+			Explanation: Localized{
+				"La configuración, los permisos o los roles del servidor cambiaron entre instantáneas de la línea base. Cada cambio muestra el valor anterior y el posterior y, cuando se puede derivar, la sentencia T-SQL para revertirlo; la primera instantánea de una instancia no alerta. La auditoría puede marcar succeeded=1 en un intento fallido, así que el cambio no prueba por sí solo que se aplicó.",
+				"Server configuration, permissions or role membership changed between baseline snapshots. Each change shows the before and after values and, when it can be derived safely, the T-SQL to roll it back; the first snapshot of an instance does not alert. The audit may mark succeeded=1 on a failed attempt, so a change alone does not prove it was applied.",
+			},
+			Categories: []string{},
+			Filter:     store.AlarmFilter{},
+			GroupBy:    by("instance_id"), Threshold: 1, WindowSeconds: lateWindow,
 		},
 	}
 }

@@ -92,6 +92,7 @@ type incidentDetailResponse struct {
 	Activity           []incidentActivityResponse `json:"activity"`
 	Notes              []incidentNoteResponse     `json:"notes"`
 	DistinctStatements int                        `json:"distinct_statements"`
+	Changes            []incidentChangeResponse   `json:"changes"`
 }
 
 type valueCountResponse struct {
@@ -176,6 +177,15 @@ func (s *server) handleIncidentDetail(w http.ResponseWriter, r *http.Request, id
 	for _, n := range notes {
 		noteOut = append(noteOut, toIncidentNoteResponse(n))
 	}
+	changes, err := s.store.BaselineIncidentChanges(r.Context(), id)
+	if err != nil {
+		s.internalError(w, "list incident changes failed", err, "incident_id", id)
+		return
+	}
+	changeOut := make([]incidentChangeResponse, 0, len(changes))
+	for _, c := range changes {
+		changeOut = append(changeOut, toIncidentChangeResponse(c))
+	}
 	writeJSON(w, http.StatusOK, incidentDetailResponse{
 		incidentResponse: toIncidentResponse(inc, sc.Rule.Name),
 		Rule: incidentRuleSnapshot{
@@ -190,6 +200,7 @@ func (s *server) handleIncidentDetail(w http.ResponseWriter, r *http.Request, id
 		Notes:      noteOut,
 
 		DistinctStatements: distinct,
+		Changes:            changeOut,
 	})
 }
 

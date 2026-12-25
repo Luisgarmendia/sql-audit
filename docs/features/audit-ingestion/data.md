@@ -448,6 +448,17 @@ Rules:
   per snapshot, read once at startup and every 6 hours; `master` permissions dominate
   (`agent/crates/agent-core/src/sqlserver_baseline.rs`). No extra permission is needed
   beyond the agent permissions script.
+- **Control-plane storage (migration `0039_baseline.sql`):** `baseline_items`
+  (`instance_id`, `section`, `database_name`, `key`, `value`, `updated_at`, PK all
+  key columns) holds the current snapshot per instance; a complete stream replaces
+  it transactionally. `baseline_changes` (`id`, `instance_id`, `section`,
+  `database_name`, `key`, `before`, `after`, `detected_at`) records differences
+  against the previous snapshot (`before` NULL = added, `after` NULL = removed);
+  the first complete snapshot only seeds it. Retention keeps the latest 5,000
+  changes per instance and at most 90 days; items always stay current.
+  `alarm_incident_changes` (`incident_id`, `change_id`) records the changes a
+  `baseline` alarm incident covers, so resolved changes never count again.
+  Malformed keys/values are skipped with a warning and counted, never stored.
 
 ## `AuditConfig` and `ExclusionRule`
 

@@ -95,9 +95,9 @@ func reportedPlatformSpecs(specs []store.DatabaseSpec) string {
 // then partial, so nothing is compared); so does an empty report while the audit
 // exists (audited: no visibility permission returns zero rows). A truncated
 // report proves no absence, so "missing" findings are skipped; disabled and
-// extra ones stay. The password change group is missing from every installation
-// scripted before it existed: never seen it is an outdated script
-// (informative), seen before it was removed (critical).
+// extra ones stay. The password change group and the schema object permission
+// group are missing from installations scripted before they existed: never seen
+// one is an outdated script (informative), seen before it was removed (critical).
 func driftFindings(in SpecInput, audited bool) []finding {
 	st := in.State
 	unreadable := st.ConfigErrorCode != nil || (st.ConfigErrorMessage != nil && *st.ConfigErrorMessage != "")
@@ -128,10 +128,17 @@ func driftFindings(in SpecInput, audited bool) []finding {
 			if st.Truncated || slices.ContainsFunc(server.ActionGroups, func(a string) bool { return strings.EqualFold(a, g) }) {
 				continue
 			}
-			if g == factory.PasswordChangeGroup && !seenBefore(st.ServerSpecs, g) {
-				out = append(out, finding{StatusOK, Reason{Code: CodeScriptOutdated,
-					Message: "El script de auditoría está desactualizado: los cambios de contraseña y los desbloqueos de cuentas no se auditan hasta volver a aplicar el script server-spec"}})
-				continue
+			if !seenBefore(st.ServerSpecs, g) {
+				switch g {
+				case factory.PasswordChangeGroup:
+					out = append(out, finding{StatusOK, Reason{Code: CodeScriptOutdated,
+						Message: "El script de auditoría está desactualizado: los cambios de contraseña y los desbloqueos de cuentas no se auditan hasta volver a aplicar el script server-spec"}})
+					continue
+				case factory.SchemaObjectPermissionGroup:
+					out = append(out, finding{StatusOK, Reason{Code: CodeScriptOutdated,
+						Message: "El script de auditoría está desactualizado: los permisos sobre las tablas (GRANT, REVOKE y DENY) no se auditan hasta volver a aplicar el script server-spec"}})
+					continue
+				}
 			}
 			crit(fmt.Sprintf("Falta el grupo %s en la especificación del servidor", g))
 		}

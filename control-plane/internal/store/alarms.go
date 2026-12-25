@@ -390,6 +390,10 @@ func (s *Store) DeleteRule(ctx context.Context, id string) error {
 		(SELECT id FROM alarm_incidents WHERE rule_id = ?)`, id); err != nil {
 		return fmt.Errorf("delete covered events of rule %s: %w", id, err)
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM alarm_incident_changes WHERE incident_id IN
+		(SELECT id FROM alarm_incidents WHERE rule_id = ?)`, id); err != nil {
+		return fmt.Errorf("delete covered changes of rule %s: %w", id, err)
+	}
 	for _, table := range []string{"alarm_first_seen", "alarm_first_seen_state"} {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE rule_id = ?`, id); err != nil {
 			return fmt.Errorf("delete %s of rule %s: %w", table, id, err)
@@ -610,6 +614,9 @@ func (s *Store) PreviewAlarmRule(ctx context.Context, r AlarmRule, rng string, n
 	}
 	if err := validateWindowLimit(r); err != nil {
 		return AlarmPreview{}, fmt.Errorf("preview alarm rule: %w", err)
+	}
+	if r.TemplateID == "baseline" {
+		return s.previewBaselineRule(ctx, r, rng, now)
 	}
 	from, to, err := s.alarmPreviewRange(ctx, r.Filter, rng, now)
 	if err != nil {

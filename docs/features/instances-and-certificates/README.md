@@ -69,6 +69,10 @@ it renewed, and an admin can revoke it.
 - **Generates** T-SQL for SQL Server audit setup, permissions, verification
   and rollback (`GET /api/instances/{id}/scripts[/{name}]` →
   `factory.GenerateScript`, `control-plane/internal/factory/scripts.go`).
+  `server-spec` for the `permission` category includes
+  `SCHEMA_OBJECT_PERMISSION_CHANGE_GROUP` (table GRANT/REVOKE/DENY) alongside
+  `LOGIN_CHANGE_PASSWORD_GROUP`; older installations show
+  `audit_script_outdated` until it is re-applied.
 - **Authenticates** agents by certificate on the gRPC listener, checks the
   registry for revocation on every RPC and every stored batch, and renews
   certificates from a CSR (`control-plane/internal/ingest/tls.go:identifyCert`,

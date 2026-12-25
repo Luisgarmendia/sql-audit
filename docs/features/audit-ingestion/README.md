@@ -200,6 +200,16 @@ It uses the same agent login and needs no permission beyond `agent-permissions`.
 - **Compatibility:** an older control plane answering `Unimplemented` is logged once
   at info and retried next cycle; baseline failures never block inventory or event
   delivery.
+- **Control plane:** `ingest.Server.ReportBaseline` authenticates the instance per
+  stream, validates the known sections, database name, caps and `complete`; an
+  incomplete or invalid stream leaves the previous snapshot untouched. A complete
+  snapshot replaces `baseline_items` transactionally and records differences in
+  `baseline_changes` (the first snapshot only seeds it; retention latest 5,000
+  changes per instance and at most 90 days). Malformed items are skipped and
+  counted in a warning. `GET /api/baseline` and `GET /api/baseline/changes` expose
+  the snapshot and changes with rollback hints; the `baseline` alarm template
+  evaluates uncovered changes (`alarm_incident_changes`) and lists them in the
+  incident detail `changes`.
 
 ## Row counts
 

@@ -71,7 +71,7 @@ it with what the control plane can compute:
 | Condition | Code | Status | Message |
 |---|---|---|---|
 | Group of the instance categories missing (`factory.ExpectedServerGroups`) | `audit_drift` | critical | "Falta el grupo X en la especificación del servidor" |
-| `LOGIN_CHANGE_PASSWORD_GROUP` missing and never reported by the instance (script not re-applied) | `audit_script_outdated` | unchanged (not notified) | "El script de auditoría está desactualizado: …" |
+| `LOGIN_CHANGE_PASSWORD_GROUP` or `SCHEMA_OBJECT_PERMISSION_CHANGE_GROUP` missing and never reported by the instance (script not re-applied) | `audit_script_outdated` | unchanged (not notified) | "El script de auditoría está desactualizado: …" (password changes/unlocks, or table GRANT/REVOKE/DENY) |
 | `SqlAuditPlatform_Server` missing / disabled | `audit_drift` | critical | "Falta la especificación SqlAuditPlatform_Server" / "La especificación SqlAuditPlatform_Server está deshabilitada" |
 | No platform spec in master with EXECUTE on `sys.xp_cmdshell` | `audit_drift` | critical | "Falta la especificación de xp_cmdshell en master" |
 | Any `SqlAuditPlatform*` database spec disabled | `audit_drift` | critical | "La especificación SqlAuditPlatform_DB está deshabilitada en <db>" |
@@ -89,11 +89,12 @@ cannot be detected. Drift is re-evaluated on every read and every monitor check,
 of health, on a status change or a new kind of reason (see [Notifications](#notifications); the monitor
 message lists the drift reasons).
 
-`LOGIN_CHANGE_PASSWORD_GROUP` is missing from every installation scripted before it existed, so it is `audit_drift` only
-after the instance has reported it. `ingest.Heartbeat` keeps that memory in the `settings` table, one entry per instance
-(`audit.group_memory.<instance id>`: the instance creation time, host and port), written only when it changes and deleted
-when the categories stop including `permission`. A different creation time, host or port does not match the entry.
-Instances cannot be deleted today; code that adds deletion must delete the entry. When the group is absent but
+`LOGIN_CHANGE_PASSWORD_GROUP` and `SCHEMA_OBJECT_PERMISSION_CHANGE_GROUP` are missing from every installation
+scripted before they existed, so each is `audit_drift` only after the instance has reported it. `ingest.Heartbeat`
+keeps that memory per group in the `settings` table, one entry per instance (`audit.group_memory.<instance id>`: the
+instance creation time, host and port plus the seen groups), written only when it changes and deleted when the
+categories stop including `permission`. A different creation time, host or port does not match the entry.
+Instances cannot be deleted today; code that adds deletion must delete the entry. When a group is absent but
 remembered, ingest appends a `controld:remembered` entry to the stored server specifications, which `health` reads.
 A failed memory read or write is logged and never fails the heartbeat: after a failed read the report shows
 `audit_script_outdated` instead of `audit_drift` until the next successful one (a critical status may be notified as
@@ -139,6 +140,23 @@ updated but nothing is sent. Every send is recorded in the delivery history (sou
 source id = agent id). A change or new kind is retried on the next check only when every channel failed. The
 message carries the instance id, status, reasons
 (Spanish) and, when `--public-url` is set, a link `<public-url>/?view=agents`.
+
+## Baseline snapshot
+
+At startup and every 6 hours the agent also sends a read-only baseline snapshot
+(`ReportBaseline`) of server configuration, server permissions and role
+members, logins, database options and per-database permissions, roles and
+principals. The control plane keeps the latest snapshot (`baseline_items`,
+migration `0039_baseline.sql`) and the differences against the previous complete
+snapshot (`baseline_changes`, before null = added, after null = removed; the
+first snapshot of an instance only seeds it). Incomplete or errored streams leave
+the previous snapshot untouched. History keeps the latest 5,000 changes per
+instance and at most 90 days. Sections, encodings, caps and failure handling are
+in [audit ingestion](../audit-ingestion/README.md#baseline-snapshot) and the gRPC
+docs; current items and changes are served by `GET /api/baseline` and
+`GET /api/baseline/changes`, and the `baseline` alarm template evaluates the
+covered changes and lists them (with rollback hints) in incident notifications
+and `GET /api/incidents/{id}` `changes`.
 
 ## Remote actions
 

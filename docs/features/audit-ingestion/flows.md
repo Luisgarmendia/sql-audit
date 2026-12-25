@@ -264,6 +264,15 @@ Failure handling:
   only the final batch has `complete=true`.
 - `Unimplemented` from an older control plane is logged once at info and retried next
   cycle. Baseline failures never stop inventory or event flushing.
+- The control plane (`ingest.Server.ReportBaseline` → `store.ReplaceBaseline`)
+  rejects an unknown section, a missing database for `db_*`, a server-level
+  database name, a batch after `complete`, items over the snapshot/key/value
+  caps (`ResourceExhausted`) and an incomplete stream (`InvalidArgument`); in
+  every case the previous snapshot stays untouched. Malformed items are skipped
+  with a warning and counted. On a complete stream the snapshot replaces
+  `baseline_items` in one transaction and records additions, value changes and
+  removals in `baseline_changes` only when the instance already had a snapshot,
+  then applies retention (latest 5,000 changes per instance and at most 90 days).
 
 ## Row counts link (read time)
 
