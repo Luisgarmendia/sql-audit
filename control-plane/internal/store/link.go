@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // QueryResult is the derived result of the batch linked to an access event.
@@ -129,21 +131,31 @@ func normalizeLinkStatement(s string) string {
 	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), " ")
 }
 
-// splitTopLevelStatements splits on ; outside quotes and removes comments,
-// keeping quoted literals so a semicolon inside text does not split.
-func splitTopLevelStatements(s string) []string {
-	var segs []string
+// controlTokens returns upper-case identifier/keyword tokens outside string
+// literals and comments.
+func controlTokens(s string) []string {
+	var tokens []string
 	var b strings.Builder
+	flush := func() {
+		if b.Len() > 0 {
+			tokens = append(tokens, strings.ToUpper(b.String()))
+			b.Reset()
+		}
+	}
+	isWord := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '$' || r == '#' || r == '@'
+	}
 	for i := 0; i < len(s); {
 		if s[i] == '-' && i+1 < len(s) && s[i+1] == '-' {
+			flush()
 			i += 2
 			for i < len(s) && s[i] != '\n' && s[i] != '\r' {
 				i++
 			}
-			b.WriteByte(' ')
 			continue
 		}
 		if s[i] == '/' && i+1 < len(s) && s[i+1] == '*' {
+			flush()
 			i += 2
 			depth := 1
 			for i < len(s) && depth > 0 {
@@ -159,20 +171,17 @@ func splitTopLevelStatements(s string) []string {
 				}
 				i++
 			}
-			b.WriteByte(' ')
 			continue
 		}
 		if s[i] == '\'' || s[i] == '"' {
+			flush()
 			quote := s[i]
-			b.WriteByte(quote)
 			i++
 			for i < len(s) {
 				ch := s[i]
-				b.WriteByte(ch)
 				i++
 				if ch == quote {
 					if i < len(s) && s[i] == quote {
-						b.WriteByte(s[i])
 						i++
 						continue
 					}
@@ -181,56 +190,49 @@ func splitTopLevelStatements(s string) []string {
 			}
 			continue
 		}
-		if s[i] == ';' {
-			segs = append(segs, b.String())
-			b.Reset()
-			i++
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if isWord(r) {
+			b.WriteRune(r)
+			i += size
 			continue
 		}
-		b.WriteByte(s[i])
-		i++
+		flush()
+		i += size
 	}
-	segs = append(segs, b.String())
-	return segs
+	flush()
+	return tokens
 }
 
-func startsWithControlKeyword(t string) bool {
-	for _, kw := range []string{"SET", "USE", "WAITFOR"} {
-		if len(t) < len(kw) || !strings.EqualFold(t[:len(kw)], kw) {
-			continue
-		}
-		if len(t) == len(kw) {
-			return true
-		}
-		next := t[len(kw)]
-		if next >= 0x80 || next == '_' || next == '$' || next == '#' ||
-			(next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || (next >= '0' && next <= '9') {
-			continue
-		}
-		return true
-	}
-	return false
+var firstControlKeyword = map[string]bool{"SET": true, "USE": true, "WAITFOR": true}
+
+var otherCommandKeywords = map[string]bool{
+	"SELECT": true, "INSERT": true, "UPDATE": true, "DELETE": true, "MERGE": true,
+	"EXEC": true, "EXECUTE": true, "CREATE": true, "ALTER": true, "DROP": true,
+	"TRUNCATE": true, "GRANT": true, "REVOKE": true, "DENY": true, "DBCC": true,
+	"BACKUP": true, "RESTORE": true, "DECLARE": true, "IF": true, "WHILE": true,
+	"BEGIN": true, "RETURN": true, "PRINT": true, "RAISERROR": true, "THROW": true,
+	"OPEN": true, "FETCH": true, "CLOSE": true, "DEALLOCATE": true, "COMMIT": true,
+	"ROLLBACK": true, "WITH": true, "RECONFIGURE": true, "KILL": true,
+	"OPENROWSET": true, "BULK": true, "RECEIVE": true, "SEND": true, "USE": true,
+	"WAITFOR": true,
 }
 
-// isControlOnlyBatchStatement reports whether every non-empty top-level
-// statement is a session-control SET, USE or WAITFOR. An empty statement is
-// treated as unknown (not control-only) so legacy batches stay candidates.
+// isControlOnlyBatchStatement is deliberately conservative: the batch's first
+// token must be SET, USE or WAITFOR and no other statement/command keyword may
+// appear anywhere outside strings/comments. Newline-separated commands are not
+// assumed to be control-only; including a control batch only risks ambiguity,
+// while excluding a real one causes a miss.
 func isControlOnlyBatchStatement(stmt string) bool {
-	if strings.TrimSpace(stmt) == "" {
+	tokens := controlTokens(stmt)
+	if len(tokens) == 0 || !firstControlKeyword[tokens[0]] {
 		return false
 	}
-	saw := false
-	for _, seg := range splitTopLevelStatements(stmt) {
-		t := strings.TrimSpace(seg)
-		if t == "" {
-			continue
-		}
-		saw = true
-		if !startsWithControlKeyword(t) {
+	for _, tok := range tokens[1:] {
+		if otherCommandKeywords[tok] {
 			return false
 		}
 	}
-	return saw
+	return true
 }
 
 func (b *logicalBatch) windowStart() time.Time {

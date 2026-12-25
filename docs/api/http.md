@@ -182,8 +182,10 @@ link once per query: `query_rows` (the larger of rows returned and rows
 affected) and `query_ms` when linked to a unique batch, or `query_unlinked:
 true` when no batch matches or the link is ambiguous. A database without row
 counts enabled carries neither field. The link rule: same `connection_id` and
-`database_name`; candidate batches exclude session-control-only batches (whose
-statements are only `SET`, `USE` or `WAITFOR`) and must have window `[batch_end
+`database_name`; candidate batches exclude session-control-only batches (only
+when the first keyword is `SET`, `USE` or `WAITFOR` and no other statement/command
+keyword appears anywhere outside strings/comments; newline-separated batches
+with `SELECT`/`EXEC`/etc. are real candidates) and must have window `[batch_end
 - duration_ms - 10 ms, batch_end]` containing the access `occurred_at`; the
 candidate with the smallest `batch_end` wins. A tie among distinct batches at
 that smallest end is broken only by a unique batch whose statement contains the
@@ -212,8 +214,10 @@ batch_id, batch_occurred_at}`. `tables` are the `schema.name` values of the
 linked access events in order of access (never repeated per table), and the
 counts belong once to the whole batch/RPC call. The link uses the same
 `connection_id` and `database_name`, excludes session-control-only batches
-(`SET`/`USE`/`WAITFOR`), requires the batch window `[batch_end - duration_ms -
-10 ms, batch_end]` to contain the access time, and picks the smallest
+(only first keyword `SET`/`USE`/`WAITFOR` with no other command keyword outside
+strings/comments; newline-separated batches containing other statements are
+real candidates), requires the batch window `[batch_end - duration_ms - 10 ms,
+batch_end]` to contain the access time, and picks the smallest
 `batch_end`. On a tie at that end, a unique batch whose statement contains the
 normalized access statement wins; otherwise the tie is `ambiguous`. When no
 batch matches or the link is ambiguous, it is `{"unlinked":
