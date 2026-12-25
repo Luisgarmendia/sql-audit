@@ -111,6 +111,7 @@ type followedRowJSON struct {
 	DatabaseName string   `json:"database_name"`
 	SchemaName   string   `json:"schema_name"`
 	TableName    string   `json:"table_name"`
+	ObjectType   string   `json:"object_type"`
 	Actions      []string `json:"actions"`
 	Label        string   `json:"label"`
 	CreatedAt    string   `json:"created_at"`
@@ -251,14 +252,15 @@ func TestInventoryEndpoints(t *testing.T) {
 			Items []struct {
 				TableName string `json:"table_name"`
 				Followed  *struct {
-					Actions   []string `json:"actions"`
-					Label     string   `json:"label"`
-					UpdatedAt string   `json:"updated_at"`
+					ObjectType string   `json:"object_type"`
+					Actions    []string `json:"actions"`
+					Label      string   `json:"label"`
+					UpdatedAt  string   `json:"updated_at"`
 				} `json:"followed"`
 			} `json:"items"`
 		}](t, w.Body.Bytes())
 		f := got.Items[0].Followed
-		if f == nil || !reflect.DeepEqual(f.Actions, []string{"SELECT", "UPDATE"}) || f.Label != "core" ||
+		if f == nil || f.ObjectType != "table" || len(f.Actions) != 0 || f.Label != "core" ||
 			f.UpdatedAt != e.clock.UTC().Format(time.RFC3339Nano) {
 			t.Fatalf("followed = %+v", f)
 		}
@@ -305,21 +307,21 @@ func TestFollowedTablesCRUDAndValidation(t *testing.T) {
 	}
 	row := decodeJSON[followedRowJSON](t, w.Body.Bytes())
 	if row.InstanceID != "inst1" || row.DatabaseName != "orders" || row.SchemaName != "dbo" ||
-		row.TableName != "customers" || !reflect.DeepEqual(row.Actions, []string{"SELECT", "UPDATE"}) ||
+		row.TableName != "customers" || row.ObjectType != "table" || len(row.Actions) != 0 ||
 		row.Label != "VIP" || row.CreatedAt != createdAt || row.UpdatedAt != createdAt {
-		t.Fatalf("created row = %+v", row)
+		t.Fatalf("created row = %+v, want object_type table with ignored actions", row)
 	}
 
 	e.clock = e.clock.Add(time.Minute)
 	w = e.do("POST", "/api/followed-tables",
-		`{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":"customers","actions":["delete"],"label":""}`)
+		`{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":"customers","actions":["TRUNCATE"],"label":""}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("upsert = %d %s", w.Code, w.Body)
 	}
 	row = decodeJSON[followedRowJSON](t, w.Body.Bytes())
 	if row.CreatedAt != createdAt || row.UpdatedAt != "2026-08-01T09:01:00Z" ||
-		!reflect.DeepEqual(row.Actions, []string{"DELETE"}) || row.Label != "" {
-		t.Fatalf("updated row = %+v", row)
+		row.ObjectType != "table" || len(row.Actions) != 0 || row.Label != "" {
+		t.Fatalf("updated row = %+v, want actions ignored", row)
 	}
 
 	for _, spec := range []struct{ schema, table string }{
@@ -338,13 +340,13 @@ func TestFollowedTablesCRUDAndValidation(t *testing.T) {
 	list := decodeJSON[followedListJSON](t, w.Body.Bytes())
 	var keys []string
 	for _, r := range list.Items {
-		keys = append(keys, r.SchemaName+"."+r.TableName+":"+strings.Join(r.Actions, ","))
+		keys = append(keys, r.SchemaName+"."+r.TableName+":"+r.ObjectType+":"+fmt.Sprint(len(r.Actions)))
 	}
 	wantKeys := []string{
-		"dbo.alpha:INSERT",
-		"dbo.customers:DELETE",
-		"dbo.orders:INSERT",
-		"sales.zeta:INSERT",
+		"dbo.alpha:table:0",
+		"dbo.customers:table:0",
+		"dbo.orders:table:0",
+		"sales.zeta:table:0",
 	}
 	if !reflect.DeepEqual(keys, wantKeys) {
 		t.Fatalf("list = %v, want %v", keys, wantKeys)
@@ -363,14 +365,14 @@ func TestFollowedTablesCRUDAndValidation(t *testing.T) {
 		name, body, errMsg string
 		code               int
 	}{
-		{"unknown field", `{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":"alpha","actions":["SELECT"],"extra":true}`, "", 400},
-		{"empty actions", `{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":"customers","actions":[],"label":""}`, "invalid action", 400},
-		{"missing actions field", `{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":"customers","label":""}`, "invalid action", 400},
-		{"unknown action", `{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":"customers","actions":["SELECT","TRUNCATE"],"label":""}`, "invalid action", 400},
-		{"empty action", `{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":"customers","actions":[""],"label":""}`, "invalid action", 400},
-		{"label too long", fmt.Sprintf(`{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":"customers","actions":["SELECT"],"label":%q}`, longLabel), "label must be at most 64 characters", 400},
-		{"missing table in inventory", `{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":"ghost","actions":["SELECT"],"label":""}`, "table not found in inventory", 404},
+		{"unknown field", `{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":"alpha","label":"","extra":true}`, "", 400},
+		{"unknown object type", `{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":"customers","object_type":"view","label":""}`, "object_type must be table or procedure", 400},
+		{"label too long", fmt.Sprintf(`{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":"customers","object_type":"table","label":%q}`, longLabel), "label must be at most 64 characters", 400},
+		{"missing table in inventory", `{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":"ghost","label":""}`, "table not found in inventory", 404},
 		{"missing table field", `{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","actions":["SELECT"],"label":""}`, "", 400},
+		{"procedure schema contains ]", `{"instance_id":"inst1","database_name":"orders","schema_name":"db]o","table_name":"sp_x","object_type":"procedure","label":""}`, "schema_name must not contain ]", 400},
+		{"procedure table_name has control character", `{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":"sp\u0001x","object_type":"procedure","label":""}`, "table_name contains control characters", 400},
+		{"procedure table_name too long", fmt.Sprintf(`{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":%q,"object_type":"procedure","label":""}`, strings.Repeat("a", 129)), "table_name is longer than 128 bytes", 400},
 	}
 	for _, c := range invalid {
 		t.Run(c.name, func(t *testing.T) {
@@ -392,7 +394,8 @@ func TestFollowedTablesCRUDAndValidation(t *testing.T) {
 	}
 	for _, r := range afterInvalid.Items {
 		if r.SchemaName == "dbo" && r.TableName == "customers" &&
-			(r.Label != baseline.Label || !reflect.DeepEqual(r.Actions, baseline.Actions) || r.UpdatedAt != baseline.UpdatedAt) {
+			(r.Label != baseline.Label || !reflect.DeepEqual(r.Actions, baseline.Actions) || r.UpdatedAt != baseline.UpdatedAt ||
+				r.ObjectType != baseline.ObjectType) {
 			t.Fatalf("rejected request changed followed row: got %+v want %+v", r, baseline)
 		}
 	}
@@ -455,9 +458,8 @@ func TestFollowedTablesAndInventoryViewerAccess(t *testing.T) {
 		}
 	}
 	forbidden := []struct{ method, target, body string }{
-		{"POST", "/api/followed-tables", `{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":"customers","actions":["DELETE"],"label":"x"}`},
+		{"POST", "/api/followed-tables", `{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":"customers","object_type":"table","label":"x"}`},
 		{"DELETE", "/api/followed-tables?" + url.Values{"instance_id": {"inst1"}, "database_name": {"orders"}, "schema_name": {"dbo"}, "table_name": {"customers"}}.Encode(), ""},
-		{"GET", "/api/followed-tables/script?instance_id=inst1&database_name=orders", ""},
 	}
 	for _, c := range forbidden {
 		w := e.doAs(viewer, c.method, c.target, c.body)
@@ -467,85 +469,38 @@ func TestFollowedTablesAndInventoryViewerAccess(t *testing.T) {
 	}
 	w := e.do("GET", "/api/followed-tables", "")
 	list := decodeJSON[followedListJSON](t, w.Body.Bytes())
-	if len(list.Items) != 1 || list.Items[0].Label != "pii" || !reflect.DeepEqual(list.Items[0].Actions, []string{"SELECT"}) {
+	if len(list.Items) != 1 || list.Items[0].Label != "pii" || list.Items[0].ObjectType != "table" || len(list.Items[0].Actions) != 0 {
 		t.Fatalf("viewer requests changed followed tables: %+v", list.Items)
 	}
 }
 
-func TestFollowedTableScript(t *testing.T) {
+func TestFollowedTablesScriptRouteRemoved(t *testing.T) {
 	e := newTablesEnv(t)
 	e.seedInstance(t, "inst1", "SQL 01")
 	at := time.Date(2026, 8, 1, 9, 0, 0, 0, time.UTC)
 	e.seedInventory(t, "inst1", "orders", at,
 		store.InventoryTable{SchemaName: "dbo", TableName: "Clientes"},
-		store.InventoryTable{SchemaName: "dbo", TableName: "Cuentas"},
-		store.InventoryTable{SchemaName: "sales", TableName: "Pedidos"},
-		store.InventoryTable{SchemaName: "dbo", TableName: "Secretos"},
 	)
-	follows := []string{
-		`{"instance_id":"inst1","database_name":"orders","schema_name":"sales","table_name":"Pedidos","actions":["delete","insert","select"],"label":""}`,
-		`{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":"Cuentas","actions":["insert"],"label":""}`,
-		`{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":"Clientes","actions":["update","SELECT"],"label":"pii"}`,
-	}
-	for _, body := range follows {
-		if w := e.do("POST", "/api/followed-tables", body); w.Code != http.StatusOK {
-			t.Fatalf("follow = %d %s", w.Code, w.Body)
-		}
-	}
-
-	target := "/api/followed-tables/script?instance_id=inst1&database_name=orders"
-	w := e.do("GET", target, "")
-	if w.Code != http.StatusOK {
-		t.Fatalf("script = %d %s", w.Code, w.Body)
-	}
-	if ct := w.Header().Get("Content-Type"); ct != "text/plain; charset=utf-8" {
-		t.Fatalf("content-type = %q", ct)
-	}
-	body := w.Body.String()
-	for _, want := range []string{
-		"inst1", "SQL 01", "2026-08-01T09:00:00Z", "SET NOCOUNT ON;",
-		"USE [orders];",
-		"SELECT audit_guid FROM sys.server_audits WHERE name = N'SqlAuditPlatform'",
-		"FROM sys.database_audit_specifications WHERE audit_guid = @audit_guid",
-		"IF @spec_id IS NULL",
-		"CREATE DATABASE AUDIT SPECIFICATION [sqlaudit_tables]",
-		"FOR SERVER AUDIT [SqlAuditPlatform]",
-		"ADD (SELECT, UPDATE ON [dbo].[Clientes] BY public)",
-		"ADD (INSERT ON [dbo].[Cuentas] BY public)",
-		"ADD (DELETE, INSERT, SELECT ON [sales].[Pedidos] BY public)",
-		"N'ALTER DATABASE AUDIT SPECIFICATION ' + QUOTENAME(@spec_name)",
-		"WITH (STATE = ON)",
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("script missing %q\n%s", want, body)
-		}
-	}
-	if strings.Contains(body, "Secretos") {
-		t.Errorf("script includes an unfollowed table:\n%s", body)
-	}
-	iClientes := strings.Index(body, "[dbo].[Clientes]")
-	iCuentas := strings.Index(body, "[dbo].[Cuentas]")
-	iPedidos := strings.Index(body, "[sales].[Pedidos]")
-	if iClientes < 0 || iCuentas < 0 || iPedidos < 0 || !(iClientes < iCuentas && iCuentas < iPedidos) {
-		t.Errorf("script table order is not deterministic:\n%s", body)
-	}
-	w2 := e.do("GET", target, "")
-	if w2.Code != http.StatusOK || w2.Body.String() != body {
-		t.Fatalf("script is not deterministic: first=%q second=%q", body, w2.Body)
-	}
-
-	w = e.do("GET", "/api/followed-tables/script?instance_id=inst1&database_name=other", "")
-	if w.Code != http.StatusNotFound || errorMessage(t, w.Body.Bytes()) != "no followed tables" {
-		t.Fatalf("empty script = %d %s", w.Code, w.Body)
+	if w := e.do("POST", "/api/followed-tables",
+		`{"instance_id":"inst1","database_name":"orders","schema_name":"dbo","table_name":"Clientes","label":"pii"}`); w.Code != http.StatusOK {
+		t.Fatalf("follow = %d %s", w.Code, w.Body)
 	}
 	for _, target := range []string{
+		"/api/followed-tables/script?instance_id=inst1&database_name=orders",
 		"/api/followed-tables/script",
-		"/api/followed-tables/script?instance_id=inst1",
-		"/api/followed-tables/script?database_name=orders",
 	} {
 		w := e.do("GET", target, "")
-		if w.Code != http.StatusBadRequest || errorMessage(t, w.Body.Bytes()) == "" {
-			t.Errorf("GET %s = %d %s, want 400", target, w.Code, w.Body)
+		if w.Code != http.StatusNotFound || errorMessage(t, w.Body.Bytes()) != "not found" {
+			t.Errorf("GET %s = %d %s, want 404 not found", target, w.Code, w.Body)
 		}
+	}
+	viewer := e.sessionToken(t, auth.RoleViewer)
+	if w := e.doAs(viewer, "GET", "/api/followed-tables/script?instance_id=inst1&database_name=orders", ""); w.Code != http.StatusNotFound {
+		t.Errorf("viewer script route = %d %s, want 404", w.Code, w.Body)
+	}
+	w := e.do("GET", "/api/followed-tables", "")
+	list := decodeJSON[followedListJSON](t, w.Body.Bytes())
+	if len(list.Items) != 1 || list.Items[0].ObjectType != "table" || list.Items[0].Label != "pii" {
+		t.Fatalf("removed script requests changed followed tables: %+v", list.Items)
 	}
 }

@@ -403,7 +403,6 @@ func TestViewerRoleEnforcement(t *testing.T) {
 	for _, tc := range []struct{ method, path string }{
 		{"POST", "/api/instances"}, {"PATCH", "/api/instances/x"}, {"POST", "/api/instances/x"}, {"DELETE", "/api/events/x"},
 		{"POST", "/api/followed-tables"}, {"DELETE", "/api/followed-tables?instance_id=i&database_name=d&schema_name=s&table_name=t"},
-		{"GET", "/api/followed-tables/script?instance_id=i&database_name=d"},
 		{"POST", "/api/alarm-rules"}, {"PUT", "/api/alarm-rules/x"}, {"DELETE", "/api/alarm-rules/x"},
 		{"POST", "/api/incidents/x/ack"}, {"POST", "/api/exclusions"}, {"DELETE", "/api/exclusions/x"},
 		{"POST", "/api/backup"}, {"GET", "/api/backup"},

@@ -4,8 +4,98 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestFollowedObjectTypeMigration(t *testing.T) {
+	ctx := context.Background()
+	t.Run("fresh schema has object_type default table with check", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "fresh.db")
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		found, nn, dflt := tableHasColumn(t, db, "followed_tables", "object_type")
+		if !found || !nn || !strings.Contains(dflt, "'table'") {
+			t.Fatalf("followed_tables.object_type = found %v notnull %v default %q, want NOT NULL DEFAULT 'table'", found, nn, dflt)
+		}
+		ts := "2026-01-02T03:04:05.000000000Z"
+		if _, err := db.ExecContext(ctx, `INSERT INTO followed_tables
+			(instance_id, database_name, schema_name, table_name, actions, created_at, updated_at)
+			VALUES ('i', 'd', 's', 't', '', ?, ?)`, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+		var ot string
+		if err := db.QueryRowContext(ctx, `SELECT object_type FROM followed_tables WHERE table_name = 't'`).Scan(&ot); err != nil || ot != "table" {
+			t.Fatalf("default object_type = %q, %v; want table", ot, err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO followed_tables
+			(instance_id, database_name, schema_name, table_name, object_type, actions, created_at, updated_at)
+			VALUES ('i', 'd', 's', 'v', 'view', '', ?, ?)`, ts, ts); err == nil {
+			t.Fatal("invalid object_type accepted by the check constraint")
+		}
+	})
+	t.Run("database at 0036 keeps followed rules as tables", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "legacy.db")
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (
+			version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`); err != nil {
+			t.Fatal(err)
+		}
+		ms, err := loadMigrations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		applied := 0
+		for _, m := range ms {
+			if m.name >= "0037" {
+				break
+			}
+			if err := applyMigration(ctx, db, m); err != nil {
+				t.Fatal(err)
+			}
+			applied++
+		}
+		if applied == 0 || ms[applied-1].name != "0036_exclusion_conditions.sql" {
+			t.Fatal("migrations must include 0036_exclusion_conditions.sql as a prefix")
+		}
+		if found, _, _ := tableHasColumn(t, db, "followed_tables", "object_type"); found {
+			t.Fatal("0036 schema already has object_type")
+		}
+		ts := "2026-01-02T03:04:05.000000000Z"
+		if _, err := db.ExecContext(ctx, `INSERT INTO followed_tables
+			(instance_id, database_name, schema_name, table_name, actions, label, created_at, updated_at)
+			VALUES ('inst1', 'orders', 'dbo', 'customers', 'SELECT,UPDATE', 'vip', ?, ?)`, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		rows, err := s.ListFollowedTablesForDatabase(ctx, "inst1", "orders")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].ObjectType != FollowedObjectTable || rows[0].Label != "vip" ||
+			len(rows[0].Actions) != 2 || rows[0].Actions[0] != "SELECT" || rows[0].Actions[1] != "UPDATE" {
+			t.Fatalf("migrated followed table = %+v, want legacy table rule with object_type table", rows)
+		}
+	})
+}
 
 func TestIncidentActivityMigration(t *testing.T) {
 	ctx := context.Background()

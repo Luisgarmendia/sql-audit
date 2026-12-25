@@ -153,7 +153,7 @@ Every route declares an `access` policy in `(*server).routes` (`control-plane/in
 | the same patterns | non-GET | `accessReadOnly` | yes | no |
 | `/api/instances/` | GET without sub-path, or `.../scripts` | `accessInstances` | yes | yes |
 | `/api/instances/` | GET other sub-paths (agent bundle, installer), any non-GET | `accessInstances` | yes | no |
-| `/api/followed-tables/script`, `/api/backup`, `/api/settings/smtp`, `/api/settings/smtp/test`, `/api/settings/ldap`, `/api/settings/ldap/test` | any registered method | `accessAdmin` | yes | no |
+| `/api/backup`, `/api/settings/smtp`, `/api/settings/smtp/test`, `/api/settings/ldap`, `/api/settings/ldap/test` | any registered method | `accessAdmin` | yes | no |
 | `/api`, `/api/` | any | `accessAnyRole` | 404 | 404 |
 
 `accessReadOnly` lets a viewer make only `GET` requests; a viewer's `POST`, `PUT`, `PATCH` or `DELETE` is answered `403`. `accessInstances` additionally hides agent bundles and installers from viewers. There is no per-instance or per-database authorization: a viewer can read every instance and every stored event.

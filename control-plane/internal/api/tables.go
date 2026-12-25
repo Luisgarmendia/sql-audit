@@ -2,14 +2,13 @@ package api
 
 import (
 	"context"
-	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"github.com/sqlaudit/control-plane/internal/factory"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -27,7 +26,6 @@ type InventoryStore interface {
 	ListFollowedTables(ctx context.Context) ([]store.FollowedTable, error)
 	ListFollowedTablesForDatabase(ctx context.Context, instanceID, databaseName string) ([]store.FollowedTable, error)
 	TableSummary(ctx context.Context, instanceID, databaseName, schemaName, tableName, rng string, now time.Time) (store.TableEventSummary, error)
-	GetInstance(ctx context.Context, id string) (store.InstanceRecord, error)
 }
 
 type inventoryDatabaseResponse struct {
@@ -57,6 +55,7 @@ type inventoryColumnResponse struct {
 }
 
 type followedSummaryResponse struct {
+	ObjectType          string   `json:"object_type"`
 	Actions             []string `json:"actions"`
 	Label               string   `json:"label"`
 	UpdatedAt           string   `json:"updated_at"`
@@ -82,6 +81,7 @@ type followedTableResponse struct {
 	DatabaseName        string   `json:"database_name"`
 	SchemaName          string   `json:"schema_name"`
 	TableName           string   `json:"table_name"`
+	ObjectType          string   `json:"object_type"`
 	Actions             []string `json:"actions"`
 	Label               string   `json:"label"`
 	CreatedAt           string   `json:"created_at"`
@@ -114,12 +114,36 @@ type followedTablesResponse struct {
 }
 
 type followTableRequest struct {
-	InstanceID   string   `json:"instance_id"`
-	DatabaseName string   `json:"database_name"`
-	SchemaName   string   `json:"schema_name"`
-	TableName    string   `json:"table_name"`
-	Actions      []string `json:"actions"`
-	Label        string   `json:"label"`
+	InstanceID   string `json:"instance_id"`
+	DatabaseName string `json:"database_name"`
+	SchemaName   string `json:"schema_name"`
+	TableName    string `json:"table_name"`
+	// ObjectType is table (default) or procedure.
+	ObjectType string `json:"object_type"`
+	// Actions is accepted for compatibility but ignored: following is only a
+	// bookmark over the general audit.
+	Actions []string `json:"actions"`
+	Label   string   `json:"label"`
+}
+
+// maxFollowedIdentifierBytes matches the factory identifier limit.
+const maxFollowedIdentifierBytes = 128
+
+// validFollowedIdentifier rejects names that are empty, too long, contain
+// control characters or a closing bracket, so stored object names stay safe
+// to display and quote.
+func validFollowedIdentifier(label, v string) error {
+	switch {
+	case v == "":
+		return fmt.Errorf("%s must not be empty", label)
+	case len(v) > maxFollowedIdentifierBytes:
+		return fmt.Errorf("%s is longer than %d bytes", label, maxFollowedIdentifierBytes)
+	case strings.IndexFunc(v, func(r rune) bool { return r < ' ' || r == 0x7f }) >= 0:
+		return fmt.Errorf("%s contains control characters", label)
+	case strings.Contains(v, "]"):
+		return fmt.Errorf("%s must not contain ]", label)
+	}
+	return nil
 }
 
 func toFollowedTableResponse(ft store.FollowedTable) followedTableResponse {
@@ -127,7 +151,7 @@ func toFollowedTableResponse(ft store.FollowedTable) followedTableResponse {
 	copy(actions, ft.Actions)
 	return followedTableResponse{
 		InstanceID: ft.InstanceID, DatabaseName: ft.DatabaseName,
-		SchemaName: ft.SchemaName, TableName: ft.TableName,
+		SchemaName: ft.SchemaName, TableName: ft.TableName, ObjectType: ft.ObjectType,
 		Actions: actions, Label: ft.Label,
 		CreatedAt: formatTime(ft.CreatedAt), UpdatedAt: formatTime(ft.UpdatedAt),
 		Status: ft.Status, LastEventAt: formatTimePtr(ft.LastEventAt),
@@ -201,7 +225,7 @@ func (s *server) handleInventoryTables(w http.ResponseWriter, r *http.Request) {
 			actions := make([]string, len(ft.Actions))
 			copy(actions, ft.Actions)
 			item.Followed = &followedSummaryResponse{
-				Actions: actions, Label: ft.Label, UpdatedAt: formatTime(ft.UpdatedAt),
+				ObjectType: ft.ObjectType, Actions: actions, Label: ft.Label, UpdatedAt: formatTime(ft.UpdatedAt),
 				Status: ft.Status, LastEventAt: formatTimePtr(ft.LastEventAt),
 				EventsSinceFollowed: ft.EventsSinceFollowed,
 			}
@@ -246,9 +270,12 @@ func (s *server) handleCreateFollowedTable(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "instance_id, database_name, schema_name and table_name are required")
 		return
 	}
-	actions, err := store.NormalizeFollowedActions(req.Actions)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid action")
+	objectType := req.ObjectType
+	if objectType == "" {
+		objectType = store.FollowedObjectTable
+	}
+	if objectType != store.FollowedObjectTable && objectType != store.FollowedObjectProcedure {
+		writeError(w, http.StatusBadRequest, "object_type must be table or procedure")
 		return
 	}
 	label := strings.TrimSpace(req.Label)
@@ -256,24 +283,37 @@ func (s *server) handleCreateFollowedTable(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "label must be at most 64 characters")
 		return
 	}
-	exists, err := s.store.InventoryTableExists(r.Context(), req.InstanceID, req.DatabaseName, req.SchemaName, req.TableName)
-	if err != nil {
-		s.internalError(w, "check inventory table failed", err,
-			"instance_id", req.InstanceID, "database_name", req.DatabaseName)
-		return
+	if objectType == store.FollowedObjectProcedure {
+		for _, id := range []struct{ label, value string }{
+			{"database_name", req.DatabaseName}, {"schema_name", req.SchemaName}, {"table_name", req.TableName},
+		} {
+			if err := validFollowedIdentifier(id.label, id.value); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
 	}
-	if !exists {
-		writeError(w, http.StatusNotFound, "table not found in inventory")
-		return
+	if objectType == store.FollowedObjectTable {
+		exists, err := s.store.InventoryTableExists(r.Context(), req.InstanceID, req.DatabaseName, req.SchemaName, req.TableName)
+		if err != nil {
+			s.internalError(w, "check inventory table failed", err,
+				"instance_id", req.InstanceID, "database_name", req.DatabaseName)
+			return
+		}
+		if !exists {
+			writeError(w, http.StatusNotFound, "table not found in inventory")
+			return
+		}
 	}
 	now := s.now().UTC()
+	// Actions are ignored: following is only a bookmark over the general audit.
 	ft, err := s.store.UpsertFollowedTable(r.Context(), store.FollowedTable{
 		InstanceID: req.InstanceID, DatabaseName: req.DatabaseName,
-		SchemaName: req.SchemaName, TableName: req.TableName,
-		Actions: actions, Label: label, CreatedAt: now, UpdatedAt: now,
+		SchemaName: req.SchemaName, TableName: req.TableName, ObjectType: objectType,
+		Label: label, CreatedAt: now, UpdatedAt: now,
 	})
-	if errors.Is(err, store.ErrInvalidFollowedAction) {
-		writeError(w, http.StatusBadRequest, "invalid action")
+	if errors.Is(err, store.ErrInvalidFollowedObjectType) {
+		writeError(w, http.StatusBadRequest, "object_type must be table or procedure")
 		return
 	}
 	if err != nil {
@@ -343,55 +383,4 @@ func (s *server) handleFollowedTablesSummary(w http.ResponseWriter, r *http.Requ
 		LastEventAt: formatTimePtr(summary.LastEventAt),
 		ByAction:    byAction, ByPrincipal: byPrincipal,
 	})
-}
-
-func (s *server) handleFollowedTablesScript(w http.ResponseWriter, r *http.Request) {
-	if !requireGET(w, r) {
-		return
-	}
-	q := r.URL.Query()
-	instanceID, databaseName := q.Get("instance_id"), q.Get("database_name")
-	if instanceID == "" || databaseName == "" {
-		writeError(w, http.StatusBadRequest, "instance_id and database_name are required")
-		return
-	}
-	follows, err := s.store.ListFollowedTablesForDatabase(r.Context(), instanceID, databaseName)
-	if err != nil {
-		s.internalError(w, "list followed tables failed", err,
-			"instance_id", instanceID, "database_name", databaseName)
-		return
-	}
-	if len(follows) == 0 {
-		writeError(w, http.StatusNotFound, "no followed tables")
-		return
-	}
-	inst, err := s.store.GetInstance(r.Context(), instanceID)
-	if errors.Is(err, sql.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "instance not found")
-		return
-	}
-	if err != nil {
-		s.internalError(w, "get instance failed", err, "instance_id", instanceID)
-		return
-	}
-	targets := make([]factory.TableAuditTarget, 0, len(follows))
-	for _, ft := range follows {
-		targets = append(targets, factory.TableAuditTarget{
-			SchemaName: ft.SchemaName, TableName: ft.TableName, Actions: ft.Actions,
-		})
-	}
-	script, err := factory.GenerateTableAuditScript(inst, databaseName, targets, s.now())
-	var ve *factory.ValidationError
-	switch {
-	case errors.As(err, &ve):
-		writeError(w, http.StatusBadRequest, ve.Error())
-		return
-	case err != nil:
-		s.internalError(w, "generate table audit script failed", err,
-			"instance_id", instanceID, "database_name", databaseName)
-		return
-	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write([]byte(script))
 }

@@ -18,6 +18,16 @@ var ErrFollowedTableNotFound = errors.New("followed table not found")
 // or not one of SELECT, INSERT, UPDATE or DELETE.
 var ErrInvalidFollowedAction = errors.New("invalid action")
 
+// ErrInvalidFollowedObjectType is returned for a followed object kind other
+// than table or procedure.
+var ErrInvalidFollowedObjectType = errors.New("invalid object type")
+
+// Followed object kinds stored in followed_tables.object_type.
+const (
+	FollowedObjectTable     = "table"
+	FollowedObjectProcedure = "procedure"
+)
+
 var followedActions = map[string]bool{
 	"SELECT": true,
 	"INSERT": true,
@@ -68,14 +78,17 @@ type TableEventSummary struct {
 	ByPrincipal []TablePrincipalCount
 }
 
-// FollowedTable is one table followed for audit in a database. Status,
-// LastEventAt and EventsSinceFollowed describe coverage: matching events at or
-// after CreatedAt (the followed_at time).
+// FollowedTable is one object (table or procedure) followed for audit in a
+// database. ObjectType is FollowedObjectTable or FollowedObjectProcedure and
+// TableName holds the object name in both cases. Status, LastEventAt and
+// EventsSinceFollowed describe coverage: matching events at or after CreatedAt
+// (the followed_at time).
 type FollowedTable struct {
 	InstanceID          string
 	DatabaseName        string
 	SchemaName          string
 	TableName           string
+	ObjectType          string
 	Actions             []string
 	Label               string
 	CreatedAt           time.Time
@@ -108,17 +121,32 @@ func NormalizeFollowedActions(actions []string) ([]string, error) {
 	return out, nil
 }
 
-// UpsertFollowedTable inserts or updates a followed table by its four-name
-// key. CreatedAt is set on insert and preserved by later upserts; UpdatedAt
-// defaults to now when zero.
+// UpsertFollowedTable inserts or updates a followed object by its four-name
+// key. ObjectType defaults to table; unknown kinds return
+// ErrInvalidFollowedObjectType. Actions are optional: an empty list keeps the
+// stored actions on update and leaves the column empty on insert, since
+// following is only a bookmark over the general audit. CreatedAt is set on
+// insert and preserved by later upserts; UpdatedAt defaults to now when zero.
 func (s *Store) UpsertFollowedTable(ctx context.Context, ft FollowedTable) (FollowedTable, error) {
 	if ft.InstanceID == "" || ft.DatabaseName == "" || ft.SchemaName == "" || ft.TableName == "" {
 		return FollowedTable{}, fmt.Errorf("upsert followed table: instance, database, schema and table are required")
 	}
-	actions, err := NormalizeFollowedActions(ft.Actions)
-	if err != nil {
+	objectType := ft.ObjectType
+	if objectType == "" {
+		objectType = FollowedObjectTable
+	}
+	if objectType != FollowedObjectTable && objectType != FollowedObjectProcedure {
 		return FollowedTable{}, fmt.Errorf("upsert followed table %s/%s/%s.%s: %w",
-			ft.InstanceID, ft.DatabaseName, ft.SchemaName, ft.TableName, err)
+			ft.InstanceID, ft.DatabaseName, ft.SchemaName, ft.TableName, ErrInvalidFollowedObjectType)
+	}
+	actions := make([]string, 0, len(ft.Actions))
+	if len(ft.Actions) > 0 {
+		var err error
+		actions, err = NormalizeFollowedActions(ft.Actions)
+		if err != nil {
+			return FollowedTable{}, fmt.Errorf("upsert followed table %s/%s/%s.%s: %w",
+				ft.InstanceID, ft.DatabaseName, ft.SchemaName, ft.TableName, err)
+		}
 	}
 	now := time.Now().UTC()
 	created := ft.CreatedAt
@@ -138,13 +166,14 @@ func (s *Store) UpsertFollowedTable(ctx context.Context, ft FollowedTable) (Foll
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO followed_tables
-		(instance_id, database_name, schema_name, table_name, actions, label, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		(instance_id, database_name, schema_name, table_name, object_type, actions, label, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (instance_id, database_name, schema_name, table_name) DO UPDATE SET
-			actions = excluded.actions,
+			object_type = excluded.object_type,
+			actions = CASE WHEN excluded.actions <> '' THEN excluded.actions ELSE followed_tables.actions END,
 			label = excluded.label,
 			updated_at = excluded.updated_at`,
-		ft.InstanceID, ft.DatabaseName, ft.SchemaName, ft.TableName,
+		ft.InstanceID, ft.DatabaseName, ft.SchemaName, ft.TableName, objectType,
 		strings.Join(actions, ","), ft.Label, createdTS, updatedTS); err != nil {
 		return FollowedTable{}, fmt.Errorf("upsert followed table %s/%s/%s.%s: %w",
 			ft.InstanceID, ft.DatabaseName, ft.SchemaName, ft.TableName, err)
@@ -190,7 +219,7 @@ func (s *Store) DeleteFollowedTable(ctx context.Context, instanceID, databaseNam
 // created_at). Aggregating in one grouped query avoids an N+1 query per
 // followed table.
 const followedTableCoverageSelect = `SELECT ft.instance_id, ft.database_name, ft.schema_name, ft.table_name,
-	ft.actions, ft.label, ft.created_at, ft.updated_at,
+	ft.object_type, ft.actions, ft.label, ft.created_at, ft.updated_at,
 	COUNT(ev.id), MAX(ev.occurred_at)
 	FROM followed_tables ft
 	LEFT JOIN audit_events ev ON ev.instance_id = ft.instance_id
@@ -199,14 +228,14 @@ const followedTableCoverageSelect = `SELECT ft.instance_id, ft.database_name, ft
 		AND ` + unicodeFoldFunc + `(ev.object_name) = ` + unicodeFoldFunc + `(ft.schema_name || '.' || ft.table_name)`
 
 const followedTableCoverageGroup = ` GROUP BY ft.instance_id, ft.database_name, ft.schema_name, ft.table_name,
-	ft.actions, ft.label, ft.created_at, ft.updated_at`
+	ft.object_type, ft.actions, ft.label, ft.created_at, ft.updated_at`
 
 func scanFollowedTableCoverage(sc eventScanner) (FollowedTable, error) {
 	var ft FollowedTable
 	var actions, created, updated string
 	var last sql.NullString
 	if err := sc.Scan(&ft.InstanceID, &ft.DatabaseName, &ft.SchemaName, &ft.TableName,
-		&actions, &ft.Label, &created, &updated, &ft.EventsSinceFollowed, &last); err != nil {
+		&ft.ObjectType, &actions, &ft.Label, &created, &updated, &ft.EventsSinceFollowed, &last); err != nil {
 		return FollowedTable{}, err
 	}
 	ft.Actions = make([]string, 0)

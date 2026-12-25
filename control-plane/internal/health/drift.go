@@ -169,36 +169,26 @@ func driftFindings(in SpecInput, audited bool) []finding {
 	return out
 }
 
-// TableCoverage tells whether a platform database audit specification covers a
-// followed table.
+// TableCoverage tells whether a followed object (table or procedure) is
+// covered by at least one stored event since it was followed. CoveredBySpec
+// keeps its historical name and JSON field covered_by_spec; it no longer
+// depends on a platform database audit specification.
 type TableCoverage struct {
 	Instance, Database, Schema, Table string
 	CoveredBySpec                     bool
 }
 
-// FollowedCoverage reports, for each followed table, whether an enabled
-// platform database specification of its database audits the table (OBJECT
-// detail on schema and table) or its whole schema (SCHEMA detail). The order of
-// followed is kept.
-func FollowedCoverage(st store.SpecState, followed []store.FollowedTable) []TableCoverage {
+// FollowedCoverage reports, for each followed object, whether it is covered by
+// stored events (the same rule as the API: status covered), false while
+// pending. Table carries the followed object name for tables and procedures.
+// The order of followed is kept.
+func FollowedCoverage(followed []store.FollowedTable) []TableCoverage {
 	out := make([]TableCoverage, 0, len(followed))
 	for _, f := range followed {
-		c := TableCoverage{Instance: f.InstanceID, Database: f.DatabaseName, Schema: f.SchemaName, Table: f.TableName}
-		for _, d := range st.DatabaseSpecs {
-			if !d.Enabled || !isPlatformSpec(d.Name) || !strings.EqualFold(d.Database, f.DatabaseName) {
-				continue
-			}
-			if slices.ContainsFunc(d.Details, func(x store.SpecDetail) bool {
-				if !strings.EqualFold(x.Schema, f.SchemaName) {
-					return false
-				}
-				return strings.EqualFold(x.Class, "SCHEMA") || (strings.EqualFold(x.Class, "OBJECT") && strings.EqualFold(x.Object, f.TableName))
-			}) {
-				c.CoveredBySpec = true
-				break
-			}
-		}
-		out = append(out, c)
+		out = append(out, TableCoverage{
+			Instance: f.InstanceID, Database: f.DatabaseName, Schema: f.SchemaName, Table: f.TableName,
+			CoveredBySpec: f.Status == store.FollowedStatusCovered,
+		})
 	}
 	return out
 }

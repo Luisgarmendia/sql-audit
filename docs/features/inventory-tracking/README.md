@@ -13,8 +13,8 @@ sources:
   - control-plane/internal/store/store.go
   - control-plane/internal/store/migrations/0011_inventory.sql
   - control-plane/internal/store/migrations/0012_followed_tables.sql
+  - control-plane/internal/store/migrations/0037_followed_object_type.sql
   - control-plane/internal/api/tables.go
-  - control-plane/internal/factory/table_script.go
   - control-plane/internal/factory/scripts.go
   - web/src/lib/DatabasesView.svelte
   - web/src/lib/TablePanel.svelte
@@ -26,9 +26,9 @@ status: current
 
 Inventory tracking is the SQL Server catalog picture the platform keeps for
 each agent instance, and the operator workflow built on it: browse databases,
-tables and columns, follow a table for audit, watch its event coverage and
-generate the T-SQL that audits it. The agent is the only reader of SQL Server
-(`agent/crates/agent-core/src/sqlserver_inventory.rs:read_all_inventories`);
+tables and columns, follow a table or a stored procedure, and watch the event
+coverage built from the general SQL Server audit. The agent is the only reader
+of SQL Server (`agent/crates/agent-core/src/sqlserver_inventory.rs:read_all_inventories`);
 `controld` stores and serves the snapshot
 (`control-plane/internal/store/inventory.go`).
 
@@ -60,24 +60,46 @@ generate the T-SQL that audits it. The agent is the only reader of SQL Server
   `ListFollowedTablesForDatabase`). `DatabasesView.svelte` merges the inventory
   list with databases seen only in audit events, and `TablePanel.svelte` shows a
   followed table's event summary.
-- **Follows** a table: `POST /api/followed-tables` requires the table to exist
-  in the inventory and upserts `followed_tables`; `DELETE` removes it. Each
-  followed table carries the actions to audit, an optional label and a derived
-  coverage status (`pending` or `covered`), last event time and event count
-  since it was followed (`control-plane/internal/store/followed.go`).
-- **Generates the table audit script**: `GET /api/followed-tables/script`
-  renders `factory.GenerateTableAuditScript`, an additive T-SQL update of the
-  database audit specification bound to the `SqlAuditPlatform` server audit
-  (it creates `sqlaudit_tables` only when none is bound) for the followed
-  tables and actions (`control-plane/internal/factory/table_script.go:59`). It
-  requires the server audit `SqlAuditPlatform` created by the instance's
-  `server-audit` script (`control-plane/internal/factory/scripts.go:auditName`).
+- **Follows** an object as a platform bookmark: `POST /api/followed-tables`
+  upserts `followed_tables` with `object_type` `table` (default) or
+  `procedure`; `DELETE` removes it. A followed table must exist in the stored
+  inventory (404 `table not found in inventory`); a followed procedure
+  (`schema.name`) only needs valid identifiers and no inventory row. `actions`
+  is accepted for compatibility but ignored and no longer required; the column
+  stays for rows created before v0.1.47. Each followed object carries an
+  optional label and a derived coverage status (`pending` or `covered`), last
+  event time and event count since it was followed
+  (`control-plane/internal/store/followed.go`).
+- **Events come from the general server audit.** Following writes nothing to
+  SQL Server (no database audit specification, no per-table setup). Coverage
+  and the summary count every stored event of that instance, database and
+  object whose `object_name` matches `schema.object` (case-insensitive,
+  `followedTableCoverageSelect` in `followed.go`): for a table SELECT, INSERT,
+  UPDATE, DELETE, ALTER_TABLE, DROP_TABLE, CREATE_TABLE and any other action;
+  for a procedure mainly EXECUTE plus any other event on it.
+- **Categories.** DML (`SELECT`, `INSERT`, `UPDATE`, `DELETE`) and procedure
+  `EXECUTE` come from `SCHEMA_OBJECT_ACCESS_GROUP` when the instance's `dml`
+  category is configured; DDL on the table (`ALTER_TABLE`, `DROP_TABLE`,
+  `CREATE_TABLE`, index and statistics DDL) comes from
+  `SCHEMA_OBJECT_CHANGE_GROUP` when `ddl` is configured
+  (`docs/features/instances-and-certificates/flows.md`). Without `dml` the
+  view only shows DML/EXECUTE events if the instance audits them by another
+  route, and the UI shows a notice naming the missing category (`dml` or
+  `ddl`).
+- **Official limits** (Microsoft SQL Server Audit Action Groups and Actions
+  and the live SQL Server 2022 check of the v0.1.47 work): a server audit
+  specification records schema access for every database, and per-table
+  filtering is not possible at the spec level; `TRUNCATE TABLE` is not listed
+  as an audit action, so it produces no dedicated action event; index and
+  statistics DDL may be reported with the index or statistics object rather
+  than the table, so those events may not match the table's `schema.table`
+  object name.
 
 Use cases, one line each:
 
 - A DBA checks which databases, tables and classified columns an agent sees.
-- An operator follows the tables that matter and reads their event coverage.
-- An admin downloads the followed-tables script and runs it on the instance.
+- An operator follows the tables and procedures that matter and reads their
+  event coverage.
 - A viewer searches events by a followed label or a native sensitivity label,
   because both are exposed through the `label` event filter
   (`control-plane/internal/store/query.go:EventFilter`).
@@ -88,9 +110,9 @@ Who uses it:
 |---|---|---|
 | Agent (`agent-core`) | Reads SQL Server catalogs read-only and streams snapshots | `agent/crates/agent-core/src/sqlserver_inventory.rs`, `agent/crates/agent-core/src/client.rs:report_inventory` |
 | `controld` ingest | Authenticates the agent, caps one snapshot and stores it transactionally | `control-plane/internal/ingest/ingest.go:ReportInventory` |
-| Viewer | Browses inventory, followed tables and a table's event summary | `web/src/lib/DatabasesView.svelte`, `web/src/lib/TablePanel.svelte` |
-| Admin | Follows or unfollows a table and downloads the table audit script | `control-plane/internal/api/tables.go` |
-| DBA | Runs the generated script against SQL Server | `control-plane/internal/factory/table_script.go` |
+| Viewer | Browses inventory, followed tables and procedures, and their event summaries | `web/src/lib/DatabasesView.svelte`, `web/src/lib/TablePanel.svelte` |
+| Admin | Follows or unfollows a table or stored procedure (platform bookmark) | `control-plane/internal/api/tables.go` |
+| SQL Server | Produces the events through the general server audit | `control-plane/internal/factory/scripts.go` (`server-audit`, `server-spec`) |
 
 ## Every database is listed
 
@@ -114,7 +136,7 @@ error text is sent. `controld` replaces `database_status` for the instance.
 flowchart TB
     subgraph sqlhost["SQL Server host"]
         sql[["SQL Server<br/>sys.databases, sys.tables, sys.columns,<br/>sys.sensitivity_classifications"]]
-        spec[["Database audit specification<br/>bound to SqlAuditPlatform"]]
+        aud[["Server audit SqlAuditPlatform<br/>general audit (server-spec groups)"]]
     end
     subgraph agent["Agent process (agent-core)"]
         inv["sqlserver_inventory<br/>read_all_inventories · map_inventory · batch_inventory"]
@@ -122,9 +144,8 @@ flowchart TB
     end
     subgraph cp["controld"]
         ing["ingest.Server<br/>ReportInventory"]
-        st[("Store (SQLite)<br/>inventory_tables · inventory_columns<br/>followed_tables")]
+        st[("Store (SQLite)<br/>inventory_tables · inventory_columns<br/>followed_tables · audit_events")]
         api["api/tables.go<br/>inventory and followed handlers"]
-        fac["factory<br/>GenerateTableAuditScript"]
     end
     subgraph web["Web SPA"]
         dbv["DatabasesView.svelte"]
@@ -134,12 +155,10 @@ flowchart TB
     inv --> rep
     rep -->|"gRPC ReportInventory<br/>stream InventoryBatch"| ing
     ing -->|"ReplaceInventory only on complete"| st
-    dbv -->|"GET inventories<br/>POST/DELETE followed tables"| api
-    dbv -->|"GET followed-tables/script"| api
+    aud -->|"events ingested by the agent"| st
+    dbv -->|"GET inventories<br/>POST/DELETE followed objects"| api
     panel -->|"GET followed-tables/summary"| api
     api --> st
-    api --> fac
-    fac -->|"T-SQL"| spec
 ```
 
 | Component | Responsibility | Code |
@@ -149,11 +168,10 @@ flowchart TB
 | Inventory scheduler | Send a snapshot on the first session and every 6 hours, with a 30 s connect and RPC timeout | `agent/crates/agent-core/src/client.rs:448`, `client.rs:821` |
 | gRPC handler | Validate identity and stream shape, enforce snapshot caps, replace the stored snapshot | `control-plane/internal/ingest/ingest.go:ReportInventory` |
 | Inventory store | Transactional per-database replacement, counts, table/column listing | `control-plane/internal/store/inventory.go:ReplaceInventory`, `inventory.go:ListInventoryDatabases`, `inventory.go:InventoryTables` |
-| Followed-table store | Action normalization, upsert/delete, coverage join, range summary | `control-plane/internal/store/followed.go:NormalizeFollowedActions`, `followed.go:UpsertFollowedTable`, `followed.go:TableSummary` |
-| HTTP handlers | JSON/query validation, response shaping, script download | `control-plane/internal/api/tables.go:handleInventoryDatabases`, `tables.go:handleFollowedTables`, `tables.go:handleFollowedTablesScript` |
-| Table audit script generator | Validate identifiers and actions, create or additively extend `sqlaudit_tables` | `control-plane/internal/factory/table_script.go:GenerateTableAuditScript` |
-| Instance script catalog | Server audit and database specification scripts the table script depends on | `control-plane/internal/factory/scripts.go:GenerateScript` |
-| `DatabasesView.svelte` | Merge inventory and event databases, list tables, follow/edit/unfollow, download script | `web/src/lib/DatabasesView.svelte` |
+| Followed-object store | Object kind (table/procedure), optional action normalization, upsert/delete, coverage join, range summary | `control-plane/internal/store/followed.go:NormalizeFollowedActions`, `followed.go:UpsertFollowedTable`, `followed.go:TableSummary` |
+| HTTP handlers | JSON/query validation, response shaping, inventory check for tables | `control-plane/internal/api/tables.go:handleInventoryDatabases`, `tables.go:handleFollowedTables` |
+| Instance script catalog | Server audit and server specification scripts (general audit; no table script) | `control-plane/internal/factory/scripts.go:GenerateScript` |
+| `DatabasesView.svelte` | Merge inventory and event databases, list tables, follow/edit/unfollow | `web/src/lib/DatabasesView.svelte` |
 | `TablePanel.svelte` | Coverage badge, range selector, per-action and per-principal summary | `web/src/lib/TablePanel.svelte` |
 
 ## Depends on / used by
@@ -168,7 +186,7 @@ flowchart TB
   [the gRPC audit API](../../api/grpc-audit.md).
 - **Depends on the embedded SQLite store** (`modernc.org/sqlite`) for
   `inventory_tables`, `inventory_columns` and `followed_tables`
-  (`control-plane/internal/store/store.go`, migrations 0011 and 0012).
+  (`control-plane/internal/store/store.go`, migrations 0011, 0012 and 0037).
 - **Used by the audit log** through the `label` filter, which matches a
   followed table's label or an inventory column's native sensitivity label
   (`control-plane/internal/store/query.go:EventFilter`), and by the dashboard
@@ -186,8 +204,8 @@ flowchart TB
 
 - [Data](data.md): the stored tables, read models and the rules that keep them
   consistent.
-- [Flows](flows.md): inventory stream and ingest, browsing, following and
-  script generation, with their failure paths.
+- [Flows](flows.md): inventory stream and ingest, browsing, following tables
+  and procedures and where the events come from, with their failure paths.
 - [States](states.md): the derived `pending`/`covered` coverage lifecycle of a
   followed table. Inventory itself has no stored lifecycle: a database either
   has one complete snapshot or none, replaced atomically
@@ -201,15 +219,16 @@ flowchart TB
   `GET /api/inventories/databases` instead of showing zero tables with a fresh
   `updated_at` (`ListInventoryDatabases` groups existing rows). Is the
   disappearance intended? TBD (owner: product).
-- A followed table's `events_since_followed` counts every event whose
-  `object_name` matches the table since `created_at`, regardless of the
-  followed `actions` (`followedTableCoverageSelect` has no action predicate).
-  Should coverage respect the selected actions? TBD (owner: product).
+- `actions` is kept only for compatibility with rows created before
+  v0.1.47: it is accepted and ignored, no longer required, and no query reads
+  it for coverage or the summary (`followedTableCoverageSelect` has no action
+  predicate).
 - `followed_tables` has no foreign key to the inventory and
   `ReplaceInventory` does not touch it, so a table can stay followed after the
-  inventory stops listing it (migrations 0011 and 0012 declare no
-  `REFERENCES`). Should a follow be removed when its table leaves the
-  inventory? TBD (owner: product).
+  inventory stops listing it (migrations 0011, 0012 and 0037 declare no
+  `REFERENCES`). Procedures are never checked against the inventory. Should a
+  followed table be removed when its table leaves the inventory? TBD (owner:
+  product).
 
 ## See also
 

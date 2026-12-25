@@ -169,16 +169,39 @@ func TestAgentsHealthDriftAndFollowedCoverage(t *testing.T) {
 	if err := st.ReplaceAgentSpecState(ctx, "clean", state("i-clean", true, evo), now); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []struct{ schema, table string }{{"dbo", "orders"}, {"sales", "customers"}, {"dbo", "other"}} {
-		if _, err := st.UpsertFollowedTable(ctx, store.FollowedTable{InstanceID: "i-clean", DatabaseName: "evodb",
-			SchemaName: f.schema, TableName: f.table, Actions: []string{"SELECT"}}); err != nil {
+	// Coverage comes from stored events since the follow, not from a platform
+	// database audit specification: the evo details above cover nothing.
+	followedAt := now.Add(-time.Hour)
+	follow := func(ft store.FollowedTable) {
+		t.Helper()
+		ft.CreatedAt, ft.UpdatedAt = followedAt, followedAt
+		if _, err := st.UpsertFollowedTable(ctx, ft); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := st.UpsertFollowedTable(ctx, store.FollowedTable{InstanceID: "i-old", DatabaseName: "evodb",
-		SchemaName: "dbo", TableName: "t", Actions: []string{"SELECT"}}); err != nil {
-		t.Fatal(err)
+	for _, f := range []struct {
+		schema, name, kind string
+	}{
+		{"dbo", "orders", "table"}, {"sales", "customers", "table"}, {"dbo", "other", "table"},
+		{"dbo", "sp_orders", "procedure"},
+	} {
+		follow(store.FollowedTable{InstanceID: "i-clean", DatabaseName: "evodb",
+			SchemaName: f.schema, TableName: f.name, ObjectType: f.kind})
 	}
+	follow(store.FollowedTable{InstanceID: "i-old", DatabaseName: "evodb", SchemaName: "dbo", TableName: "t"})
+	seedEvent := func(id, instance, object, action string, at time.Time, seq uint64) {
+		t.Helper()
+		db, obj := "evodb", object
+		if err := st.Insert(ctx, store.Event{ID: id, OccurredAt: at, ReceivedAt: at, InstanceID: instance,
+			DatabaseName: &db, Engine: "sqlserver", Category: "dml", Action: action, Principal: "sa",
+			ObjectName: &obj, Success: true, Severity: "info", SessionID: "sess", SequenceNo: seq, Raw: `{}`}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedEvent("cov-orders", "i-clean", "dbo.orders", "SELECT", now.Add(-time.Minute), 1)
+	seedEvent("cov-proc", "i-clean", "dbo.sp_orders", "EXECUTE", now.Add(-time.Minute), 2)
+	// An event before the follow does not cover the object.
+	seedEvent("cov-before", "i-clean", "dbo.other", "SELECT", followedAt.Add(-time.Second), 3)
 
 	rows := decodeObjects(t, get(t, h, "/api/agents").Body.Bytes())
 	hl := func(id string) map[string]any { return agentByID(t, rows, id)["health"].(map[string]any) }
@@ -192,10 +215,15 @@ func TestAgentsHealthDriftAndFollowedCoverage(t *testing.T) {
 	if hl("clean")["status"] != "ok" || len(hl("clean")["reasons"].([]any)) != 0 {
 		t.Fatalf("clean health = %#v", hl("clean"))
 	}
-	// An agent that never sent spec state has no drift reason and no coverage data.
+	// An agent that never sent spec state has no drift reason, but its followed
+	// objects still report coverage from stored events.
 	old := hl("old")
-	if old["status"] != "ok" || len(old["reasons"].([]any)) != 0 || len(old["followed_coverage"].([]any)) != 0 {
+	if old["status"] != "ok" || len(old["reasons"].([]any)) != 0 || len(old["followed_coverage"].([]any)) != 1 {
 		t.Fatalf("old health = %#v", old)
+	}
+	if m := old["followed_coverage"].([]any)[0].(map[string]any); m["instance"] != "i-old" ||
+		m["table"] != "t" || m["covered_by_spec"] != false {
+		t.Fatalf("old coverage item = %#v, want pending", m)
 	}
 
 	cov := map[string]bool{}
@@ -206,9 +234,14 @@ func TestAgentsHealthDriftAndFollowedCoverage(t *testing.T) {
 		}
 		cov[m["schema"].(string)+"."+m["table"].(string)] = m["covered_by_spec"].(bool)
 	}
-	want := map[string]bool{"dbo.orders": true, "sales.customers": true, "dbo.other": false}
-	if len(cov) != 3 || cov["dbo.orders"] != true || cov["sales.customers"] != true || cov["dbo.other"] != false {
+	want := map[string]bool{"dbo.orders": true, "dbo.sp_orders": true, "sales.customers": false, "dbo.other": false}
+	if len(cov) != len(want) {
 		t.Fatalf("coverage = %v, want %v", cov, want)
+	}
+	for key, w := range want {
+		if cov[key] != w {
+			t.Fatalf("coverage = %v, want %v", cov, want)
+		}
 	}
 
 	var ov map[string]any
@@ -221,7 +254,7 @@ func TestAgentsHealthDriftAndFollowedCoverage(t *testing.T) {
 	}
 }
 
-func TestAgentsHealthTruncatedStateHidesMissingAndCoverage(t *testing.T) {
+func TestAgentsHealthTruncatedStateHidesMissingButKeepsEventCoverage(t *testing.T) {
 	ctx := context.Background()
 	h, st := newTestHandler(t)
 	now := time.Now().UTC()
@@ -231,8 +264,15 @@ func TestAgentsHealthTruncatedStateHidesMissingAndCoverage(t *testing.T) {
 	if err := st.ReplaceAgentAuditHealth(ctx, "trunc", []store.AuditHealth{{Path: "p", Enabled: boolp(true), StatusDesc: strp("STARTED")}}, now); err != nil {
 		t.Fatal(err)
 	}
+	followedAt := now.Add(-time.Hour)
 	if _, err := st.UpsertFollowedTable(ctx, store.FollowedTable{InstanceID: "i-trunc", DatabaseName: "evodb",
-		SchemaName: "dbo", TableName: "orders", Actions: []string{"SELECT"}}); err != nil {
+		SchemaName: "dbo", TableName: "orders", CreatedAt: followedAt, UpdatedAt: followedAt}); err != nil {
+		t.Fatal(err)
+	}
+	db, obj := "evodb", "dbo.orders"
+	if err := st.Insert(ctx, store.Event{ID: "trunc-hit", OccurredAt: now.Add(-time.Minute), ReceivedAt: now.Add(-time.Minute),
+		InstanceID: "i-trunc", DatabaseName: &db, Engine: "sqlserver", Category: "dml", Action: "EXECUTE", Principal: "sa",
+		ObjectName: &obj, Success: true, Severity: "info", SessionID: "sess", SequenceNo: 1, Raw: `{}`}); err != nil {
 		t.Fatal(err)
 	}
 	other := store.DatabaseSpec{Database: "evodb", Name: "SqlAuditPlatform_evodb", Enabled: true}
@@ -241,7 +281,11 @@ func TestAgentsHealthTruncatedStateHidesMissingAndCoverage(t *testing.T) {
 	}
 	rows := decodeObjects(t, get(t, h, "/api/agents").Body.Bytes())
 	hl := agentByID(t, rows, "trunc")["health"].(map[string]any)
-	if hl["status"] != "ok" || len(hl["reasons"].([]any)) != 0 || len(hl["followed_coverage"].([]any)) != 0 {
+	if hl["status"] != "ok" || len(hl["reasons"].([]any)) != 0 {
 		t.Fatalf("truncated health = %#v", hl)
+	}
+	cov := hl["followed_coverage"].([]any)
+	if len(cov) != 1 || cov[0].(map[string]any)["covered_by_spec"] != true {
+		t.Fatalf("truncated coverage = %#v, want event-based coverage kept", cov)
 	}
 }

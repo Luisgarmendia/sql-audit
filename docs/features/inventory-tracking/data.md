@@ -11,6 +11,7 @@ sources:
   - control-plane/internal/store/store.go
   - control-plane/internal/store/migrations/0011_inventory.sql
   - control-plane/internal/store/migrations/0012_followed_tables.sql
+  - control-plane/internal/store/migrations/0037_followed_object_type.sql
 verified: 764583b
 status: current
 ---
@@ -54,6 +55,7 @@ erDiagram
         TEXT database_name PK
         TEXT schema_name PK
         TEXT table_name PK
+        TEXT object_type
         TEXT actions
         TEXT label
         TEXT created_at
@@ -61,8 +63,9 @@ erDiagram
     }
 ```
 
-The two relationships are logical, not declared: neither migration has a
-`FOREIGN KEY` or `REFERENCES` clause (`0011_inventory.sql`, `0012_followed_tables.sql`).
+The two relationships are logical, not declared: none of the migrations has a
+`FOREIGN KEY` or `REFERENCES` clause (`0011_inventory.sql`, `0012_followed_tables.sql`,
+`0037_followed_object_type.sql`).
 
 ## Go read models
 
@@ -71,7 +74,7 @@ The two relationships are logical, not declared: neither migration has a
 | `store.InventoryTable` | `SchemaName`, `TableName`, `Columns []InventoryColumn` | `InventoryTables`, `ReplaceInventory` |
 | `store.InventoryColumn` | `Name`, `Ordinal`, `DataType`, `Nullable`, `IsComputed`, `SensitivityLabel`, `SensitivityInformationType`, `SensitivityRank` | `InventoryTables`, `ReplaceInventory` |
 | `store.InventoryDatabase` | `InstanceID`, `DatabaseName`, `Tables`, `Columns`, `UpdatedAt` | `ListInventoryDatabases` |
-| `store.FollowedTable` | the `followed_tables` columns plus derived `Status`, `LastEventAt`, `EventsSinceFollowed` | `UpsertFollowedTable`, `ListFollowedTables`, `ListFollowedTablesForDatabase` |
+| `store.FollowedTable` | the `followed_tables` columns (including `ObjectType`) plus derived `Status`, `LastEventAt`, `EventsSinceFollowed` | `UpsertFollowedTable`, `ListFollowedTables`, `ListFollowedTablesForDatabase` |
 | `store.TableEventSummary` | `Range`, `Events`, `LastEventAt`, `ByAction []TableActionCount`, `ByPrincipal []TablePrincipalCount` | `TableSummary` |
 
 `store.InventoryTable` and `store.InventoryColumn`
@@ -123,25 +126,30 @@ cleaned by `clean_opt` (`agent/crates/agent-core/src/sqlserver_inventory.rs:map_
 
 ## `followed_tables`
 
-Created by migration 0012 (`control-plane/internal/store/migrations/0012_followed_tables.sql:3-13`).
-One row per table an operator follows for audit.
+Created by migration 0012 (`control-plane/internal/store/migrations/0012_followed_tables.sql:3-13`)
+and extended by migration 0037 (`0037_followed_object_type.sql`). One row per
+object (table or stored procedure) an operator follows for audit; following is
+only a platform bookmark over the general SQL Server audit.
 
 | Field | Type | Meaning | Valid values | Who writes it |
 |---|---|---|---|---|
-| `instance_id` | `TEXT` PK | Instance of the table | Non-empty (`UpsertFollowedTable` rejects an empty key) | `Store.UpsertFollowedTable` |
-| `database_name` | `TEXT` PK | Database of the table | Non-empty | `UpsertFollowedTable` |
-| `schema_name` | `TEXT` PK | Schema of the table | Non-empty | `UpsertFollowedTable` |
-| `table_name` | `TEXT` PK | Table name | Non-empty | `UpsertFollowedTable` |
-| `actions` | `TEXT` | Actions to audit | Uppercase, sorted, comma-separated, non-empty subset of `SELECT`, `INSERT`, `UPDATE`, `DELETE` (`NormalizeFollowedActions`) | `UpsertFollowedTable`, after `api.handleCreateFollowedTable` |
+| `instance_id` | `TEXT` PK | Instance of the object | Non-empty (`UpsertFollowedTable` rejects an empty key) | `Store.UpsertFollowedTable` |
+| `database_name` | `TEXT` PK | Database of the object | Non-empty | `UpsertFollowedTable` |
+| `schema_name` | `TEXT` PK | Schema of the object | Non-empty | `UpsertFollowedTable` |
+| `table_name` | `TEXT` PK | Object name: table name or procedure name | Non-empty | `UpsertFollowedTable` |
+| `object_type` | `TEXT` | Followed object kind; added by migration 0037 | `NOT NULL DEFAULT 'table'`, `CHECK (object_type IN ('table', 'procedure'))`; empty defaults to `table`, anything else is `ErrInvalidFollowedObjectType` | `UpsertFollowedTable`, after `api.handleCreateFollowedTable` |
+| `actions` | `TEXT` | Legacy action list, kept for rows created before v0.1.47 | `NOT NULL`; empty on new rows when omitted; uppercase, sorted, comma-separated subset of `SELECT`, `INSERT`, `UPDATE`, `DELETE` (`NormalizeFollowedActions`) when provided; an update without actions keeps the stored value | `UpsertFollowedTable` |
 | `label` | `TEXT` | Operator label, also searchable in the event log | `DEFAULT ''`; the API trims it and rejects more than 64 Unicode code points (`maxFollowedLabelRunes`); the store itself has no length check | `UpsertFollowedTable` |
-| `created_at` | `TEXT` | When the table was first followed; the coverage baseline | UTC `timeLayout`; set on insert and preserved by later upserts (`ON CONFLICT ... DO UPDATE` omits it) | `UpsertFollowedTable` |
-| `updated_at` | `TEXT` | Last change to actions or label | UTC `timeLayout`; defaults to now when zero | `UpsertFollowedTable` |
+| `created_at` | `TEXT` | When the object was first followed; the coverage baseline | UTC `timeLayout`; set on insert and preserved by later upserts (`ON CONFLICT ... DO UPDATE` omits it) | `UpsertFollowedTable` |
+| `updated_at` | `TEXT` | Last change to kind, actions or label | UTC `timeLayout`; defaults to now when zero | `UpsertFollowedTable` |
 
-`actions` is normalized in `NormalizeFollowedActions`
-(`control-plane/internal/store/followed.go:91`): each value is trimmed and
-uppercased, unknown values return `ErrInvalidFollowedAction` (`invalid action`),
-duplicates are dropped and the result is sorted. The web form mirrors the
-allowed set in `FOLLOWED_ACTIONS` (`web/src/lib/constants.js:76`).
+`actions` is retained for compatibility only: the API accepts it and ignores it,
+and no coverage or summary query reads it. When the store is given actions,
+`NormalizeFollowedActions` (`control-plane/internal/store/followed.go`)
+trims and uppercases each value, rejects unknown values with
+`ErrInvalidFollowedAction` (`invalid action`), drops duplicates and sorts the
+result. A table follow needs the table in the inventory; a procedure follow
+only needs valid identifiers (checked by the API before the upsert).
 
 ## Derived fields of `FollowedTable`
 
@@ -157,7 +165,9 @@ allowed set in `FOLLOWED_ACTIONS` (`web/src/lib/constants.js:76`).
 
 A matching event must have the same `instance_id` and `database_name`, an
 `occurred_at` at or after the followed row's `created_at`, and a folded
-`schema.table` equal to the folded `object_name`:
+`schema.table` equal to the folded `object_name`. The same rule works for a
+followed procedure: `table_name` holds the procedure name and the events on
+`schema.procedure` (mainly `EXECUTE`) count:
 
 ```sql
 LEFT JOIN audit_events ev ON ev.instance_id = ft.instance_id
@@ -187,7 +197,8 @@ event on the table counts.
   descending then principal.
 
 Unlike coverage, the summary does not need a `followed_tables` row: it works
-for any table that has events with that exact case-insensitive `object_name`.
+for any table or procedure that has events with that exact case-insensitive
+`object_name`; `by_action` shows `EXECUTE` etc. for a procedure.
 
 ## Consistency rules
 
@@ -212,9 +223,14 @@ for any table that has events with that exact case-insensitive `object_name`.
   columns per pair (`inventory.go:142`), and `ListInventoryDatabases`
   aggregates them for the whole store (`inventory.go:98`).
 - **Upsert preserves the coverage baseline.** `UpsertFollowedTable` inserts
-  `created_at` once; the `ON CONFLICT` branch updates only `actions`, `label`
-  and `updated_at` (`followed.go:114-166`), so editing a follow does not reset
-  `events_since_followed`.
+  `created_at` once; the `ON CONFLICT` branch updates `object_type`, `label`,
+  `updated_at` and `actions` only when provided, so editing a follow does not
+  reset `events_since_followed` and rows created before v0.1.47 keep their
+  actions.
+- **Object kind is validated before writing.** `object_type` is validated by
+  the API (`table` or `procedure`) and by the store
+  (`ErrInvalidFollowedObjectType`); a rejected upsert leaves the stored row
+  untouched.
 - **Timestamps are UTC text.** Every stored timestamp is formatted with
   `timeLayout` (`control-plane/internal/store/store.go:16`), which is fixed
   width and therefore sorts chronologically as text.
@@ -224,7 +240,7 @@ for any table that has events with that exact case-insensitive `object_name`.
 - Inventory rows are not versioned: each accepted snapshot replaces the pair
   (`ReplaceInventory`); nothing keeps history.
 - Followed rows stay until an operator deletes them (`DeleteFollowedTable`);
-  neither migration declares a cascade.
+  none of the migrations declares a cascade.
 - `audit_events` are pruned by the retention job
   (`control-plane/cmd/controld/retention.go:24`,
   `control-plane/internal/store/storage.go:DeleteEventsBefore`), which also
