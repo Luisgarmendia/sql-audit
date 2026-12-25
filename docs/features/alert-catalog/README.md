@@ -37,7 +37,7 @@ unknown fields rejected):
 
 | Field | Meaning |
 |---|---|
-| `name` | rule name; default is the Spanish template name |
+| `name` | rule name; default is the template name in the request language (`Accept-Language`, then `SQLAUDIT_LANG`, default Spanish) |
 | `threshold`, `window_seconds` | override the template values |
 | `silence_minutes` | default 0 |
 | `channel_ids` | notification channels; none means the rule only logs |

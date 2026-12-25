@@ -105,8 +105,9 @@ the safety flow: every suggestion exclusion and rule re-enable still previews an
 requires confirmation before saving (preview/confirm panels unchanged). Above the
 content, three KPI cards read `GET /api/exclusions/overview?instance_id=&range=24h|7d|30d|all`:
 active rules, events hidden in the range and alarms that would lose events; a
-partial overview shows the explicit Spanish label "estimado" on the hidden
-count and a "desde <fecha>" line with the covered-from instant. Two tabs separate
+partial overview shows the label from the web i18n (`estimado` in ES,
+`estimated` in EN) on the hidden count and a "desde <fecha>" / "from <fecha>"
+line with the covered-from instant. Two tabs separate
 `Sugerencias (n)` from `Reglas (n)`. Sugerencias is a master-detail view: the left
 list shows all seven fields with their value counts (zeros included) and the
 selected field is highlighted; the right pane lists the selected field's values

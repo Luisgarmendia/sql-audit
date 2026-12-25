@@ -103,9 +103,11 @@ they never disagree. The response is an attachment named
   (`internal/reports/pdf.go`, no new dependency): A4 portrait, Helvetica and
   Helvetica-Bold with WinAnsi encoding (accented letters and `€` are kept,
   unsupported runes become `?`, `(`, `)` and `\` are escaped). It is written for
-  managers: Spanish titles and labels, period, zone and filters in the header
+  managers: titles and labels in the resolved language (`Accept-Language`,
+  then `SQLAUDIT_LANG`, default Spanish), period, zone and filters in the header
   box, local `2026-12-23 12:09:57` dates, grouped counts, wrapped table cells
-  that are never cut, automatic page breaks and `Página N de M` footers. The
+  that are never cut, automatic page breaks and `Página N de M` footers
+  (English `Page N of M`). The
   exact rules are in the HTTP API reference.
 
 In the web console the save dialog opens on the click, before the report is

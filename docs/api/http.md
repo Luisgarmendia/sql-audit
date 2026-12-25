@@ -725,14 +725,16 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   agent to update to, empty when none; the other fields are unchanged.
   `health` (additive) is the audit health from the agent's last heartbeat:
   `status` (`ok`, `warn`, `critical` or `unknown`), `reasons[]`
-  (`code`, Spanish `message`, `path`), `audits[]` (`path`, `audit_name`,
+  (`code`, `message`, `path`; `message` follows the request language:
+  `Accept-Language`, then `SQLAUDIT_LANG`, default Spanish), `audits[]` (`path`, `audit_name`,
   `enabled`, `status_desc`, `newest_event_at`, `lag_seconds`,
   `disk_free_bytes`, `disk_total_bytes`, `last_error` `{code, message}`,
   `audit_files`, `oldest_file_unix_ms`, `total_file_bytes`, `max_file_size_bytes`,
   `max_rollover_files`, `degraded_message`; unmeasured
   values are `null`) and `reported_at`. An agent that never reported (older agent)
   is `unknown` with the single reason `no_data` ("sin datos de salud"), empty
-  `audits` and `reported_at` null. Reason codes: `audit_disabled`,
+  `audits` and `reported_at` null. Reason codes (Spanish example messages below;
+  English is served when negotiated): `audit_disabled`,
   `audit_stopped`, `read_error`, `lag`, `disk_low`, `agent_offline` (critical: last heartbeat
   older than 5 minutes, "Agente sin reportar desde hace N min"), `no_data`,
   `exclusions_degraded` (warn, message = `degraded_message`: reduced exclusion rules
@@ -1492,25 +1494,32 @@ in `(Top 10)`; a cut per-instance section is named
 `Por instancia (truncado: 100 de N)`.
 CSV is machine readable: UTF-8 with CRLF records and RFC 4180 quoting, every
 table starts with a `# <section>` line and a header row, sections are separated
-by a blank line, and the first one (`# Informe`) holds the metadata, including
-the zone (`zona_horaria`). Dates are RFC3339 with the offset of the report
+by a blank line, and the first one (`# Informe` in Spanish, `# Report` in
+English) holds the metadata, including the zone (`zona_horaria`/`timezone`).
+Dates are RFC3339 with the offset of the report
 zone, numbers have no grouping separators and categories, presets, reasons and
-decision states keep their API values. A cell starting with `=`, `+`, `-`,
+decision states keep their API values; section and field labels follow the
+resolved language (`Accept-Language`, then `SQLAUDIT_LANG`, default Spanish). A
+cell starting with `=`, `+`, `-`,
 `@`, tab or CR is prefixed with `'`, except plain numbers and percentages
 (`-5.9%`).
 PDF is for reading: A4 portrait, Helvetica/Helvetica-Bold with WinAnsi
-encoding, in Spanish. The title is `SQL Audit · Informe de usuario` (or `de
-instancia`, `de actividad para revisar`, `de tendencias`) and the header box
+encoding; its titles and labels follow the resolved language
+(`Accept-Language`, then `SQLAUDIT_LANG`, default Spanish). The Spanish title
+is `SQL Audit · Informe de usuario` (or `de instancia`, `de actividad para
+revisar`, `de tendencias`); English uses `SQL Audit · User report` (`Instance
+report`, `Activity to review report`, `Trends report`). The header box
 holds the period, the previous period, the zone and the filters; there is no
-`Informe` section. Dates are `2026-12-23 12:09:57` in that zone, including the
-generation stamp; an hour bucket in a repeated DST hour adds its offset
-(`(UTC-05:00)`). Counts have thousands separators; categories, presets, risk
-reasons, decision states and field labels are translated as in the web console,
-and unknown values print as they are. A change against an empty previous period
-is `nuevo`, or `—` when there are no events now either. A section without rows
-says `Sin datos en este periodo.`. Risk rows omit the event ID (it is in the
-CSV). Table cells wrap and are never cut; every page has a
-`Página N de M` footer with the filtered instance.
+`Informe`/`Report` section. Dates are `2026-12-23 12:09:57` in that zone,
+including the generation stamp; an hour bucket in a repeated DST hour adds its
+offset (`(UTC-05:00)`). Counts have thousands separators; categories, presets,
+risk reasons, decision states and field labels are translated as in the web
+console, and unknown values print as they are. A change against an empty
+previous period is `nuevo` (English `new`), or `—` when there are no events now
+either. A section without rows says `Sin datos en este periodo.` (English `No
+data in this period.`). Risk rows omit the event ID (it is in the CSV). Table
+cells wrap and are never cut; every page has a `Página N de M` footer (English
+`Page N of M`) with the filtered instance.
 
 - **Principal (S2).** Query: `principal` (required; exact value or a Noise
 glob, escaped with the same rules as an exclusion pattern), `from`, `to`,
@@ -1552,8 +1561,9 @@ Off-hours is evaluated in the report zone.
 `dba` is a comma-separated DBA principal allowlist for `ddl_by_non_dba`
 (default empty, matched case-insensitively). Response: `preset`, `range`,
 `instance`, `rows` (`event_id`, `occurred_at`, `instance_id`, `principal`,
-`client_host`, `object_name`, `action`, `reason`, and `reason_es`: the reason in Spanish as the
-PDF prints it), `total`, `limit` (500) and
+`client_host`, `object_name`, `action`, `reason`, and `reason_es`: the reason in
+Spanish; the PDF prints the reason in its resolved language, and the web and
+desktop show `reason_es` in ES and `reason` in EN), `total`, `limit` (500) and
 `latest_decision`. `total` counts every match; `rows` keeps at most 500.
 - **Decisions (S6).** `POST` body: `{scope, subject, status, comment,
 range_from, range_to}` (`reportDecisionRequest`). `scope` is `principal`,
@@ -1641,8 +1651,11 @@ is built with the same report builders as `/api/reports/export` and saved under
 `<data-dir>/report-runs/<schedule-id>/<UTC timestamp>.<ext>`; only the newest 5
 files per schedule are kept. A successful run sends a notification through the
 configured channels with source `report` (recorded in notification deliveries),
-subject `Informe programado: <name>` and summary lines (name, kind, range,
-generated_at, file name and "descargue desde Informes programados"). Generation
+subject `Informe programado: <name>` (English `Scheduled report: <name>`) and
+summary lines (name, kind, range, generated_at, file name and "descargue desde
+Informes programados", English "download it from Scheduled reports") in the
+server language (`SQLAUDIT_LANG` or the scheduler's injected language, default
+Spanish). Generation
 failures are recorded in `last_status`/`last_run_at` and do not stop the loop or
 other schedules; they are retried in the next period.
 

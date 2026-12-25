@@ -158,10 +158,12 @@ retained before SQL Server deletes the oldest file: with retention facts
 `total_file_bytes > 0`, `elapsed = now - oldest_file_unix_ms > 0`) it is
 `capacity * elapsed / total_file_bytes` (average ingest rate); few small files
 give days or weeks and full files approach `elapsed`. Missing capacity or
-`total_file_bytes` falls back to plain `elapsed`. The Spanish message shows
-hours with one decimal and says `Cobertura estimada de auditoría: ~10.0 h; el
-agente está atrasado 6.0 h (...)` when estimated from the rate, or
-`Cobertura de auditoría: ...` on the elapsed fallback.
+`total_file_bytes` falls back to plain `elapsed`. The message follows the
+resolved language (`Accept-Language`, then `SQLAUDIT_LANG`, default Spanish) and
+shows hours with one decimal; in Spanish it says `Cobertura estimada de
+auditoría: ~10.0 h; el agente está atrasado 6.0 h (...)` when estimated from
+the rate, or `Cobertura de auditoría: ...` on the elapsed fallback (English:
+`Estimated audit coverage: ...` / `Audit coverage: ...`).
 
 Coverage uses the last known values of the newest active audit path and keeps
 evaluating while the agent is offline; an offline agent can show

@@ -237,7 +237,9 @@ Email details:
   `sender or recipient rejected`); its `Error()` text may contain server
   replies and is only logged.
 - An admin can send a test mail from the UI: `POST /api/settings/smtp/test`
-  calls `SendTestEmail` (Spanish test body) and answers `502` with
+  calls `SendTestEmailLang` with the request language (Spanish by default;
+  English `Test email` when negotiated via `Accept-Language`/`SQLAUDIT_LANG`)
+  and answers `502` with
   `SMTP test failed: <category>` on failure
   (`handleSMTPTest`, `control-plane/internal/api/settings.go`).
 

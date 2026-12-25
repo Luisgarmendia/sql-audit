@@ -76,7 +76,8 @@ agent is offline (no heartbeat within 2 minutes, `health.OnlineWindow`, the UI
 heartbeat stays `unknown`. The percentage free is added to the disk message only
 when `disk_total_bytes` is known (SQL Server reports free space only today). The
 agent status is the worst reason; reasons are listed worst first, each with a
-stable `code`, a Spanish `message` and the audit `path`. A degraded message never
+stable `code`, a `message` in the resolved language (`Accept-Language`, then
+`SQLAUDIT_LANG`, default Spanish) and the audit `path`. A degraded message never
 suppresses another reason and never turns into `read_error`; old agents that put
 the text in `last_error_message` still show critical `read_error`.
 
@@ -104,10 +105,12 @@ or 0, the window falls back to plain `elapsed`.
 `coverage_at_risk` warns when `atraso >= window/2` (50 %) and
 `coverage_exceeded` is critical when `atraso >= window` (the audit may already
 be rolling over and losing events); `coverage_exceeded` replaces
-`coverage_at_risk` for that path. The Spanish server message includes hours with
-one decimal, for example `Cobertura estimada de auditoría: ~10.0 h; el agente
-está atrasado 6.0 h (...)` when based on the ingest rate, or `Cobertura de
-auditoría: ~10.0 h; ...` when falling back to elapsed; both reasons also
+`coverage_at_risk` for that path. The server message follows the resolved
+language (`Accept-Language`, then `SQLAUDIT_LANG`, default Spanish) and includes
+hours with one decimal, for example `Cobertura estimada de auditoría: ~10.0 h;
+el agente está atrasado 6.0 h (...)` when based on the ingest rate, or
+`Cobertura de auditoría: ~10.0 h; ...` when falling back to elapsed (English
+`Estimated audit coverage: ...` / `Audit coverage: ...`); both reasons also
 evaluate while the agent is offline using its last known values (a long offline
 agent can show `agent_offline` together with a coverage warning/critical).
 
@@ -168,8 +171,9 @@ schema.
 `GET /api/agents` items gain `health` and `GET /api/overview` gains
 `agents_health` (`{warn, critical}`, scoped like `agents_online`). The health
 `audits[]` objects also expose the additive coverage fields and
-`degraded_message`; reason codes and Spanish server messages include the new
-codes above. Reconciliation, seals and verification are under `/api/integrity/*`:
+`degraded_message`; reason codes and server messages (localized by
+`Accept-Language` / `SQLAUDIT_LANG`, default Spanish) include the new codes
+above. Reconciliation, seals and verification are under `/api/integrity/*`:
 see `docs/api/http.md`.
 
 ## Web console
@@ -177,9 +181,10 @@ see `docs/api/http.md`.
 The agent health views (`web/src/lib/agentHealth.js`, `AgentsTable.svelte`,
 `HealthCard.svelte`) know `exclusions_degraded` (warn), `coverage_at_risk`
 (warn) and `coverage_exceeded` (critical). Each reason shows its localized
-title (ES/EN) followed by the Spanish server message when present, which carries
-the hours for coverage and the rule count, cause and retry time for degraded
-exclusions; without a message the descriptor title alone is shown. Every reason
+title (ES/EN) followed by the server message when present (Spanish by default;
+the web console sends no `Accept-Language`, so it follows `SQLAUDIT_LANG`),
+which carries the hours for coverage and the rule count, cause and retry time
+for degraded exclusions; without a message the descriptor title alone is shown. Every reason
 remains listed in the agent details and the most severe one is used by the
 dashboard card and badge, so a new reason never hides another.
 
@@ -289,7 +294,8 @@ disabled one is skipped and recorded as `suppressed`, and with no channels the s
 updated but nothing is sent. Every send is recorded in the delivery history (source `health`,
 source id = agent id). A change or new kind is retried on the next check only when every channel failed. The
 message carries the instance id, status, reasons
-(Spanish) and, when `--public-url` is set, a link `<public-url>/?view=agents`.
+(in the server language: `SQLAUDIT_LANG`, default Spanish) and, when
+`--public-url` is set, a link `<public-url>/?view=agents`.
 
 ## Baseline snapshot
 

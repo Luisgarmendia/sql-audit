@@ -105,7 +105,8 @@ signature check.
   the same local date after its scheduled time.
 - Each successful run notifies the configured channels with source `report`
   (visible in `/api/notification-deliveries?source=report`) and a summary
-  telling operators to download from Informes programados. Failures are recorded
+  (Spanish by default, English when `SQLAUDIT_LANG=en`) telling operators to
+  download from Informes programados (`Scheduled reports` in English). Failures are recorded
   in `last_status`/`last_run_at` and retried next period without stopping other
   schedules.
 - Maintenance windows (`/api/maintenance-windows`) suppress alarm incident
