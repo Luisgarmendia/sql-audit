@@ -78,6 +78,7 @@ const EXPOSED = {
   "ReportScheduleForm.svelte": "submit, errors: () => errors, saveError: () => saveError, form: () => ({ name, kind, instance_id, principal, preset, range, cadence, weekday, time_of_day, format, channel_ids, enabled })",
   "MaintenanceWindows.svelte": "openNew, openEdit, closeForm, windowSaved, loadWindows, deleteWindow, windows: () => windows, actionError: () => actionError, notice: () => notice, loading: () => loading",
   "MaintenanceWindowForm.svelte": "submit, errors: () => errors, saveError: () => saveError, form: () => ({ instance_id, starts_local, ends_local, note })",
+  "Dashboard.svelte": "attention: () => attention, activateAttention, openMaintenance",
 };
 
 function seeded(file) {
@@ -117,12 +118,12 @@ async function moduleURL(file) {
 const { auth } = await load("auth.svelte.js");
 const { setLocale, dictionaries } = await load("i18n.svelte.js");
 
-async function renderView(name, seed, props = {}, role = "admin") {
+async function renderView(name, seed, props = {}, role = "admin", contentLocale = "es") {
   const { render } = await import("svelte/server");
   const { default: component } = await import(await moduleURL(new URL(name, lib)));
   globalThis.seed = seed;
   auth.role = role;
-  setLocale("es");
+  setLocale(contentLocale);
   return render(component, { props }).body.replace(/<!--.*?-->/g, "");
 }
 
@@ -1880,4 +1881,207 @@ test("evidence, schedules and maintenance strings exist in ES and EN", () => {
   assert.equal(dictionaries.es["schedules.title"], "Informes programados");
   assert.equal(dictionaries.es["maintenance.title"], "Ventanas de mantenimiento");
   assert.equal(dictionaries.es["maintenance.err.order"], "El fin debe ser posterior al inicio.");
+});
+
+function dashboardProps(attention, extra = {}) {
+  const data = {
+    range: { from: "2026-05-01T00:00:00Z", to: "2026-05-01T12:00:00Z", bucket_seconds: 3600 },
+    totals: { events: 0, failed: 0, failed_logins: 0, ddl: 0, permission_changes: 0 },
+    previous: {},
+    series: [],
+    by_database: [],
+    top_objects: [],
+    top_applications: [],
+    top_failed_principals: [],
+    top_failed_hosts: [],
+    recent_changes: [],
+    fleet: { instances: 2, agents_online: 2, agents_offline: 0, instances_without_agent: 0, items: [] },
+    incidents: { open: 0, ack: 0 },
+    agents_by_version: [],
+    instances_without_inventory: [],
+  };
+  if (attention !== undefined) data.attention = attention;
+  return {
+    data,
+    loading: false,
+    failed: false,
+    now: Date.parse("2026-05-01T12:00:00Z"),
+    range: "24h",
+    instance: "",
+    instanceOptions: [],
+    freshnessText: "actualizado ahora",
+    freshnessTitle: "actualizado ahora",
+    onRange() {},
+    onInstance() {},
+    onRefresh() {},
+    onRetry() {},
+    onAudit() {},
+    onFilterAudit() {},
+    onOpenEvent() {},
+    onOpenAlarms() {},
+    onNavigate() {},
+    agents: [],
+    ...extra,
+  };
+}
+
+function attentionFixture(overrides = {}) {
+  return {
+    items: [
+      { kind: "agent", code: "agent_offline", severity: "critical", instance_id: "i1", instance_name: "SQL 01", count: 2, last_at: "2026-05-01T11:55:00Z" },
+      { kind: "integrity", code: "integrity_invalid", severity: "critical", instance_id: "i2", instance_name: "SQL 02", count: 1, last_at: "2026-05-01T11:00:00Z" },
+      { kind: "integrity", code: "integrity_missing_hours", severity: "warn", instance_id: "i2", instance_name: "SQL 02", count: 3, last_at: null },
+      { kind: "delivery", code: "deliveries_failed", severity: "warn", instance_id: null, instance_name: null, count: 4, last_at: "2026-05-01T10:30:00Z" },
+      { kind: "baseline", code: "baseline_changes", severity: "info", instance_id: null, instance_name: null, count: 1, last_at: null },
+    ],
+    integrity: {
+      last_seal_at: "2026-05-01T11:15:00Z",
+      missing_hours: 7,
+      instances: [
+        { instance_id: "i1", name: "SQL 01", last_seal_at: "2026-05-01T11:15:00Z", missing_hours: 0, valid: true },
+        { instance_id: "i2", name: "SQL 02", last_seal_at: "2026-05-01T10:15:00Z", missing_hours: 7, valid: false },
+      ],
+    },
+    deliveries: { failed: 4, last_failed_at: "2026-05-01T10:30:00Z" },
+    baseline: { changes: 1, last_change_at: "2026-05-01T09:00:00Z" },
+    maintenance_active: [
+      { id: "m1", instance_id: "i1", instance_name: "SQL 01", starts_at: "2026-05-01T11:30:00Z", ends_at: "2026-05-01T13:30:00Z", note: "Ventana de prueba" },
+      { id: "m2", instance_id: null, instance_name: null, starts_at: "2026-05-01T11:00:00Z", ends_at: "2026-05-01T12:30:00Z", note: "" },
+    ],
+    ...overrides,
+  };
+}
+
+test("dashboard attention band lists items, widgets and active maintenance", async () => {
+  const html = await renderView("Dashboard.svelte", {}, dashboardProps(attentionFixture()));
+  has(
+    html,
+    "Requiere atención",
+    "Agente sin conexión",
+    "SQL 01",
+    "×2",
+    "hace 5 min",
+    "Cadena de integridad inválida",
+    "Horas sin sellar en integridad",
+    "×3",
+    "Entregas de notificación fallidas",
+    "×4",
+    "Cambios en la línea base",
+    "Mantenimiento activo",
+    "Ventana de prueba",
+    "Todas",
+    'datetime="2026-05-01T11:30:00Z"',
+    "11:30",
+    "Último sello",
+    "Horas sin sellar",
+    "Instancias inválidas",
+    "SQL 02",
+    "Entregas fallidas",
+    "Línea base"
+  );
+  assert.ok(html.includes('class="att-item sev-critical"') || html.includes("att-item sev-critical"));
+  assert.ok(html.includes("sev-warn"));
+  assert.ok(html.includes("sev-info"));
+  assert.match(html, /<button[^>]*class="att-row[ "]/);
+  assert.match(html, /class="att-row static[ "]/);
+  assert.match(html, /<button[^>]*class="att-maint-row[ "]/);
+});
+
+test("dashboard attention shows all clear only without items and active maintenance", async () => {
+  const empty = attentionFixture({
+    items: [],
+    maintenance_active: [],
+    integrity: { last_seal_at: null, missing_hours: 0, instances: [] },
+    deliveries: { failed: 0, last_failed_at: null },
+    baseline: { changes: 0, last_change_at: null },
+  });
+  const clear = await renderView("Dashboard.svelte", {}, dashboardProps(empty));
+  has(clear, "Requiere atención", "Todo en orden — nada requiere atención");
+  lacks(clear, "Mantenimiento activo");
+
+  const maintenanceOnly = await renderView(
+    "Dashboard.svelte",
+    {},
+    dashboardProps(attentionFixture({ items: [] }))
+  );
+  has(maintenanceOnly, "Mantenimiento activo", "Ventana de prueba");
+  lacks(maintenanceOnly, "Todo en orden — nada requiere atención");
+});
+
+test("dashboard renders unchanged when an older control plane omits attention", async () => {
+  const html = await renderView("Dashboard.svelte", {}, dashboardProps(undefined));
+  has(html, "Actividad", "Salud de la auditoría", "Resumen de la ventana seleccionada");
+  lacks(html, "Requiere atención", "Todo en orden — nada requiere atención", "Mantenimiento activo", "Último sello");
+});
+
+test("dashboard attention has English labels for en", async () => {
+  const html = await renderView(
+    "Dashboard.svelte",
+    {},
+    dashboardProps(attentionFixture()),
+    "admin",
+    "en"
+  );
+  has(
+    html,
+    "Attention required",
+    "Agent offline",
+    "Integrity chain invalid",
+    "Missing integrity seal hours",
+    "Failed notification deliveries",
+    "Baseline changes",
+    "Active maintenance",
+    "All",
+    "Latest seal",
+    "Invalid instances"
+  );
+});
+
+test("dashboard attention routes items to existing views and ignores baseline/unknown", async () => {
+  const calls = [];
+  const data = dashboardProps(
+    attentionFixture({
+      items: [
+        { kind: "agent", code: "agent_offline", severity: "critical", instance_id: "i1", instance_name: "SQL 01", count: 1, last_at: null },
+        { kind: "integrity", code: "integrity_invalid", severity: "critical", instance_id: "i2", instance_name: "SQL 02", count: 1, last_at: null },
+        { kind: "delivery", code: "deliveries_failed", severity: "warn", instance_id: null, instance_name: null, count: 1, last_at: null },
+        { kind: "baseline", code: "baseline_changes", severity: "info", instance_id: null, instance_name: null, count: 1, last_at: null },
+        { kind: "future", code: "future_code", severity: "weird", instance_id: null, instance_name: null, count: 1, last_at: null },
+      ],
+    }),
+    {
+      onNavigate: (view) => calls.push(["navigate", view]),
+      onOpenAgents: (id) => calls.push(["agents", id]),
+      onOpenIntegrity: (id) => calls.push(["integrity", id]),
+    }
+  );
+  await renderView("Dashboard.svelte", {}, data);
+  const view = globalThis.exposedByComponent["Dashboard.svelte"];
+  const items = view.attention().items;
+  view.activateAttention(items[0]);
+  view.activateAttention(items[1]);
+  view.activateAttention(items[2]);
+  view.activateAttention(items[3]);
+  view.activateAttention(items[4]);
+  view.openMaintenance();
+  assert.deepEqual(calls, [
+    ["agents", "i1"],
+    ["integrity", "i2"],
+    ["navigate", "settings"],
+    ["navigate", "alarms"],
+  ]);
+
+  const fallbackCalls = [];
+  await renderView(
+    "Dashboard.svelte",
+    {},
+    dashboardProps(attentionFixture({ items: [data.data.attention.items[0], data.data.attention.items[1]] }), {
+      onNavigate: (view) => fallbackCalls.push(view),
+    })
+  );
+  const fallback = globalThis.exposedByComponent["Dashboard.svelte"];
+  const fallbackItems = fallback.attention().items;
+  fallback.activateAttention(fallbackItems[0]);
+  fallback.activateAttention(fallbackItems[1]);
+  assert.deepEqual(fallbackCalls, ["agents", "agents"]);
 });

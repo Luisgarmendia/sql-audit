@@ -1,7 +1,22 @@
 <script>
   import { DASHBOARD_RANGES, RANGES, categoryLabel } from "./constants.js";
   import { deltaInfo, safeList } from "./dashboard.js";
-  import { bucketBounds, displayZone, fmtClock, fmtExact, fmtNumber, fmtRelative } from "./format.js";
+  import {
+    attentionAllClear,
+    attentionDestination,
+    attentionLabelKey,
+    attentionModel,
+    invalidIntegrityInstances,
+  } from "./attention.js";
+  import {
+    bucketBounds,
+    displayZone,
+    fmtClock,
+    fmtDateTime,
+    fmtExact,
+    fmtNumber,
+    fmtRelative,
+  } from "./format.js";
   import { t } from "./i18n.svelte.js";
   import ActivityChart from "./ActivityChart.svelte";
   import HealthCard from "./HealthCard.svelte";
@@ -27,6 +42,7 @@
     onOpenAlarms,
     agents = null,
     onOpenAgents,
+    onOpenIntegrity,
   } = $props();
 
   const skeletons = Array.from({ length: 4 });
@@ -60,6 +76,8 @@
   });
   let agentsByVersion = $derived(safeList(data?.agents_by_version));
   let instancesWithoutInventory = $derived(safeList(data?.instances_without_inventory));
+  let attention = $derived(attentionModel(data?.attention));
+  let invalidIntegrity = $derived(attention ? invalidIntegrityInstances(attention.integrity) : []);
 
   function recentWindow(item) {
     const t = new Date(item.occurred_at).getTime();
@@ -137,6 +155,37 @@
   function openRule(inc) {
     onOpenAlarms(inc.rule_id || "");
   }
+
+  function attentionItemLabel(item) {
+    return t(attentionLabelKey(item.code), { code: item.code || "—" });
+  }
+
+  function attentionItemInstance(item) {
+    return item.instance_name || item.instance_id || "";
+  }
+
+  function maintenanceInstance(win) {
+    return win.instance_name || win.instance_id || t("attention.allInstances");
+  }
+
+  function activateAttention(item) {
+    const destination = attentionDestination(item);
+    if (destination === "agents") {
+      if (onOpenAgents) onOpenAgents(item.instance_id || "");
+      else onNavigate?.("agents");
+    } else if (destination === "integrity") {
+      if (onOpenIntegrity && item.instance_id) onOpenIntegrity(item.instance_id);
+      else onNavigate?.("agents");
+    } else if (destination === "deliveries") {
+      onNavigate?.("settings");
+    } else if (destination === "maintenance") {
+      openMaintenance();
+    }
+  }
+
+  function openMaintenance() {
+    onNavigate?.("alarms");
+  }
 </script>
 
 <section class="dash" aria-busy={loading} aria-label={t("dashboard.aria")}>
@@ -200,6 +249,160 @@
         {t("dashboard.stale")}
         <button type="button" class="copy-btn" onclick={onRetry}>{t("common.retry")}</button>
       </p>
+    {/if}
+
+    {#if attention}
+      <section class="att" aria-labelledby="attention-title">
+        <div class="dash-panel att-panel">
+          <h2 id="attention-title" class="dash-title">{t("attention.title")} <span>{t("attention.sub")}</span></h2>
+          {#if attentionAllClear(attention)}
+            <p class="att-clear" role="status"><span aria-hidden="true">✓</span> {t("attention.allClear")}</p>
+          {:else if attention.items.length > 0}
+            <ul class="att-items" aria-label={t("attention.itemsAria")}>
+              {#each attention.items as item, i (item.kind + ":" + item.code + ":" + (item.instance_id || "") + ":" + i)}
+                {@const destination = attentionDestination(item)}
+                {@const inst = attentionItemInstance(item)}
+                <li class={"att-item sev-" + item.severity}>
+                  {#if destination}
+                    <button
+                      type="button"
+                      class="att-row"
+                      onclick={() => activateAttention(item)}
+                      aria-label={t("attention.open", { label: attentionItemLabel(item) })}
+                    >
+                      <span class="att-sev">
+                        <span aria-hidden="true">{item.severity === "critical" ? "■" : item.severity === "warn" ? "▲" : "●"}</span>
+                        {t("attention.severity." + item.severity)}
+                      </span>
+                      <span class="att-label">{attentionItemLabel(item)}</span>
+                      {#if inst}<span class="att-inst">{inst}</span>{/if}
+                      {#if item.count > 0}
+                        <span class="att-count" aria-label={t("attention.countAria", { count: fmtNumber(item.count) })}>×{fmtNumber(item.count)}</span>
+                      {/if}
+                      {#if item.last_at}
+                        <time class="att-when" datetime={item.last_at} title={fmtExact(item.last_at)}>{fmtRelative(item.last_at, now)}</time>
+                      {/if}
+                    </button>
+                  {:else}
+                    <div class="att-row static">
+                      <span class="att-sev">
+                        <span aria-hidden="true">{item.severity === "critical" ? "■" : item.severity === "warn" ? "▲" : "●"}</span>
+                        {t("attention.severity." + item.severity)}
+                      </span>
+                      <span class="att-label">{attentionItemLabel(item)}</span>
+                      {#if inst}<span class="att-inst">{inst}</span>{/if}
+                      {#if item.count > 0}
+                        <span class="att-count" aria-label={t("attention.countAria", { count: fmtNumber(item.count) })}>×{fmtNumber(item.count)}</span>
+                      {/if}
+                      {#if item.last_at}
+                        <time class="att-when" datetime={item.last_at} title={fmtExact(item.last_at)}>{fmtRelative(item.last_at, now)}</time>
+                      {/if}
+                    </div>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
+
+        {#if attention.maintenance.length > 0}
+          <div class="dash-panel att-maint">
+            <h3 class="dash-sub">{t("attention.maintenanceTitle")}</h3>
+            <ul class="att-maint-list" aria-label={t("attention.maintenanceAria")}>
+              {#each attention.maintenance as win, i (win.id || i)}
+                <li>
+                  <button
+                    type="button"
+                    class="att-maint-row"
+                    onclick={openMaintenance}
+                    title={t("attention.openMaintenance")}
+                    aria-label={t("attention.openMaintenanceFor", { instance: maintenanceInstance(win) })}
+                  >
+                    <span class="att-maint-inst">{maintenanceInstance(win)}</span>
+                    <span class="att-maint-when">
+                      <time datetime={win.starts_at || ""} title={fmtExact(win.starts_at)}>{fmtDateTime(win.starts_at)}</time>
+                      –
+                      <time datetime={win.ends_at || ""} title={fmtExact(win.ends_at)}>{fmtDateTime(win.ends_at)}</time>
+                    </span>
+                    {#if win.note}<span class="att-maint-note">{win.note}</span>{/if}
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          </div>
+        {/if}
+
+        <div class="att-widgets" aria-label={t("attention.widgetsAria")}>
+          <div class="dash-panel att-widget">
+            <h3 class="dash-sub">{t("attention.integrityTitle")}</h3>
+            <dl class="att-facts">
+              <div>
+                <dt>{t("attention.lastSeal")}</dt>
+                <dd>
+                  {#if attention.integrity.last_seal_at}
+                    <time datetime={attention.integrity.last_seal_at} title={fmtExact(attention.integrity.last_seal_at)}>
+                      {fmtRelative(attention.integrity.last_seal_at, now)}
+                    </time>
+                  {:else}—{/if}
+                </dd>
+              </div>
+              <div>
+                <dt>{t("attention.missingHours")}</dt>
+                <dd>{fmtNumber(attention.integrity.missing_hours)}</dd>
+              </div>
+              <div>
+                <dt>{t("attention.invalidInstances")}</dt>
+                <dd>{fmtNumber(invalidIntegrity.length)}</dd>
+              </div>
+            </dl>
+            {#if invalidIntegrity.length > 0}
+              <ul class="att-invalid-list">
+                {#each invalidIntegrity as row, i (row.instance_id || i)}
+                  <li>{row.name || row.instance_id || "—"}</li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+          <div class="dash-panel att-widget">
+            <h3 class="dash-sub">{t("attention.deliveriesTitle")}</h3>
+            <dl class="att-facts">
+              <div>
+                <dt>{t("attention.failedDeliveries")}</dt>
+                <dd>{fmtNumber(attention.deliveries.failed)}</dd>
+              </div>
+              <div>
+                <dt>{t("attention.lastFailed")}</dt>
+                <dd>
+                  {#if attention.deliveries.last_failed_at}
+                    <time datetime={attention.deliveries.last_failed_at} title={fmtExact(attention.deliveries.last_failed_at)}>
+                      {fmtRelative(attention.deliveries.last_failed_at, now)}
+                    </time>
+                  {:else}—{/if}
+                </dd>
+              </div>
+            </dl>
+          </div>
+          <div class="dash-panel att-widget">
+            <h3 class="dash-sub">{t("attention.baselineTitle")}</h3>
+            <dl class="att-facts">
+              <div>
+                <dt>{t("attention.baselineChanges")}</dt>
+                <dd>{fmtNumber(attention.baseline.changes)}</dd>
+              </div>
+              <div>
+                <dt>{t("attention.lastChange")}</dt>
+                <dd>
+                  {#if attention.baseline.last_change_at}
+                    <time datetime={attention.baseline.last_change_at} title={fmtExact(attention.baseline.last_change_at)}>
+                      {fmtRelative(attention.baseline.last_change_at, now)}
+                    </time>
+                  {:else}—{/if}
+                </dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      </section>
     {/if}
 
     <ul class="summary" aria-label={t("dashboard.summaryAria")}>
@@ -984,5 +1187,206 @@
   }
   .health-number.bad {
     color: var(--warn);
+  }
+  .att {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+  }
+  .att-clear {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    color: var(--ok);
+    font-size: 11.5px;
+  }
+  .att-items {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .att-item {
+    min-width: 0;
+    border-left: 3px solid var(--accent);
+  }
+  .att-item.sev-critical {
+    border-left-color: var(--fail);
+  }
+  .att-item.sev-warn {
+    border-left-color: var(--warn);
+  }
+  .att-item.sev-info {
+    border-left-color: var(--accent);
+  }
+  .att-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 10px;
+    width: 100%;
+    min-height: 28px;
+    padding: 4px 8px;
+    border: 1px solid var(--line);
+    border-left: 0;
+    background: var(--bg-3);
+    color: var(--muted);
+    text-align: left;
+    font: inherit;
+    font-size: 11.5px;
+  }
+  button.att-row {
+    cursor: pointer;
+  }
+  button.att-row:hover,
+  button.att-row:focus-visible {
+    background: var(--hover-bg);
+    border-color: var(--accent);
+  }
+  .att-row.static {
+    cursor: default;
+  }
+  .att-sev {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .att-item.sev-critical .att-sev {
+    color: var(--fail);
+  }
+  .att-item.sev-warn .att-sev {
+    color: var(--warn);
+  }
+  .att-item.sev-info .att-sev {
+    color: var(--accent);
+  }
+  .att-label {
+    color: var(--text);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+  .att-inst {
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+  .att-count {
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+  .att-when {
+    margin-left: auto;
+    color: var(--faint);
+    font-size: 10.5px;
+    white-space: nowrap;
+  }
+  .att-maint {
+    border-left: 3px solid var(--warn);
+  }
+  .att-maint-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .att-maint-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 10px;
+    width: 100%;
+    min-height: 28px;
+    padding: 4px 8px;
+    border: 1px solid var(--line);
+    background: var(--bg-3);
+    color: var(--muted);
+    text-align: left;
+    font: inherit;
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .att-maint-row:hover,
+  .att-maint-row:focus-visible {
+    background: var(--hover-bg);
+    border-color: var(--accent);
+  }
+  button.att-row:focus-visible,
+  button.att-maint-row:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .att-maint-inst {
+    color: var(--text);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .att-maint-when {
+    color: var(--muted);
+    font-size: 10.5px;
+  }
+  .att-maint-note {
+    flex-basis: 100%;
+    color: var(--faint);
+    font-size: 10.5px;
+    overflow-wrap: anywhere;
+  }
+  .att-widgets {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    min-width: 0;
+  }
+  .att-widget {
+    min-width: 0;
+  }
+  .att-facts {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .att-facts > div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 2px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .att-facts dt {
+    color: var(--faint);
+    font-size: 10.5px;
+  }
+  .att-facts dd {
+    margin: 0;
+    color: var(--text);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+  .att-invalid-list {
+    margin: 4px 0 0;
+    padding-left: 16px;
+    color: var(--fail);
+    font-size: 10.5px;
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 960px) {
+    .att-widgets {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (max-width: 720px) {
+    .att-when {
+      margin-left: 0;
+    }
   }
 </style>
