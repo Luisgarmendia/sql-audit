@@ -10,6 +10,7 @@ use ratatui::Frame;
 
 use sql_audit_desktop::api::{Agent, AuditHealth, Instance};
 use sql_audit_desktop::format;
+use sql_audit_desktop::i18n;
 
 use super::{
     hints, kv, muted, section, state_lines, Load, Pane, ScreenEffect, ScreenOutcome, Selection,
@@ -175,18 +176,21 @@ impl AgentsState {
 
 fn agent_status(agent: &Agent) -> String {
     if agent.revoked {
-        "revocado".to_string()
+        i18n::t("tui.agents.status_revoked").to_string()
     } else if !agent.online {
-        "sin conexión".to_string()
+        i18n::t("tui.agents.status_offline").to_string()
     } else {
-        "en línea".to_string()
+        i18n::t("tui.agents.status_online").to_string()
     }
 }
 
 fn audit_lines(audits: &[AuditHealth]) -> Vec<Line<'static>> {
-    let mut lines = vec![section("RUTAS DE AUDITORÍA")];
+    let mut lines = vec![section(i18n::t("tui.agents.section_paths"))];
     if audits.is_empty() {
-        lines.push(muted("  sin rutas de auditoría reportadas"));
+        lines.push(muted(format!(
+            "  {}",
+            i18n::t("tui.agents.no_paths")
+        )));
         return lines;
     }
     for audit in audits {
@@ -198,35 +202,37 @@ fn audit_lines(audits: &[AuditHealth]) -> Vec<Line<'static>> {
             ),
             Span::raw(format!(" · {}", audit.path)),
         ]));
-        lines.push(Line::from(format!(
-            "    estado: {} · lag: {} · disco libre: {}",
-            audit
-                .status_desc
-                .clone()
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| match audit.enabled {
-                    Some(true) => "habilitada".to_string(),
-                    Some(false) => "deshabilitada".to_string(),
-                    None => "sin datos".to_string(),
-                }),
-            audit
-                .lag_seconds
-                .map(format::format_duration)
-                .unwrap_or_else(|| "—".to_string()),
-            audit
-                .disk_free_bytes
-                .map(format::format_size)
-                .unwrap_or_else(|| "—".to_string()),
+        let state_label = audit
+            .status_desc
+            .clone()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| match audit.enabled {
+                Some(true) => i18n::t("tui.agents.audit_enabled").to_string(),
+                Some(false) => i18n::t("tui.agents.audit_disabled").to_string(),
+                None => i18n::t("tui.health.no_data").to_string(),
+            });
+        let lag = audit
+            .lag_seconds
+            .map(format::format_duration)
+            .unwrap_or_else(|| "—".to_string());
+        let disk = audit
+            .disk_free_bytes
+            .map(format::format_size)
+            .unwrap_or_else(|| "—".to_string());
+        lines.push(Line::from(i18n::t_fmt(
+            "tui.agents.path_status_line",
+            &[("state", &state_label), ("lag", &lag), ("disk", &disk)],
         )));
         if let Some(error) = &audit.last_error {
+            let prefix = error
+                .code
+                .map(|code| format!("[{code}]"))
+                .unwrap_or_default();
+            let message = error.message.clone().unwrap_or_default();
             lines.push(Line::from(Span::styled(
-                format!(
-                    "    último error: {} {}",
-                    error
-                        .code
-                        .map(|code| format!("[{code}]"))
-                        .unwrap_or_default(),
-                    error.message.clone().unwrap_or_default()
+                i18n::t_fmt(
+                    "tui.agents.last_error_line",
+                    &[("prefix", &prefix), ("message", &message)],
                 ),
                 Style::default(),
             )));
@@ -236,7 +242,7 @@ fn audit_lines(audits: &[AuditHealth]) -> Vec<Line<'static>> {
 }
 
 fn coverage_lines(agent: &Agent, uncovered_only: bool) -> Vec<Line<'static>> {
-    let mut lines = vec![section("COBERTURA DE TABLAS SEGUIDAS")];
+    let mut lines = vec![section(i18n::t("tui.agents.section_coverage"))];
     let coverage: Vec<_> = agent
         .health
         .as_ref()
@@ -245,33 +251,33 @@ fn coverage_lines(agent: &Agent, uncovered_only: bool) -> Vec<Line<'static>> {
         .iter()
         .filter(|row| !uncovered_only || !row.covered_by_spec)
         .collect();
-    lines.push(muted(format!(
-        "  filtro: {}",
-        if uncovered_only {
-            "solo sin cubrir (f cambia)"
-        } else {
-            "todas (f cambia)"
-        }
+    let filter = if uncovered_only {
+        i18n::t("tui.agents.coverage_filter_uncovered")
+    } else {
+        i18n::t("tui.agents.coverage_filter_all")
+    };
+    lines.push(muted(i18n::t_fmt(
+        "tui.agents.coverage_filter_line",
+        &[("filter", filter)],
     )));
     if coverage.is_empty() {
-        lines.push(muted(if uncovered_only {
-            "  todas las tablas seguidas están cubiertas"
+        let message = if uncovered_only {
+            i18n::t("tui.agents.coverage_all_covered")
         } else {
-            "  el agente no reportó tablas seguidas"
-        }));
+            i18n::t("tui.agents.coverage_none_reported")
+        };
+        lines.push(muted(format!("  {message}")));
         return lines;
     }
     for row in coverage {
+        let status = if row.covered_by_spec {
+            i18n::t("tui.agents.coverage_covered")
+        } else {
+            i18n::t("tui.agents.coverage_uncovered")
+        };
         lines.push(Line::from(format!(
             "  {}.{}.{} · {}",
-            row.database,
-            row.schema,
-            row.table,
-            if row.covered_by_spec {
-                "cubierta"
-            } else {
-                "sin especificación"
-            }
+            row.database, row.schema, row.table, status
         )));
     }
     lines
@@ -284,21 +290,21 @@ fn detail_lines(state: &AgentsState, agent: &Agent) -> Vec<Line<'static>> {
             state.instance_name(&agent.instance_id),
             Style::default().add_modifier(Modifier::BOLD),
         )),
-        kv("Instancia", &agent.instance_id),
-        kv("Estado", agent_status(agent)),
+        kv(i18n::t("tui.agents.detail_instance"), &agent.instance_id),
+        kv(i18n::t("tui.agents.detail_status"), agent_status(agent)),
         kv(
-            "Versión",
+            i18n::t("tui.agents.detail_version"),
             sql_audit_desktop::api::version_label(&agent.version),
         ),
         kv(
-            "Último reporte",
+            i18n::t("tui.agents.detail_last_report"),
             agent
                 .last_seen_at
                 .as_deref()
                 .map(format::format_exact)
                 .unwrap_or_else(|| "—".to_string()),
         ),
-        section("MOTIVOS"),
+        section(i18n::t("tui.agents.section_reasons")),
     ];
     match health {
         Some(health) if !health.reasons.is_empty() => {
@@ -311,12 +317,15 @@ fn detail_lines(state: &AgentsState, agent: &Agent) -> Vec<Line<'static>> {
                 lines.push(Line::from(format!("  [{}] {message}", reason.code)));
             }
         }
-        _ => lines.push(muted("  sin motivos reportados")),
+        _ => lines.push(muted(format!(
+            "  {}",
+            i18n::t("tui.agents.no_reasons")
+        ))),
     }
     lines.extend(audit_lines(
         health.map(|health| health.audits.as_slice()).unwrap_or(&[]),
     ));
-    lines.push(section("HALLAZGOS DE DESVIACIÓN"));
+    lines.push(section(i18n::t("tui.agents.section_drift")));
     let drift: Vec<_> = health
         .map(|health| health.followed_coverage.as_slice())
         .unwrap_or(&[])
@@ -324,22 +333,27 @@ fn detail_lines(state: &AgentsState, agent: &Agent) -> Vec<Line<'static>> {
         .filter(|row| !row.covered_by_spec)
         .collect();
     if drift.is_empty() {
-        lines.push(muted(
-            "  sin desviaciones: todas las tablas seguidas están cubiertas",
-        ));
+        lines.push(muted(format!(
+            "  {}",
+            i18n::t("tui.agents.no_drift")
+        )));
     } else {
         for row in drift {
-            lines.push(Line::from(format!(
-                "  {}.{}.{} no coincide con ninguna especificación",
-                row.database, row.schema, row.table
+            lines.push(Line::from(i18n::t_fmt(
+                "tui.agents.drift_line",
+                &[
+                    ("database", &row.database),
+                    ("schema", &row.schema),
+                    ("table", &row.table),
+                ],
             )));
         }
     }
     lines.extend(coverage_lines(agent, state.coverage_uncovered_only));
     lines.push(hints(&[
-        ("l", "registros"),
-        ("f", "filtro de cobertura"),
-        ("Esc", "cerrar"),
+        ("l", i18n::t("tui.agents.hint_logs")),
+        ("f", i18n::t("tui.agents.hint_coverage")),
+        ("Esc", i18n::t("tui.agents.hint_close")),
     ]));
     lines
 }
@@ -354,7 +368,10 @@ pub fn render(
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme.title())
-        .title(Span::styled(" Agentes ", theme.title()));
+        .title(Span::styled(
+            format!(" {} ", i18n::t("tui.agents.title")),
+            theme.title(),
+        ));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 {
@@ -362,19 +379,19 @@ pub fn render(
     }
 
     let mut filter_spans = vec![
-        Span::raw("Instancia: "),
+        Span::raw(i18n::t("tui.agents.filter_instance_label")),
         Span::styled(
             state
                 .filter_instance
                 .clone()
-                .unwrap_or_else(|| "todas".to_string()),
+                .unwrap_or_else(|| i18n::t("tui.agents.all_instances").to_string()),
             if state.filter_instance.is_some() {
                 theme.focus()
             } else {
                 Style::default()
             },
         ),
-        Span::raw(" · texto: "),
+        Span::raw(i18n::t("tui.agents.filter_text_label")),
         Span::raw(if text_filter.is_empty() {
             "—".to_string()
         } else {
@@ -382,7 +399,14 @@ pub fn render(
         }),
         Span::raw("  "),
     ];
-    filter_spans.extend(hints(&[("/", "filtrar"), ("l", "registros"), ("Enter", "detalle")]).spans);
+    filter_spans.extend(
+        hints(&[
+            ("/", i18n::t("tui.agents.hint_filter")),
+            ("l", i18n::t("tui.agents.hint_logs")),
+            ("Enter", i18n::t("tui.agents.hint_detail")),
+        ])
+        .spans,
+    );
     let filter_line = Line::from(filter_spans);
     let rows = Layout::vertical([Constraint::Length(1), Constraint::Min(3)]).split(inner);
     frame.render_widget(Paragraph::new(filter_line), rows[0]);
@@ -393,14 +417,17 @@ pub fn render(
         &state.load,
         |_| empty,
         super::empty_lines(
-            "Sin agentes registrados.",
-            "Los agentes aparecen al conectarse al plano de control.",
+            i18n::t("tui.agents.empty"),
+            i18n::t("tui.agents.empty_hint"),
         ),
     ) {
         frame.render_widget(
             Paragraph::new(lines)
                 .wrap(Wrap { trim: true })
-                .block(Block::default().borders(Borders::ALL).title(" agentes ")),
+                .block(Block::default().borders(Borders::ALL).title(format!(
+                    " {} ",
+                    i18n::t("tui.agents.block_title")
+                ))),
             rows[1],
         );
         return;
@@ -418,11 +445,11 @@ pub fn render(
     };
 
     let header = Row::new(vec![
-        "instancia",
-        "estado",
-        "salud",
-        "versión",
-        "último reporte",
+        i18n::t("tui.agents.col_instance"),
+        i18n::t("tui.agents.col_status"),
+        i18n::t("tui.agents.col_health"),
+        i18n::t("tui.agents.col_version"),
+        i18n::t("tui.agents.col_last_report"),
     ])
     .style(Style::default().add_modifier(Modifier::BOLD));
     let table_rows: Vec<Row> = agents
@@ -441,7 +468,7 @@ pub fn render(
                     .health
                     .as_ref()
                     .map(|health| super::health_label(&health.status))
-                    .unwrap_or_else(|| "sin datos".to_string()),
+                    .unwrap_or_else(|| i18n::t("tui.health.no_data").to_string()),
                 sql_audit_desktop::api::version_label(&agent.version),
                 agent
                     .last_seen_at
@@ -472,7 +499,13 @@ pub fn render(
                 } else {
                     Style::default()
                 })
-                .title(format!(" agentes · {} ", agents.len())),
+                .title(format!(
+                    " {} ",
+                    i18n::t_fmt(
+                        "tui.agents.table_title",
+                        &[("count", &agents.len().to_string())],
+                    )
+                )),
         ),
         body[0],
     );
@@ -480,7 +513,7 @@ pub fn render(
     if state.detail_open {
         let lines = match state.selected_agent(text_filter) {
             Some(agent) => detail_lines(state, agent),
-            None => vec![muted("Sin agente seleccionado.")],
+            None => vec![muted(i18n::t("tui.agents.no_selection"))],
         };
         frame.render_widget(
             Paragraph::new(lines)
@@ -494,7 +527,10 @@ pub fn render(
                         } else {
                             Style::default()
                         })
-                        .title(" detalle "),
+                        .title(format!(
+                            " {} ",
+                            i18n::t("tui.agents.detail_title")
+                        )),
                 ),
             body[1],
         );

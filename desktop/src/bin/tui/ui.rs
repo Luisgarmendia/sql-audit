@@ -7,6 +7,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
 use ratatui::Frame;
 
+use sql_audit_desktop::i18n;
+
 use crate::app::{self, MainState, Screen, MIN_HEIGHT, MIN_WIDTH};
 use crate::connection::{ConnectionForm, Field, ProbeStatus};
 
@@ -85,13 +87,24 @@ pub fn draw(frame: &mut Frame, view: View<'_>, theme: UiTheme) {
 }
 
 fn draw_too_small(frame: &mut Frame, area: Rect, theme: UiTheme) {
+    let min_size = i18n::t_fmt(
+        "tui.ui.too_small_min",
+        &[
+            ("width", &MIN_WIDTH.to_string()),
+            ("height", &MIN_HEIGHT.to_string()),
+        ],
+    );
+    let actual = i18n::t_fmt(
+        "tui.ui.too_small_actual",
+        &[("width", &area.width.to_string()), ("height", &area.height.to_string())],
+    );
     let text = vec![
         Line::from(Span::styled(
-            "La terminal es demasiado pequeña",
+            i18n::t("tui.ui.too_small_title"),
             theme.title(),
         )),
-        Line::from(format!("Mínimo: {MIN_WIDTH}x{MIN_HEIGHT}")),
-        Line::from(format!("Actual: {}x{}", area.width, area.height)),
+        Line::from(min_size),
+        Line::from(actual),
     ];
     frame.render_widget(
         Paragraph::new(text)
@@ -156,7 +169,10 @@ fn draw_connection(frame: &mut Frame, area: Rect, form: &ConnectionForm, theme: 
     .split(inner);
 
     frame.render_widget(
-        Paragraph::new(Span::styled("Conéctate al plano de control", theme.title())),
+        Paragraph::new(Span::styled(
+            i18n::t("tui.ui.connect_heading"),
+            theme.title(),
+        )),
         rows[0],
     );
     frame.render_widget(
@@ -177,7 +193,10 @@ fn draw_connection(frame: &mut Frame, area: Rect, form: &ConnectionForm, theme: 
         )),
         rows[2],
     );
-    let save = format!("[{}] guardar perfil", if form.save { "x" } else { " " });
+    let save = i18n::t_fmt(
+        "tui.ui.save_profile",
+        &[("mark", if form.save { "x" } else { " " })],
+    );
     frame.render_widget(
         Paragraph::new(save).style(if form.field() == Field::Save {
             theme.focus()
@@ -187,7 +206,7 @@ fn draw_connection(frame: &mut Frame, area: Rect, form: &ConnectionForm, theme: 
         rows[3],
     );
     frame.render_widget(
-        Paragraph::new("[ Probar ]").style(if form.field() == Field::Probe {
+        Paragraph::new(i18n::t("tui.ui.probe_button")).style(if form.field() == Field::Probe {
             theme.focus()
         } else {
             Style::default()
@@ -195,17 +214,24 @@ fn draw_connection(frame: &mut Frame, area: Rect, form: &ConnectionForm, theme: 
         rows[4],
     );
     frame.render_widget(
-        Paragraph::new("Tab siguiente · Enter elegir · Esc salir").style(Style::default()),
+        Paragraph::new(i18n::t("tui.ui.connection_hints"))
+            .style(Style::default()),
         rows[5],
     );
     let (status, style) = match &form.status {
-        Some(ProbeStatus::Loading) => ("Probando…".to_string(), theme.warn()),
+        Some(ProbeStatus::Loading) => (i18n::t("tui.ui.probing").to_string(), theme.warn()),
         Some(ProbeStatus::Ok { version, events }) => (
-            format!("Conectado · {version} · {events} eventos"),
+            i18n::t_fmt(
+                "tui.ui.connected_ok",
+                &[("version", version), ("events", &events.to_string())],
+            ),
             theme.ok(),
         ),
         Some(ProbeStatus::Error(error)) => (error.clone(), theme.error()),
-        None => ("Sin probar todavía".to_string(), Style::default()),
+        None => (
+            i18n::t("tui.ui.not_tested").to_string(),
+            Style::default(),
+        ),
     };
     frame.render_widget(
         Paragraph::new(status)
@@ -213,12 +239,13 @@ fn draw_connection(frame: &mut Frame, area: Rect, form: &ConnectionForm, theme: 
             .wrap(Wrap { trim: true }),
         rows[6],
     );
+    let profile_path = crate::profile::profile_path_from_env()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| i18n::t("tui.ui.no_config_dir").to_string());
     frame.render_widget(
-        Paragraph::new(format!(
-            "Perfil: {}",
-            crate::profile::profile_path_from_env()
-                .map(|path| path.display().to_string())
-                .unwrap_or_else(|| "(sin carpeta de configuración)".to_string())
+        Paragraph::new(i18n::t_fmt(
+            "tui.ui.profile_line",
+            &[("path", &profile_path)],
         ))
         .style(Style::default()),
         rows[8],
@@ -258,7 +285,10 @@ fn draw_main(frame: &mut Frame, area: Rect, state: &MainState, theme: UiTheme) {
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(theme.title())
-                .title(Span::styled(" Navegación ", theme.title()))
+                .title(Span::styled(
+                    format!(" {} ", i18n::t("tui.ui.nav_title")),
+                    theme.title(),
+                ))
                 // The zone of every time on screen.
                 .title_bottom(format!(" {} ", sql_audit_desktop::format::zone_label())),
         );
@@ -291,11 +321,11 @@ fn draw_main(frame: &mut Frame, area: Rect, state: &MainState, theme: UiTheme) {
     }
 
     let freshness = if state.loading {
-        "cargando…".to_string()
+        i18n::t("tui.ui.loading").to_string()
     } else {
         state.freshness(chrono::Utc::now())
     };
-    let hints = "? ayuda · r actualizar · q salir";
+    let hints = i18n::t("tui.ui.status_hints");
     let status = app::status_line(&state.connection, &freshness, hints, rows[1].width as usize);
     frame.render_widget(
         Paragraph::new(status)
@@ -321,30 +351,31 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
 }
 
 fn draw_help(frame: &mut Frame, area: Rect, theme: UiTheme) {
-    let area = centered(area, 60, 14);
+    let area = centered(area, 60, 17);
     frame.render_widget(Clear, area);
     let lines = vec![
-        Line::from(Span::styled("Ayuda", theme.title())),
-        Line::from("1-4  cambiar de pantalla"),
-        Line::from("Tab  cambiar el foco"),
-        Line::from("j/k  mover · Enter abrir/cerrar detalle"),
-        Line::from("/    filtrar · Esc cerrar"),
-        Line::from("n/p  página · e relacionados (desde incidencia)"),
-        Line::from("c    copiar evento (OSC52) · o URL del navegador"),
-        Line::from("a/x/s/n/e  acciones de alarma (próxima versión)"),
-        Line::from("l    registros del agente · t pestañas de alarmas"),
-        Line::from("r    actualizar ahora"),
-        Line::from("?    esta ayuda"),
-        Line::from("q    salir (pide confirmación si hay texto)"),
+        Line::from(Span::styled(i18n::t("tui.ui.help_heading"), theme.title())),
+        Line::from(i18n::t("tui.ui.help_line_screens")),
+        Line::from(i18n::t("tui.ui.help_line_focus")),
+        Line::from(i18n::t("tui.ui.help_line_move")),
+        Line::from(i18n::t("tui.ui.help_line_filter")),
+        Line::from(i18n::t("tui.ui.help_line_pages")),
+        Line::from(i18n::t("tui.ui.help_line_copy")),
+        Line::from(i18n::t("tui.ui.help_line_alarm_actions")),
+        Line::from(i18n::t("tui.ui.help_line_logs_tabs")),
+        Line::from(i18n::t("tui.ui.help_line_refresh")),
+        Line::from(i18n::t("tui.ui.help_line_help")),
+        Line::from(i18n::t("tui.ui.help_line_language")),
+        Line::from(i18n::t("tui.ui.help_line_quit")),
         Line::from(""),
-        Line::from("Esc o ? para cerrar"),
+        Line::from(i18n::t("tui.ui.help_close")),
     ];
     frame.render_widget(
         Paragraph::new(lines).block(
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(theme.title())
-                .title(" ayuda "),
+                .title(format!(" {} ", i18n::t("tui.ui.help_title"))),
         ),
         area,
     );
@@ -355,10 +386,10 @@ fn draw_confirm_quit(frame: &mut Frame, area: Rect, theme: UiTheme) {
     frame.render_widget(Clear, area);
     frame.render_widget(
         Paragraph::new(vec![
-            Line::from("¿Salir? Se perderá el texto del filtro."),
+            Line::from(i18n::t("tui.ui.confirm_quit_message")),
             Line::from(""),
             Line::from(Span::styled(
-                "y = salir · n = seguir editando",
+                i18n::t("tui.ui.confirm_quit_keys"),
                 theme.title(),
             )),
         ])
@@ -367,7 +398,7 @@ fn draw_confirm_quit(frame: &mut Frame, area: Rect, theme: UiTheme) {
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(theme.title())
-                .title(" confirmar "),
+                .title(format!(" {} ", i18n::t("tui.ui.confirm_quit_title"))),
         ),
         area,
     );
@@ -397,6 +428,35 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    static LOCALE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct LocaleGuard {
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Drop for LocaleGuard {
+        fn drop(&mut self) {
+            set_locale(sql_audit_desktop::i18n::Lang::Es);
+        }
+    }
+
+    fn set_locale(lang: sql_audit_desktop::i18n::Lang) {
+        let args = vec![
+            "sqlaudit-tui".to_string(),
+            "--lang".to_string(),
+            lang.as_str().to_string(),
+        ];
+        sql_audit_desktop::i18n::init(&args);
+    }
+
+    fn use_locale(lang: sql_audit_desktop::i18n::Lang) -> LocaleGuard {
+        let guard = LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        set_locale(lang);
+        LocaleGuard { _guard: guard }
     }
 
     fn main_state() -> MainState {
@@ -525,5 +585,155 @@ mod tests {
         let theme = UiTheme::from_no_color(Some("1"));
         assert_eq!(theme.title().fg, Some(Color::Reset));
         assert!(!theme.title().add_modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn english_locale_renders_representative_english_copy() {
+        if std::env::var("SQLAUDIT_TUI_LOCALE_CHILD").as_deref() != Ok("1") {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg("ui::tests::english_locale_renders_representative_english_copy")
+                .arg("--test-threads=1")
+                .env("SQLAUDIT_TUI_LOCALE_CHILD", "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "child English render test failed");
+            return;
+        }
+        let env_dir = std::env::temp_dir().join(format!(
+            "sqlaudit-tui-locale-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&env_dir).unwrap();
+        std::env::set_var("APPDATA", &env_dir);
+        std::env::set_var("XDG_CONFIG_HOME", &env_dir);
+        std::env::set_var("HOME", &env_dir);
+        let guard = use_locale(sql_audit_desktop::i18n::Lang::En);
+        let state = main_state();
+        let text = render(View::Main(&state), 80, 24);
+        assert!(text.contains("Navigation"), "{text}");
+        assert!(text.contains("3 Alarms"), "{text}");
+        assert!(text.contains("4 Agents"), "{text}");
+        assert!(text.contains("? help"), "{text}");
+        assert!(text.contains("q quit"), "{text}");
+        assert!(text.contains("L language"), "{text}");
+
+        let mut form = ConnectionForm::new(None);
+        form.url = "http://cp:8080".into();
+        let connection = render(View::Connection(&form), 80, 24);
+        assert!(connection.contains("Connect to the control plane"), "{connection}");
+        assert!(connection.contains("[x] save profile"), "{connection}");
+        assert!(connection.contains("[ Probe ]"), "{connection}");
+
+        let panel = {
+            let mut panel = crate::screens::panel::PanelState::default();
+            panel.set_data(Ok(crate::screens::panel::PanelData::default()));
+            render_state(80, 24, move |frame| {
+                crate::screens::panel::render(
+                    frame,
+                    frame.area(),
+                    &panel,
+                    UiTheme { color: true },
+                    "",
+                    chrono::Utc::now(),
+                )
+            })
+        };
+        assert!(panel.contains("No activity in the range."), "{panel}");
+        assert!(panel.contains("Adjust the range"), "{panel}");
+
+        let audit = render_state(80, 24, |frame| {
+            crate::screens::audit::render(
+                frame,
+                frame.area(),
+                &crate::screens::audit::AuditState::default(),
+                UiTheme { color: true },
+                chrono::Utc::now(),
+            )
+        });
+        assert!(audit.contains("Audit log"), "{audit}");
+        assert!(audit.contains("Search:"), "{audit}");
+        assert!(audit.contains("Statement:"), "{audit}");
+
+        let alarms = render_state(80, 24, |frame| {
+            crate::screens::alarms::render(
+                frame,
+                frame.area(),
+                &crate::screens::alarms::AlarmsState::default(),
+                UiTheme { color: true },
+                chrono::Utc::now(),
+            )
+        });
+        assert!(alarms.contains("Alarms"), "{alarms}");
+        assert!(alarms.contains("Incidents"), "{alarms}");
+        assert!(alarms.contains("Rule:"), "{alarms}");
+
+        let agents = render_state(80, 24, |frame| {
+            crate::screens::agents::render(
+                frame,
+                frame.area(),
+                &crate::screens::agents::AgentsState::default(),
+                UiTheme { color: true },
+                "",
+            )
+        });
+        assert!(agents.contains("Agents"), "{agents}");
+        assert!(agents.contains("Instance: all"), "{agents}");
+
+        let logs = render_state(80, 24, |frame| {
+            crate::screens::logs::render(
+                frame,
+                frame.area(),
+                &crate::screens::logs::LogsState::new(Some("sql-01".into())),
+                UiTheme { color: true },
+            )
+        });
+        assert!(logs.contains("Agent logs"), "{logs}");
+        assert!(logs.contains("Search:"), "{logs}");
+
+        assert!(crate::automation::usage().contains("SQL Audit control plane terminal console"));
+        assert!(crate::automation::usage().contains("--lang <es|en>"));
+
+        let dir = std::env::temp_dir().join(format!(
+            "sqlaudit-tui-toggle-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let path = dir.join("tui.conf");
+        crate::profile::save_profile(
+            &path,
+            &crate::profile::ConnectionProfile {
+                lang: Some(sql_audit_desktop::i18n::Lang::En),
+                ..crate::profile::ConnectionProfile::new("http://cp:8080", "token")
+            },
+        )
+        .unwrap();
+        let next = crate::toggle_language(Some(&path));
+        assert_eq!(next, sql_audit_desktop::i18n::Lang::Es);
+        assert_eq!(sql_audit_desktop::i18n::current(), next);
+        let saved = crate::profile::load_profile(&path).unwrap().unwrap();
+        assert_eq!(saved.url, "http://cp:8080");
+        assert_eq!(saved.token, "token");
+        assert_eq!(saved.lang, Some(sql_audit_desktop::i18n::Lang::Es));
+        drop(guard);
+        std::fs::remove_dir_all(&env_dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn render_state(width: u16, height: u16, draw: impl FnOnce(&mut ratatui::Frame)) -> String {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let area = buffer.area;
+        (0..area.height)
+            .map(|y| {
+                (0..area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }

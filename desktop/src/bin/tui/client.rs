@@ -9,6 +9,7 @@ use sql_audit_desktop::api::{
     self, Agent, AlarmRule, DashRange, EventsResponse, FetchError, Incident, Instance,
     LogsResponse, TlsConfig,
 };
+use sql_audit_desktop::i18n;
 
 use crate::app::{LoadRequest, ScreenData};
 use crate::screens::agents::AgentsData;
@@ -25,8 +26,10 @@ pub fn probe_overview(base: &str, token: &str, tls: &TlsConfig) -> Result<api::O
 
 pub fn plain_error(error: FetchError) -> String {
     match error {
-        FetchError::Unauthorized => "No autorizado: revisa el token de administrador.".to_string(),
-        FetchError::Other(message) => format!("No se pudo conectar: {message}"),
+        FetchError::Unauthorized => i18n::t("tui.client.unauthorized").to_string(),
+        FetchError::Other(message) => {
+            i18n::t_fmt("tui.client.connect_error", &[("message", &message)])
+        }
     }
 }
 
@@ -37,8 +40,12 @@ fn get_json<T: DeserializeOwned>(
     path: &str,
 ) -> Result<T, String> {
     let body = api::send_request(base, token, tls, "GET", path, None, READ_TIMEOUT)?;
-    serde_json::from_slice(&body)
-        .map_err(|error| format!("Respuesta no válida del plano de control: {error}"))
+    serde_json::from_slice(&body).map_err(|error| {
+        i18n::t_fmt(
+            "tui.client.invalid_response",
+            &[("error", &error.to_string())],
+        )
+    })
 }
 
 fn load_panel(base: &str, token: &str, tls: &TlsConfig) -> Result<PanelData, String> {

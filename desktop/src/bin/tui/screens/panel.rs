@@ -11,6 +11,7 @@ use ratatui::Frame;
 
 use sql_audit_desktop::api::{Agent, Dashboard, Instance, Overview};
 use sql_audit_desktop::format;
+use sql_audit_desktop::i18n;
 
 use super::{
     health_chip, hints, kv, muted, state_lines, Load, ScreenEffect, ScreenOutcome, Selection,
@@ -128,7 +129,7 @@ fn card_for_instance(instance: &Instance, agents: &[Agent]) -> HealthCard {
             instance_id: instance.id.clone(),
             name: instance.name.clone(),
             status: "offline".to_string(),
-            reason: "sin agente registrado para esta instancia".to_string(),
+            reason: i18n::t("tui.panel.no_registered_agent").to_string(),
             last_report: instance.agent_last_seen_at.clone(),
         },
     }
@@ -155,9 +156,9 @@ fn card_for_agent(agent: &Agent) -> HealthCard {
         .filter(|message| !message.trim().is_empty())
         .unwrap_or_else(|| {
             if agent.online {
-                "sin motivos reportados".to_string()
+                i18n::t("tui.panel.no_reasons").to_string()
             } else {
-                "el agente no está conectado".to_string()
+                i18n::t("tui.panel.agent_offline").to_string()
             }
         });
     HealthCard {
@@ -188,7 +189,7 @@ fn card_lines(
         .last_report
         .as_deref()
         .map(|at| format::format_relative(at, now))
-        .unwrap_or_else(|| "sin reporte".to_string());
+        .unwrap_or_else(|| i18n::t("tui.panel.no_report").to_string());
     vec![
         Line::from(vec![
             Span::styled(marker.to_string(), marker_style),
@@ -210,7 +211,7 @@ fn count_items(items: impl Iterator<Item = (String, i64)>, limit: usize) -> Vec<
         .map(|(name, count)| Line::from(format!("  {}  {}", name, format::format_count(count))))
         .collect();
     if out.is_empty() {
-        out.push(muted("  sin datos"));
+        out.push(muted(format!("  {}", i18n::t("tui.panel.no_data"))));
     }
     out
 }
@@ -219,16 +220,20 @@ fn count_items(items: impl Iterator<Item = (String, i64)>, limit: usize) -> Vec<
 pub fn totals_lines(dashboard: &Dashboard) -> Vec<Line<'static>> {
     let totals = &dashboard.totals;
     vec![
-        Line::from(format!(
-            "Eventos: {} · Fallidos: {} · Inicios fallidos: {}",
-            format::format_count(totals.events),
-            format::format_count(totals.failed),
-            format::format_count(totals.failed_logins),
+        Line::from(i18n::t_fmt(
+            "tui.panel.totals_line",
+            &[
+                ("events", &format::format_count(totals.events)),
+                ("failed", &format::format_count(totals.failed)),
+                ("logins", &format::format_count(totals.failed_logins)),
+            ],
         )),
-        Line::from(format!(
-            "DDL: {} · Permisos: {}",
-            format::format_count(totals.ddl),
-            format::format_count(totals.permission),
+        Line::from(i18n::t_fmt(
+            "tui.panel.ddl_line",
+            &[
+                ("ddl", &format::format_count(totals.ddl)),
+                ("permissions", &format::format_count(totals.permission)),
+            ],
         )),
     ]
 }
@@ -257,7 +262,7 @@ fn application_lines(dashboard: &Dashboard) -> Vec<Line<'static>> {
     count_items(
         dashboard.top_applications.iter().map(|row| {
             let name = if row.application_name.trim().is_empty() {
-                "(sin aplicación)".to_string()
+                i18n::t("tui.panel.no_application").to_string()
             } else {
                 row.application_name.clone()
             };
@@ -286,7 +291,10 @@ pub fn render(
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme.title())
-        .title(Span::styled(" Panel ", theme.title()));
+        .title(Span::styled(
+            format!(" {} ", i18n::t("tui.panel.title")),
+            theme.title(),
+        ));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 {
@@ -304,8 +312,8 @@ pub fn render(
         &state.load,
         |_| empty,
         super::empty_lines(
-            "Sin actividad en el rango.",
-            "Ajusta el rango o revisa la conexión de los agentes.",
+            i18n::t("tui.panel.empty_message"),
+            i18n::t("tui.panel.empty_hint"),
         ),
     ) {
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
@@ -318,11 +326,14 @@ pub fn render(
 
     let wide = inner.width >= WIDE_WIDTH;
     let mut health_lines = vec![kv(
-        "Agentes en línea",
+        i18n::t("tui.panel.agents_online"),
         format::format_count(data.overview.agents_online),
     )];
     if cards.is_empty() {
-        health_lines.push(muted("  sin instancias ni agentes"));
+        health_lines.push(muted(format!(
+            "  {}",
+            i18n::t("tui.panel.no_instances")
+        )));
     }
     for (index, card) in cards.iter().enumerate() {
         health_lines.extend(card_lines(
@@ -333,7 +344,10 @@ pub fn render(
         ));
         health_lines.push(Line::from(""));
     }
-    health_lines.push(hints(&[("Enter", "abrir Agentes con esta instancia")]));
+    health_lines.push(hints(&[(
+        "Enter",
+        i18n::t("tui.panel.hint_open_agents"),
+    )]));
 
     if wide {
         let columns = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
@@ -346,22 +360,37 @@ pub fn render(
         ])
         .split(columns[1]);
         frame.render_widget(
-            section_block("Totales del rango", totals_lines(&data.dashboard)),
+            section_block(
+                i18n::t("tui.panel.section_totals"),
+                totals_lines(&data.dashboard),
+            ),
             left[0],
         );
         frame.render_widget(
-            section_block("Bases de datos", database_lines(&data.dashboard)),
+            section_block(
+                i18n::t("tui.panel.section_databases"),
+                database_lines(&data.dashboard),
+            ),
             left[1],
         );
         frame.render_widget(
-            section_block("Objetos más auditados", object_lines(&data.dashboard)),
+            section_block(
+                i18n::t("tui.panel.section_top_objects"),
+                object_lines(&data.dashboard),
+            ),
             right[0],
         );
         frame.render_widget(
-            section_block("Aplicaciones", application_lines(&data.dashboard)),
+            section_block(
+                i18n::t("tui.panel.section_applications"),
+                application_lines(&data.dashboard),
+            ),
             right[1],
         );
-        frame.render_widget(section_block("Salud de auditoría", health_lines), right[2]);
+        frame.render_widget(
+            section_block(i18n::t("tui.panel.section_health"), health_lines),
+            right[2],
+        );
     } else {
         let rows = Layout::vertical([
             Constraint::Length(4),
@@ -372,22 +401,37 @@ pub fn render(
         ])
         .split(inner);
         frame.render_widget(
-            section_block("Totales del rango", totals_lines(&data.dashboard)),
+            section_block(
+                i18n::t("tui.panel.section_totals"),
+                totals_lines(&data.dashboard),
+            ),
             rows[0],
         );
         frame.render_widget(
-            section_block("Bases de datos", database_lines(&data.dashboard)),
+            section_block(
+                i18n::t("tui.panel.section_databases"),
+                database_lines(&data.dashboard),
+            ),
             rows[1],
         );
         frame.render_widget(
-            section_block("Objetos", object_lines(&data.dashboard)),
+            section_block(
+                i18n::t("tui.panel.section_objects"),
+                object_lines(&data.dashboard),
+            ),
             rows[2],
         );
         frame.render_widget(
-            section_block("Aplicaciones", application_lines(&data.dashboard)),
+            section_block(
+                i18n::t("tui.panel.section_applications"),
+                application_lines(&data.dashboard),
+            ),
             rows[3],
         );
-        frame.render_widget(section_block("Salud de auditoría", health_lines), rows[4]);
+        frame.render_widget(
+            section_block(i18n::t("tui.panel.section_health"), health_lines),
+            rows[4],
+        );
     }
 }
 

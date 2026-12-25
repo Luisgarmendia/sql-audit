@@ -9,6 +9,7 @@ use ratatui::Frame;
 
 use sql_audit_desktop::api::{self, AgentLogEntry, LogsResponse};
 use sql_audit_desktop::format;
+use sql_audit_desktop::i18n;
 
 use super::{hints, state_lines, Load, ScreenEffect, ScreenOutcome, Selection};
 use crate::app::Action;
@@ -197,14 +198,20 @@ pub fn render(frame: &mut Frame, area: Rect, state: &LogsState, theme: UiTheme) 
         .filter
         .instance
         .clone()
-        .unwrap_or_else(|| "todas".to_string());
+        .unwrap_or_else(|| i18n::t("tui.logs.all_instances").to_string());
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme.title())
         .title(Span::styled(
             format!(
-                " Registros de agentes · {instance} · horas: {} ",
-                format::zone_label()
+                " {} ",
+                i18n::t_fmt(
+                    "tui.logs.title",
+                    &[
+                        ("instance", &instance),
+                        ("zone", &format::zone_label()),
+                    ],
+                )
             ),
             theme.title(),
         ));
@@ -222,7 +229,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &LogsState, theme: UiTheme) 
     .split(inner);
 
     let mut filter_spans = vec![
-        Span::raw("Buscar: "),
+        Span::raw(i18n::t("tui.logs.search_label")),
         Span::styled(
             format!(
                 "{}{}",
@@ -237,19 +244,32 @@ pub fn render(frame: &mut Frame, area: Rect, state: &LogsState, theme: UiTheme) 
         ),
         Span::raw("  "),
     ];
-    filter_spans.extend(hints(&[("/", "filtrar"), ("n/p", "página"), ("Esc", "volver")]).spans);
+    filter_spans.extend(
+        hints(&[
+            ("/", i18n::t("tui.logs.hint_filter")),
+            ("n/p", i18n::t("tui.logs.hint_page")),
+            ("Esc", i18n::t("tui.logs.hint_back")),
+        ])
+        .spans,
+    );
     let filter = Line::from(filter_spans);
     frame.render_widget(
         Paragraph::new(vec![
             filter,
-            Line::from(format!(
-                "página {} · {} líneas",
-                state.page + 1,
-                state
-                    .load
-                    .ready()
-                    .map(|response| response.total)
-                    .unwrap_or(0)
+            Line::from(i18n::t_fmt(
+                "tui.logs.page_line",
+                &[
+                    ("page", &(state.page + 1).to_string()),
+                    (
+                        "lines",
+                        &state
+                            .load
+                            .ready()
+                            .map(|response| response.total)
+                            .unwrap_or(0)
+                            .to_string(),
+                    ),
+                ],
             )),
         ]),
         rows[0],
@@ -261,14 +281,17 @@ pub fn render(frame: &mut Frame, area: Rect, state: &LogsState, theme: UiTheme) 
         &state.load,
         |_| empty,
         super::empty_lines(
-            "Sin registros de agentes.",
-            "Los agentes envían sus líneas al plano de control; aparecerán aquí.",
+            i18n::t("tui.logs.empty"),
+            i18n::t("tui.logs.empty_hint"),
         ),
     ) {
         frame.render_widget(
             Paragraph::new(lines)
                 .wrap(Wrap { trim: true })
-                .block(Block::default().borders(Borders::ALL).title(" registros ")),
+                .block(Block::default().borders(Borders::ALL).title(format!(
+                    " {} ",
+                    i18n::t("tui.logs.block_title")
+                ))),
             rows[1],
         );
         return;
@@ -306,13 +329,17 @@ pub fn render(frame: &mut Frame, area: Rect, state: &LogsState, theme: UiTheme) 
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(theme.focus())
-                .title(" registros "),
+                .title(format!(
+                    " {} ",
+                    i18n::t("tui.logs.block_title")
+                )),
         ),
         rows[1],
     );
 
     frame.render_widget(
-        Paragraph::new(hints(&[("Esc", "volver a Agentes")])).style(theme.muted()),
+        Paragraph::new(hints(&[("Esc", i18n::t("tui.logs.hint_back_agents"))]))
+            .style(theme.muted()),
         rows[2],
     );
 }

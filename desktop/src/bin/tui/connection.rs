@@ -1,9 +1,10 @@
 //! Login screen state: URL and hidden token fields, the save option and the
-//! "Probar" probe. I/O lives in `main`; this module only decides what to do.
+//! probe action. I/O lives in `main`; this module only decides what to do.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use sql_audit_desktop::api::{self, Overview};
+use sql_audit_desktop::i18n::Lang;
 
 use crate::profile::ConnectionProfile;
 
@@ -45,6 +46,7 @@ pub struct ConnectionForm {
     pub focus: usize,
     pub save: bool,
     pub status: Option<ProbeStatus>,
+    lang: Option<Lang>,
 }
 
 impl std::fmt::Debug for ConnectionForm {
@@ -56,6 +58,7 @@ impl std::fmt::Debug for ConnectionForm {
             .field("focus", &self.focus)
             .field("save", &self.save)
             .field("status", &self.status)
+            .field("lang", &self.lang)
             .finish()
     }
 }
@@ -72,6 +75,7 @@ impl ConnectionForm {
             focus: 0,
             save: profile.is_none(),
             status: None,
+            lang: profile.and_then(|profile| profile.lang),
         }
     }
 
@@ -86,7 +90,9 @@ impl ConnectionForm {
     }
 
     pub fn profile(&self) -> ConnectionProfile {
-        ConnectionProfile::new(&self.url, &self.token)
+        let mut profile = ConnectionProfile::new(&self.url, &self.token);
+        profile.lang = self.lang;
+        profile
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> ConnectionEvent {

@@ -4,6 +4,8 @@
 
 use std::process::{Command, Stdio};
 
+use sql_audit_desktop::i18n;
+
 /// Operating system whose browser opener is used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {
@@ -69,7 +71,10 @@ pub fn open_in_browser(url: &str) -> Result<(), String> {
 /// Message shown when the browser could not be opened: the URL stays visible
 /// so the user can copy it.
 pub fn fallback_message(url: &str, reason: &str) -> String {
-    format!("No se pudo abrir el navegador ({reason}). Abre esta URL: {url}")
+    i18n::t_fmt(
+        "tui.open.fallback",
+        &[("url", url), ("reason", reason)],
+    )
 }
 
 #[cfg(test)]

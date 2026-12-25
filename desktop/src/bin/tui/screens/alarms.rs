@@ -14,6 +14,7 @@ use sql_audit_desktop::api::{
     ValueCount, INCIDENT_EVENTS_PAGE,
 };
 use sql_audit_desktop::format;
+use sql_audit_desktop::i18n;
 
 use super::{
     hints, kv, muted, section, state_lines, Load, Pane, ScreenEffect, ScreenOutcome, Selection,
@@ -23,8 +24,9 @@ use crate::app::Action;
 use crate::ui::UiTheme;
 
 /// Hint of the stage-2 actions, always visible but disabled.
-pub const ACTIONS_HINT: &str =
-    "acciones en la próxima versión: a reconocer · x resolver · s silenciar · n nota · e exclusión";
+pub fn actions_hint() -> &'static str {
+    i18n::t("tui.alarms.actions_hint")
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AlarmsTab {
@@ -36,8 +38,8 @@ pub enum AlarmsTab {
 impl AlarmsTab {
     pub fn label(self) -> &'static str {
         match self {
-            AlarmsTab::Incidents => "Incidencias",
-            AlarmsTab::Rules => "Reglas",
+            AlarmsTab::Incidents => i18n::t("tui.alarms.tab_incidents"),
+            AlarmsTab::Rules => i18n::t("tui.alarms.tab_rules"),
         }
     }
 }
@@ -53,8 +55,8 @@ impl AlarmField {
 
     pub fn label(self) -> &'static str {
         match self {
-            AlarmField::Rule => "Regla",
-            AlarmField::Status => "Estado",
+            AlarmField::Rule => i18n::t("tui.alarms.field_rule"),
+            AlarmField::Status => i18n::t("tui.alarms.field_status"),
         }
     }
 
@@ -77,7 +79,7 @@ impl AlarmFilters {
         match field {
             AlarmField::Rule => {
                 if self.rule.is_empty() {
-                    "todas".to_string()
+                    i18n::t("tui.alarms.all_rules").to_string()
                 } else {
                     self.rule.clone()
                 }
@@ -230,7 +232,7 @@ impl AlarmsState {
     }
 
     fn disabled_action(&mut self) -> ScreenOutcome {
-        self.message = Some(ACTIONS_HINT.to_string());
+        self.message = Some(actions_hint().to_string());
         ScreenOutcome::handled()
     }
 
@@ -436,10 +438,10 @@ pub fn series_peak(points: &[sql_audit_desktop::api::SeriesPoint]) -> i64 {
 
 fn status_label(status: &str) -> String {
     match status {
-        "open" => "abierta".to_string(),
-        "ack" | "acknowledged" => "reconocida".to_string(),
-        "resolved" => "resuelta".to_string(),
-        "" => "sin estado".to_string(),
+        "open" => i18n::t("tui.alarms.status_open").to_string(),
+        "ack" | "acknowledged" => i18n::t("tui.alarms.status_ack").to_string(),
+        "resolved" => i18n::t("tui.alarms.status_resolved").to_string(),
+        "" => i18n::t("tui.alarms.status_none").to_string(),
         other => other.to_string(),
     }
 }
@@ -472,7 +474,7 @@ fn severity_label(events: &[Event]) -> String {
 fn value_lines(title: &str, values: &[ValueCount]) -> Vec<Line<'static>> {
     let mut lines = vec![section(title)];
     if values.is_empty() {
-        lines.push(muted("  sin datos"));
+        lines.push(muted(format!("  {}", i18n::t("tui.alarms.no_data"))));
     }
     for value in values.iter().take(6) {
         lines.push(Line::from(format!(
@@ -486,9 +488,9 @@ fn value_lines(title: &str, values: &[ValueCount]) -> Vec<Line<'static>> {
 
 fn incident_detail_lines(state: &AlarmsState, theme: UiTheme) -> Vec<Line<'static>> {
     match &state.detail {
-        Load::Loading => vec![muted("Cargando detalle de la incidencia…")],
+        Load::Loading => vec![muted(i18n::t("tui.alarms.detail_loading"))],
         Load::Error(message) => vec![Line::from(Span::styled(
-            format!("No se pudo cargar el detalle: {message}"),
+            i18n::t_fmt("tui.alarms.detail_error", &[("message", message)]),
             theme.error(),
         ))],
         Load::Ready(data) => {
@@ -510,56 +512,73 @@ fn incident_detail_lines(state: &AlarmsState, theme: UiTheme) -> Vec<Line<'stati
                         status_style(theme, &incident.status),
                     ),
                 ]),
-                kv("Grupo", &incident.group_key),
-                kv("Severidad", severity_label(&data.events.items)),
+                kv(i18n::t("tui.alarms.detail_group"), &incident.group_key),
                 kv(
-                    "Ventana",
+                    i18n::t("tui.alarms.detail_severity"),
+                    severity_label(&data.events.items),
+                ),
+                kv(
+                    i18n::t("tui.alarms.detail_window"),
                     format::format_threshold(rule.threshold, rule.window_seconds),
                 ),
                 kv(
-                    "Pico",
-                    format!("{}/min", series_peak(&data.breakdown.series.points)),
+                    i18n::t("tui.alarms.detail_peak"),
+                    format!(
+                        "{}/min",
+                        series_peak(&data.breakdown.series.points)
+                    ),
                 ),
                 kv(
-                    "Notificada",
+                    i18n::t("tui.alarms.detail_notified"),
                     data.detail
                         .notified_at
                         .clone()
                         .map(|at| format::format_exact(&at))
-                        .unwrap_or_else(|| "sin notificar".to_string()),
+                        .unwrap_or_else(|| i18n::t("tui.alarms.not_notified").to_string()),
                 ),
-                kv("Notas", data.detail.notes.len().to_string()),
-                Line::from(Span::styled(ACTIONS_HINT.to_string(), theme.warn())),
                 kv(
-                    "Apertura",
+                    i18n::t("tui.alarms.detail_notes"),
+                    data.detail.notes.len().to_string(),
+                ),
+                Line::from(Span::styled(actions_hint().to_string(), theme.warn())),
+                kv(
+                    i18n::t("tui.alarms.detail_opened"),
                     incident
                         .opened_at
                         .as_deref()
                         .map(format::format_exact)
                         .unwrap_or_else(|| "—".to_string()),
                 ),
-                section("ACTIVIDAD"),
+                section(i18n::t("tui.alarms.section_activity")),
             ];
             if data.detail.activity.is_empty() {
-                lines.push(muted("  sin actividad registrada"));
+                lines.push(muted(format!(
+                    "  {}",
+                    i18n::t("tui.alarms.no_activity")
+                )));
             }
             for step in &data.detail.activity {
                 let verb = match step.kind.as_str() {
-                    "opened" => "abierta",
-                    "acknowledged" => "reconocida",
-                    "resolved" => "resuelta",
+                    "opened" => i18n::t("tui.alarms.activity_opened"),
+                    "acknowledged" => i18n::t("tui.alarms.activity_acknowledged"),
+                    "resolved" => i18n::t("tui.alarms.activity_resolved"),
                     other => other,
                 };
-                lines.push(Line::from(format!(
-                    "  {} · {} por {}",
-                    format::format_exact(&step.at),
-                    verb,
-                    step.by.as_deref().unwrap_or("—"),
+                lines.push(Line::from(i18n::t_fmt(
+                    "tui.alarms.activity_step",
+                    &[
+                        ("at", &format::format_exact(&step.at)),
+                        ("verb", verb),
+                        ("by", step.by.as_deref().unwrap_or("—")),
+                    ],
                 )));
             }
-            lines.push(section("NOTAS"));
+            lines.push(section(i18n::t("tui.alarms.section_notes")));
             if data.detail.notes.is_empty() {
-                lines.push(muted("  sin notas"));
+                lines.push(muted(format!(
+                    "  {}",
+                    i18n::t("tui.alarms.no_notes")
+                )));
             }
             for note in &data.detail.notes {
                 lines.push(Line::from(format!(
@@ -569,22 +588,34 @@ fn incident_detail_lines(state: &AlarmsState, theme: UiTheme) -> Vec<Line<'stati
                 )));
                 lines.push(Line::from(format!("    {}", note.text)));
             }
-            lines.push(section("TOPS"));
-            lines.extend(value_lines("Acciones", &data.breakdown.tops.actions));
-            lines.extend(value_lines("Objetos", &data.breakdown.tops.objects));
+            lines.push(section(i18n::t("tui.alarms.section_tops")));
             lines.extend(value_lines(
-                "Bases de datos",
+                i18n::t("tui.alarms.tops_actions"),
+                &data.breakdown.tops.actions,
+            ));
+            lines.extend(value_lines(
+                i18n::t("tui.alarms.tops_objects"),
+                &data.breakdown.tops.objects,
+            ));
+            lines.extend(value_lines(
+                i18n::t("tui.alarms.tops_databases"),
                 &data.breakdown.tops.databases,
             ));
-            lines.extend(value_lines("Principales", &data.breakdown.tops.principals));
-            lines.push(section("EVENTOS RELACIONADOS"));
+            lines.extend(value_lines(
+                i18n::t("tui.alarms.tops_principals"),
+                &data.breakdown.tops.principals,
+            ));
+            lines.push(section(i18n::t("tui.alarms.section_related")));
             lines.push(muted(super::related_page_line(
                 data.events.offset,
                 INCIDENT_EVENTS_PAGE,
                 data.events.total,
             )));
             if data.events.items.is_empty() {
-                lines.push(muted("  sin eventos relacionados"));
+                lines.push(muted(format!(
+                    "  {}",
+                    i18n::t("tui.alarms.no_related_events")
+                )));
             }
             for event in data.events.items.iter().take(20) {
                 lines.push(Line::from(format!(
@@ -595,7 +626,7 @@ fn incident_detail_lines(state: &AlarmsState, theme: UiTheme) -> Vec<Line<'stati
                     event.database_name.clone().unwrap_or_else(|| "—".into()),
                 )));
             }
-            lines.push(hints(&[("n/p", "página de eventos")]));
+            lines.push(hints(&[("n/p", i18n::t("tui.alarms.hint_related_page"))]));
             lines
         }
     }
@@ -603,30 +634,46 @@ fn incident_detail_lines(state: &AlarmsState, theme: UiTheme) -> Vec<Line<'stati
 
 fn rule_detail_lines(state: &AlarmsState) -> Vec<Line<'static>> {
     let Some(rule) = state.selected_rule() else {
-        return vec![muted("Sin regla seleccionada.")];
+        return vec![muted(i18n::t("tui.alarms.no_rule_selected"))];
     };
     let mut lines = vec![
         Line::from(Span::styled(
             rule.name.clone(),
             Style::default().add_modifier(Modifier::BOLD),
         )),
-        kv("Id", &rule.id),
-        kv("Habilitada", if rule.enabled { "sí" } else { "no" }),
+        kv(i18n::t("tui.alarms.rule_id"), &rule.id),
         kv(
-            "Umbral",
+            i18n::t("tui.alarms.rule_enabled"),
+            i18n::t(if rule.enabled {
+                "tui.common.yes"
+            } else {
+                "tui.common.no"
+            }),
+        ),
+        kv(
+            i18n::t("tui.alarms.rule_threshold"),
             format::format_threshold(rule.threshold, rule.window_seconds),
         ),
-        kv("Silencio", format!("{} min", rule.silence_minutes)),
-        kv("Agrupar por", rule.group_by.join(", ")),
-        kv("Canal", &rule.notify_channel),
-        section("FILTRO"),
+        kv(
+            i18n::t("tui.alarms.rule_silence"),
+            format!("{} min", rule.silence_minutes),
+        ),
+        kv(
+            i18n::t("tui.alarms.rule_group_by"),
+            rule.group_by.join(", "),
+        ),
+        kv(i18n::t("tui.alarms.rule_channel"), &rule.notify_channel),
+        section(i18n::t("tui.alarms.section_filter")),
         muted(format::pretty_raw_json(
             &serde_json::to_string(&rule.filter.0).unwrap_or_default(),
         )),
-        section("CANALES"),
+        section(i18n::t("tui.alarms.section_channels")),
     ];
     if rule.channels.is_empty() {
-        lines.push(muted("  solo registro"));
+        lines.push(muted(format!(
+            "  {}",
+            i18n::t("tui.alarms.log_only_channel")
+        )));
     }
     for channel in &rule.channels {
         lines.push(Line::from(format!("  {} · {}", channel.name, channel.kind)));
@@ -659,10 +706,10 @@ fn filters_lines(state: &AlarmsState, theme: UiTheme) -> Vec<Line<'static>> {
     vec![
         Line::from(spans),
         hints(&[
-            ("Tab", "foco"),
-            ("/", "filtrar"),
-            ("t", "pestaña"),
-            ("Enter", "detalle"),
+            ("Tab", i18n::t("tui.alarms.hint_focus")),
+            ("/", i18n::t("tui.alarms.hint_filter")),
+            ("t", i18n::t("tui.alarms.hint_tab")),
+            ("Enter", i18n::t("tui.alarms.hint_detail")),
         ]),
     ]
 }
@@ -677,7 +724,10 @@ pub fn render(
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme.title())
-        .title(Span::styled(" Alarmas ", theme.title()));
+        .title(Span::styled(
+            format!(" {} ", i18n::t("tui.alarms.title")),
+            theme.title(),
+        ));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 {
@@ -708,7 +758,7 @@ pub fn render(
                 Style::default()
             },
         ),
-        Span::raw("  (t cambia)"),
+        Span::raw(i18n::t("tui.alarms.tabs_switch_hint")),
     ]);
     frame.render_widget(Paragraph::new(tabs), rows[0]);
 
@@ -727,7 +777,10 @@ pub fn render(
                     } else {
                         Style::default()
                     })
-                    .title(" filtros "),
+                    .title(format!(
+                        " {} ",
+                        i18n::t("tui.alarms.filters_title")
+                    )),
             ),
         rows[1],
     );
@@ -743,19 +796,22 @@ pub fn render(
         |_| empty,
         match state.tab {
             AlarmsTab::Incidents => super::empty_lines(
-                "Sin incidencias para estos filtros.",
-                "Cambia la regla o el estado, o espera a que salte una alarma.",
+                i18n::t("tui.alarms.empty_incidents"),
+                i18n::t("tui.alarms.empty_incidents_hint"),
             ),
             AlarmsTab::Rules => super::empty_lines(
-                "Sin reglas de alarma.",
-                "Crea reglas en la consola de escritorio; aparecerán aquí.",
+                i18n::t("tui.alarms.empty_rules"),
+                i18n::t("tui.alarms.empty_rules_hint"),
             ),
         },
     ) {
         frame.render_widget(
             Paragraph::new(lines)
                 .wrap(Wrap { trim: true })
-                .block(Block::default().borders(Borders::ALL).title(" alarmas ")),
+                .block(Block::default().borders(Borders::ALL).title(format!(
+                    " {} ",
+                    i18n::t("tui.alarms.block_title")
+                ))),
             rows[2],
         );
         return;
@@ -774,8 +830,14 @@ pub fn render(
 
     match state.tab {
         AlarmsTab::Incidents => {
-            let header = Row::new(vec!["regla", "estado", "eventos", "abierta", "último"])
-                .style(Style::default().add_modifier(Modifier::BOLD));
+            let header = Row::new(vec![
+                i18n::t("tui.alarms.col_rule"),
+                i18n::t("tui.alarms.col_status"),
+                i18n::t("tui.alarms.col_events"),
+                i18n::t("tui.alarms.col_opened"),
+                i18n::t("tui.alarms.col_last"),
+            ])
+            .style(Style::default().add_modifier(Modifier::BOLD));
             let rows_data: Vec<Row> = state
                 .filtered_incidents()
                 .iter()
@@ -825,16 +887,25 @@ pub fn render(
                             Style::default()
                         })
                         .title(format!(
-                            " incidencias · {} ",
-                            state.filtered_incidents().len()
+                            " {} ",
+                            i18n::t_fmt(
+                                "tui.alarms.incidents_title",
+                                &[("count", &state.filtered_incidents().len().to_string())],
+                            )
                         )),
                 ),
                 body[0],
             );
         }
         AlarmsTab::Rules => {
-            let header = Row::new(vec!["regla", "activa", "umbral", "silencio", "canales"])
-                .style(Style::default().add_modifier(Modifier::BOLD));
+            let header = Row::new(vec![
+                i18n::t("tui.alarms.col_rule"),
+                i18n::t("tui.alarms.col_active"),
+                i18n::t("tui.alarms.col_threshold"),
+                i18n::t("tui.alarms.col_silence"),
+                i18n::t("tui.alarms.col_channels"),
+            ])
+            .style(Style::default().add_modifier(Modifier::BOLD));
             let rows_data: Vec<Row> = state
                 .filtered_rules()
                 .iter()
@@ -847,7 +918,12 @@ pub fn render(
                     };
                     Row::new(vec![
                         rule.name.clone(),
-                        if rule.enabled { "sí" } else { "no" }.to_string(),
+                        i18n::t(if rule.enabled {
+                            "tui.common.yes"
+                        } else {
+                            "tui.common.no"
+                        })
+                        .to_string(),
                         format::format_threshold(rule.threshold, rule.window_seconds),
                         format!("{} min", rule.silence_minutes),
                         rule.channels.len().to_string(),
@@ -875,7 +951,13 @@ pub fn render(
                         } else {
                             Style::default()
                         })
-                        .title(format!(" reglas · {} ", state.filtered_rules().len())),
+                        .title(format!(
+                            " {} ",
+                            i18n::t_fmt(
+                                "tui.alarms.rules_title",
+                                &[("count", &state.filtered_rules().len().to_string())],
+                            )
+                        )),
                 ),
                 body[0],
             );
@@ -899,7 +981,10 @@ pub fn render(
                         } else {
                             Style::default()
                         })
-                        .title(" detalle "),
+                        .title(format!(
+                            " {} ",
+                            i18n::t("tui.alarms.detail_title")
+                        )),
                 ),
             body[1],
         );
@@ -1171,11 +1256,11 @@ mod tests {
             state.message = None;
             let outcome = state.apply(Action::Char(key));
             assert!(outcome.handled);
-            assert_eq!(state.message.as_deref(), Some(ACTIONS_HINT));
+            assert_eq!(state.message.as_deref(), Some(actions_hint()));
         }
         // Outside the detail, n is the (disabled) note action too.
         state.apply(Action::Char('n'));
-        assert_eq!(state.message.as_deref(), Some(ACTIONS_HINT));
+        assert_eq!(state.message.as_deref(), Some(actions_hint()));
     }
 
     #[test]

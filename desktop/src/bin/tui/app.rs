@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use sql_audit_desktop::api::{EventsResponse, IncidentDetail, LogsResponse, Overview};
+use sql_audit_desktop::i18n;
 
 use crate::screens::agents::{AgentsData, AgentsState};
 use crate::screens::alarms::{AlarmDetailData, AlarmsData, AlarmsState};
@@ -39,10 +40,10 @@ impl Screen {
 
     pub fn label(self) -> &'static str {
         match self {
-            Screen::Panel => "Panel",
-            Screen::AuditLog => "Audit log",
-            Screen::Alarms => "Alarmas",
-            Screen::Agents => "Agentes",
+            Screen::Panel => i18n::t("tui.screen.panel"),
+            Screen::AuditLog => i18n::t("tui.screen.audit_log"),
+            Screen::Alarms => i18n::t("tui.screen.alarms"),
+            Screen::Agents => i18n::t("tui.screen.agents"),
         }
     }
 
@@ -151,6 +152,8 @@ pub enum Action {
     Char(char),
     /// Left/right: cycle a choice field (false = previous, true = next).
     Cycle(bool),
+    /// Toggle the interface language between Spanish and English.
+    ToggleLanguage,
     None,
 }
 
@@ -160,6 +163,7 @@ pub fn key_to_action(key: KeyEvent, mode: Mode) -> Action {
     match mode {
         Mode::Help => match key.code {
             KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => Action::Close,
+            KeyCode::Char('L') => Action::ToggleLanguage,
             _ => Action::None,
         },
         Mode::ConfirmQuit => match key.code {
@@ -195,6 +199,7 @@ pub fn key_to_action(key: KeyEvent, mode: Mode) -> Action {
                 '/' => Action::Filter,
                 'r' => Action::Refresh,
                 '?' => Action::Help,
+                'L' => Action::ToggleLanguage,
                 'q' => Action::Quit,
                 other => Action::Char(other),
             },
@@ -275,6 +280,7 @@ pub enum ScreenData {
 pub struct MainEffect {
     pub refresh: bool,
     pub quit: bool,
+    pub toggle_language: bool,
     pub tasks: Vec<MainTask>,
 }
 
@@ -302,7 +308,7 @@ pub struct MainState {
     pub last_refresh: Option<DateTime<Utc>>,
     pub refresh_interval: Duration,
     pub quit: bool,
-    /// A request is in flight: the status bar says "cargando…".
+    /// A request is in flight: the status bar shows the loading hint.
     pub loading: bool,
     pub screens: ScreenStates,
     /// Agent logs view; while open it owns the keyboard.
@@ -422,7 +428,7 @@ impl MainState {
     }
 
     /// Marks the data a request is about to replace as loading, so the event
-    /// loop can draw "Cargando…" before the synchronous request blocks.
+    /// loop can draw the loading label before the synchronous request blocks.
     pub fn begin_load(&mut self, request: &LoadRequest) {
         self.loading = true;
         match request {
@@ -648,6 +654,9 @@ impl MainState {
                 effect.tasks.push(MainTask::Load(self.refresh_request()));
             }
             Action::Help => self.help_open = true,
+            Action::ToggleLanguage => {
+                effect.toggle_language = true;
+            }
             Action::Quit => {
                 if self.mode() == Mode::Editing {
                     self.confirm_quit = true;
@@ -713,8 +722,10 @@ impl MainState {
                     self.mark_refreshed(now);
                 }
                 Err(message) => {
-                    self.screens.audit.message =
-                        Some(format!("No se pudo abrir la incidencia: {message}"));
+                    self.screens.audit.message = Some(i18n::t_fmt(
+                        "tui.app.incident_open_failed",
+                        &[("message", &message)],
+                    ));
                 }
             },
         }
@@ -741,13 +752,16 @@ impl MainState {
 
     pub fn freshness(&self, now: DateTime<Utc>) -> String {
         match self.last_refresh {
-            None => "sin datos".to_string(),
+            None => i18n::t("tui.app.freshness_no_data").to_string(),
             Some(last) => {
                 let seconds = now.signed_duration_since(last).num_seconds().max(0);
                 if seconds < 5 {
-                    "ahora".to_string()
+                    i18n::t("tui.app.freshness_now").to_string()
                 } else {
-                    format!("hace {seconds} s")
+                    i18n::t_fmt(
+                        "tui.app.freshness_seconds",
+                        &[("seconds", &seconds.to_string())],
+                    )
                 }
             }
         }
@@ -1162,5 +1176,21 @@ mod tests {
         state.apply_data(ScreenData::Alarms(Err("sin conexión".into())), now());
         assert_eq!(state.screens.alarms.load.error(), Some("sin conexión"));
         assert_eq!(state.counts.alarms, 0);
+    }
+
+    #[test]
+    fn uppercase_l_requests_a_language_toggle_without_clashing() {
+        assert_eq!(
+            key_to_action(key(KeyCode::Char('L')), Mode::Normal),
+            Action::ToggleLanguage
+        );
+        assert_eq!(
+            key_to_action(key(KeyCode::Char('l')), Mode::Normal),
+            Action::Char('l')
+        );
+        let mut state = MainState::new("conectado", NavCounts::default());
+        let effect = state.apply(Action::ToggleLanguage, now());
+        assert!(effect.toggle_language);
+        assert!(!effect.quit);
     }
 }

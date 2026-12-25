@@ -13,6 +13,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use sql_audit_desktop::api::{Filters, IncidentStatus};
+use sql_audit_desktop::i18n;
 
 use crate::ui::UiTheme;
 
@@ -212,10 +213,13 @@ pub fn state_lines<T>(
     empty: Vec<Line<'static>>,
 ) -> Option<Vec<Line<'static>>> {
     match load {
-        Load::Loading => Some(vec![Line::from("Cargando…")]),
+        Load::Loading => Some(vec![Line::from(i18n::t("tui.common.loading"))]),
         Load::Error(message) => Some(vec![
-            Line::from(format!("No se pudieron cargar los datos: {message}")),
-            Line::from("Pulsa r para reintentar."),
+            Line::from(i18n::t_fmt(
+                "tui.common.load_error",
+                &[("message", message)],
+            )),
+            Line::from(i18n::t("tui.common.retry_hint")),
         ]),
         Load::Ready(data) if is_empty(data) => Some(empty),
         Load::Ready(_) => None,
@@ -261,14 +265,14 @@ pub fn hints(parts: &[(&str, &str)]) -> Line<'static> {
     Line::from(spans)
 }
 
-/// Spanish label of an audit-health status.
+/// Localized label of an audit-health status.
 pub fn health_label(status: &str) -> String {
     match status.trim().to_ascii_lowercase().as_str() {
-        "" => "sin datos".to_string(),
-        "ok" => "correcto".to_string(),
-        "warn" | "warning" => "aviso".to_string(),
-        "critical" => "crítico".to_string(),
-        "offline" => "sin conexión".to_string(),
+        "" => i18n::t("tui.health.no_data").to_string(),
+        "ok" => i18n::t("tui.health.ok").to_string(),
+        "warn" | "warning" => i18n::t("tui.health.warn").to_string(),
+        "critical" => i18n::t("tui.health.critical").to_string(),
+        "offline" => i18n::t("tui.health.offline").to_string(),
         other => other.to_string(),
     }
 }
@@ -294,7 +298,7 @@ pub fn health_chip(theme: UiTheme, status: &str) -> Span<'static> {
 /// `n/p` paging hint for a detail pane with its own event page.
 pub fn related_page_line(offset: usize, limit: usize, total: i64) -> String {
     sql_audit_desktop::format::format_event_page(offset, limit, total)
-        .unwrap_or_else(|| "sin eventos relacionados".to_string())
+        .unwrap_or_else(|| i18n::t("tui.related.no_events").to_string())
 }
 
 #[cfg(test)]

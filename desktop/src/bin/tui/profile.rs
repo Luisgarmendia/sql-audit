@@ -4,6 +4,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use sql_audit_desktop::i18n::{self, Lang};
+
 /// What the user typed on the command line.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Cli {
@@ -22,13 +24,15 @@ pub struct Cli {
     pub print_config: bool,
     /// `--check-config`: probes the control plane and exits 0/1.
     pub check_config: bool,
+    /// `--lang es|en`: interface language override.
+    pub lang: Option<String>,
 }
 
 /// Parses `--url`, `--token-file` and `--insecure` (both `--flag value` and
 /// `--flag=value`). The program name is skipped.
 pub fn parse_args(args: &[String]) -> Result<Cli, String> {
     let mut cli = Cli::default();
-    let mut iter = args.iter().skip(1);
+    let mut iter = args.iter().skip(1).peekable();
     while let Some(arg) = iter.next() {
         if arg == "--insecure" {
             cli.insecure = true;
@@ -56,8 +60,26 @@ pub fn parse_args(args: &[String]) -> Result<Cli, String> {
             cli.incident = Some(required_value(arg, iter.next().map(String::as_str))?);
         } else if let Some(value) = arg.strip_prefix("--incident=") {
             cli.incident = Some(required_value("--incident", Some(value))?);
+        } else if arg == "--lang" {
+            if let Some(next) = iter.peek().copied() {
+                if !next.starts_with("--") {
+                    iter.next();
+                    let value = next.trim();
+                    if !value.is_empty() {
+                        cli.lang = Some(value.to_string());
+                    }
+                }
+            }
+        } else if let Some(value) = arg.strip_prefix("--lang=") {
+            let value = value.trim();
+            if !value.is_empty() {
+                cli.lang = Some(value.to_string());
+            }
         } else {
-            return Err(format!("opción desconocida: {arg}"));
+            return Err(i18n::t_fmt(
+                "tui.profile.unknown_option",
+                &[("arg", arg)],
+            ));
         }
     }
     Ok(cli)
@@ -69,7 +91,10 @@ fn required_value(flag: &str, value: Option<&str>) -> Result<String, String> {
         .filter(|value| !value.is_empty())
     {
         Some(value) => Ok(value.to_string()),
-        None => Err(format!("falta el valor de {flag}")),
+        None => Err(i18n::t_fmt(
+            "tui.profile.missing_value",
+            &[("flag", flag)],
+        )),
     }
 }
 
@@ -78,6 +103,7 @@ fn required_value(flag: &str, value: Option<&str>) -> Result<String, String> {
 pub struct ConnectionProfile {
     pub url: String,
     pub token: String,
+    pub lang: Option<Lang>,
 }
 
 impl std::fmt::Debug for ConnectionProfile {
@@ -86,6 +112,7 @@ impl std::fmt::Debug for ConnectionProfile {
             .debug_struct("ConnectionProfile")
             .field("url", &self.url)
             .field("token", &masked_token(&self.token))
+            .field("lang", &self.lang)
             .finish()
     }
 }
@@ -95,6 +122,7 @@ impl ConnectionProfile {
         Self {
             url: normalize_url(&url.into()),
             token: token.into().trim().to_string(),
+            lang: None,
         }
     }
 
@@ -120,7 +148,7 @@ pub fn normalize_url(raw: &str) -> String {
 /// What is shown wherever the token would otherwise appear.
 pub fn masked_token(token: &str) -> &'static str {
     if token.trim().is_empty() {
-        "(sin token)"
+        i18n::t("tui.profile.no_token")
     } else {
         "••••••"
     }
@@ -131,6 +159,7 @@ pub fn masked_token(token: &str) -> &'static str {
 pub fn parse_profile(text: &str) -> ConnectionProfile {
     let mut url = String::new();
     let mut token = String::new();
+    let mut lang = None;
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -142,15 +171,20 @@ pub fn parse_profile(text: &str) -> ConnectionProfile {
         match key.trim() {
             "url" => url = normalize_url(value),
             "token" => token = value.trim().to_string(),
+            "lang" => lang = Lang::parse(value),
             _ => {}
         }
     }
-    ConnectionProfile { url, token }
+    ConnectionProfile { url, token, lang }
 }
 
 /// Contents written to the profile file. Callers never print this.
 pub fn profile_contents(profile: &ConnectionProfile) -> String {
-    format!("url={}\ntoken={}\n", profile.url, profile.token)
+    let mut contents = format!("url={}\ntoken={}\n", profile.url, profile.token);
+    if let Some(lang) = profile.lang {
+        contents.push_str(&format!("lang={}\n", lang.as_str()));
+    }
+    contents
 }
 
 /// Platform-specific profile location.
@@ -189,14 +223,34 @@ pub fn profile_path_from_env() -> Option<PathBuf> {
     profile_path_for(platform, home.as_deref(), appdata.as_deref())
 }
 
+/// Resolves the interface language from flag, environment and saved profile.
+pub fn resolve_language(
+    cli: &Cli,
+    env: Option<&str>,
+    profile: Option<&ConnectionProfile>,
+) -> Lang {
+    let saved = profile.and_then(|profile| profile.lang).map(Lang::as_str);
+    i18n::resolve(cli.lang.as_deref(), env, saved)
+}
+
+/// Persists the language in `tui.conf`, keeping the saved connection keys.
+pub fn save_language(path: &Path, lang: Lang) -> Result<(), String> {
+    let mut profile = match load_profile(path)? {
+        Some(profile) => profile,
+        None => ConnectionProfile::new("", ""),
+    };
+    profile.lang = Some(lang);
+    save_profile(path, &profile)
+}
+
 /// Reads the profile; a missing file is `None`, a broken one is an error.
 pub fn load_profile(path: &Path) -> Result<Option<ConnectionProfile>, String> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(parse_profile(&text))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!(
-            "no se pudo leer el perfil {}: {error}",
-            path.display()
+        Err(error) => Err(i18n::t_fmt(
+            "tui.profile.load_error",
+            &[("path", &path.display().to_string()), ("error", &error.to_string())],
         )),
     }
 }
@@ -205,9 +259,9 @@ pub fn load_profile(path: &Path) -> Result<Option<ConnectionProfile>, String> {
 pub fn save_profile(path: &Path, profile: &ConnectionProfile) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| {
-            format!(
-                "no se pudo crear la carpeta del perfil {}: {error}",
-                parent.display()
+            i18n::t_fmt(
+                "tui.profile.create_dir_error",
+                &[("path", &parent.display().to_string()), ("error", &error.to_string())],
             )
         })?;
     }
@@ -224,26 +278,45 @@ pub fn write_private(path: &Path, contents: &str) -> Result<(), String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options
-        .open(path)
-        .map_err(|error| format!("no se pudo escribir {}: {error}", path.display()))?;
+    let mut file = options.open(path).map_err(|error| {
+        i18n::t_fmt(
+            "tui.profile.write_error",
+            &[("path", &path.display().to_string()), ("error", &error.to_string())],
+        )
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         file.set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(|error| format!("no se pudo proteger {}: {error}", path.display()))?;
+            .map_err(|error| {
+                i18n::t_fmt(
+                    "tui.profile.protect_error",
+                    &[("path", &path.display().to_string()), ("error", &error.to_string())],
+                )
+            })?;
     }
-    file.write_all(contents.as_bytes())
-        .map_err(|error| format!("no se pudo escribir {}: {error}", path.display()))
+    file.write_all(contents.as_bytes()).map_err(|error| {
+        i18n::t_fmt(
+            "tui.profile.write_error",
+            &[("path", &path.display().to_string()), ("error", &error.to_string())],
+        )
+    })
 }
 
 /// Reads a token file, trimming whitespace. The value is never printed.
 pub fn read_token_file(path: &Path) -> Result<String, String> {
-    let token = fs::read_to_string(path)
-        .map_err(|error| format!("no se pudo leer el token {}: {error}", path.display()))?;
+    let token = fs::read_to_string(path).map_err(|error| {
+        i18n::t_fmt(
+            "tui.profile.token_read_error",
+            &[("path", &path.display().to_string()), ("error", &error.to_string())],
+        )
+    })?;
     let token = token.trim().to_string();
     if token.is_empty() {
-        return Err(format!("el token de {} está vacío", path.display()));
+        return Err(i18n::t_fmt(
+            "tui.profile.token_empty",
+            &[("path", &path.display().to_string())],
+        ));
     }
     Ok(token)
 }
@@ -508,6 +581,113 @@ mod tests {
         }
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(load_profile(&path).unwrap(), None);
+    }
+
+    #[test]
+    fn parses_the_language_flag() {
+        let cli = parse_args(&args(&["--lang", "en"])).unwrap();
+        assert_eq!(cli.lang.as_deref(), Some("en"));
+        let cli = parse_args(&args(&["--lang=es"])).unwrap();
+        assert_eq!(cli.lang.as_deref(), Some("es"));
+        let cli = parse_args(&args(&["--lang=fr"])).unwrap();
+        assert_eq!(cli.lang.as_deref(), Some("fr"));
+        assert_eq!(parse_args(&args(&["--lang"])).unwrap().lang, None);
+        let cli = parse_args(&args(&["--lang", "--url", "http://cp:8080"])).unwrap();
+        assert_eq!(cli.lang, None);
+        assert_eq!(cli.url.as_deref(), Some("http://cp:8080"));
+    }
+
+    #[test]
+    fn profile_lang_round_trips_preserving_url_and_token() {
+        let text = "# perfil\nurl=http://cp:8080\ntoken=secreto\nlang=en\nunknown=1\n";
+        let profile = parse_profile(text);
+        assert_eq!(profile.url, "http://cp:8080");
+        assert_eq!(profile.token, "secreto");
+        assert_eq!(profile.lang, Some(Lang::En));
+        let contents = profile_contents(&profile);
+        assert!(contents.contains("url=http://cp:8080"), "{contents}");
+        assert!(contents.contains("token=secreto"), "{contents}");
+        assert!(contents.contains("lang=en"), "{contents}");
+        assert_eq!(parse_profile(&contents).lang, Some(Lang::En));
+        assert_eq!(parse_profile("lang=fr\nurl=http://cp").lang, None);
+    }
+
+    #[test]
+    fn resolution_prefers_flag_then_env_then_profile_then_default() {
+        let profile = ConnectionProfile {
+            lang: Some(Lang::En),
+            ..ConnectionProfile::new("http://cp", "token")
+        };
+        let cli = |lang: Option<&str>| Cli {
+            lang: lang.map(str::to_string),
+            ..Cli::default()
+        };
+        assert_eq!(
+            resolve_language(&cli(Some("es")), Some("en"), Some(&profile)),
+            Lang::Es
+        );
+        assert_eq!(
+            resolve_language(&cli(None), Some("es"), Some(&profile)),
+            Lang::Es
+        );
+        assert_eq!(
+            resolve_language(&cli(None), Some("en"), Some(&profile)),
+            Lang::En
+        );
+        assert_eq!(
+            resolve_language(&cli(None), None, Some(&profile)),
+            Lang::En
+        );
+        assert_eq!(resolve_language(&cli(None), None, None), Lang::Es);
+        assert_eq!(
+            resolve_language(&cli(Some("fr")), Some("en"), Some(&profile)),
+            Lang::En
+        );
+        assert_eq!(
+            resolve_language(&cli(Some("fr")), Some("fr"), Some(&profile)),
+            Lang::En
+        );
+        assert_eq!(
+            resolve_language(&cli(Some("fr")), Some("fr"), None),
+            Lang::Es
+        );
+    }
+
+    #[test]
+    fn save_language_preserves_the_connection_and_sets_owner_only_mode() {
+        let dir = std::env::temp_dir().join(format!(
+            "sqlaudit-tui-lang-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let path = dir.join("tui.conf");
+        let profile = ConnectionProfile {
+            lang: Some(Lang::Es),
+            ..ConnectionProfile::new("http://cp:8080", "secreto")
+        };
+        save_profile(&path, &profile).unwrap();
+        save_language(&path, Lang::En).unwrap();
+        let loaded = load_profile(&path).unwrap().unwrap();
+        assert_eq!(loaded.url, "http://cp:8080");
+        assert_eq!(loaded.token, "secreto");
+        assert_eq!(loaded.lang, Some(Lang::En));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        fs::remove_dir_all(&dir).unwrap();
+
+        let fresh_dir = std::env::temp_dir().join(format!(
+            "sqlaudit-tui-lang-fresh-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let fresh = fresh_dir.join("tui.conf");
+        save_language(&fresh, Lang::En).unwrap();
+        assert_eq!(load_profile(&fresh).unwrap().unwrap().lang, Some(Lang::En));
+        fs::remove_dir_all(&fresh_dir).unwrap();
     }
 
     #[test]

@@ -29,6 +29,7 @@ use app::{MainState, MainTask, NavCounts, Screen};
 use connection::{ConnectionEvent, ConnectionForm, ProbeStatus};
 use screens::audit::Osc52Support;
 use sql_audit_desktop::api::{self, Overview, TlsConfig};
+use sql_audit_desktop::i18n::{self, Lang};
 use sql_audit_desktop::relaunch_after_update;
 
 type Tui = Terminal<CrosstermBackend<Stdout>>;
@@ -62,7 +63,7 @@ struct StartOptions {
 fn start_options(cli: &profile::Cli) -> Result<StartOptions, String> {
     let view = match cli.view.as_deref() {
         Some(value) => Some(Screen::from_name(value).ok_or_else(|| {
-            format!("vista desconocida: {value} (usa panel, audit, alarms o agents)")
+            i18n::t_fmt("tui.main.unknown_view", &[("value", value)])
         })?),
         None => None,
     };
@@ -72,14 +73,55 @@ fn start_options(cli: &profile::Cli) -> Result<StartOptions, String> {
     })
 }
 
+/// Sets the process locale without touching the desktop `lang.txt` file.
+fn apply_language(lang: Lang) {
+    let args = vec![
+        "sqlaudit-tui".to_string(),
+        "--lang".to_string(),
+        lang.as_str().to_string(),
+    ];
+    i18n::init(&args);
+}
+
+fn toggle_language(profile_path: Option<&std::path::Path>) -> Lang {
+    let next = i18n::current().other();
+    apply_language(next);
+    if let Some(path) = profile_path {
+        let _ = profile::save_language(path, next);
+    }
+    next
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
     if let Some(helper) = relaunch_after_update::parse_helper_args(&args)? {
         return relaunch_after_update::run_helper(&helper);
     }
+    let profile_path = profile::profile_path_from_env();
+    let env_lang = std::env::var("SQLAUDIT_LANG").ok();
+    let raw_flag = i18n::flag_value(&args);
+    apply_language(i18n::resolve(
+        raw_flag.as_deref(),
+        env_lang.as_deref(),
+        None,
+    ));
+    let saved = match &profile_path {
+        Some(path) => profile::load_profile(path)?,
+        None => None,
+    };
+    apply_language(i18n::resolve(
+        raw_flag.as_deref(),
+        env_lang.as_deref(),
+        saved
+            .as_ref()
+            .and_then(|profile| profile.lang)
+            .map(Lang::as_str),
+    ));
     let cli = profile::parse_args(&args)?;
+    let lang = profile::resolve_language(&cli, env_lang.as_deref(), saved.as_ref());
+    apply_language(lang);
     if cli.help {
-        print!("{}", automation::USAGE);
+        print!("{}", automation::usage());
         return Ok(());
     }
     if cli.version {
@@ -87,11 +129,6 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let start = start_options(&cli)?;
-    let profile_path = profile::profile_path_from_env();
-    let saved = match &profile_path {
-        Some(path) => profile::load_profile(path)?,
-        None => None,
-    };
     let settings = profile::resolve_settings(
         &cli,
         std::env::var("SQLAUDIT_URL").ok(),
@@ -118,7 +155,8 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    let effective = profile::ConnectionProfile::new(&settings.url, &settings.token);
+    let mut effective = profile::ConnectionProfile::new(&settings.url, &settings.token);
+    effective.lang = saved.as_ref().and_then(|profile| profile.lang);
     let mut form = ConnectionForm::new(Some(&effective));
     if saved.is_none() {
         form.save = !effective.is_complete();
@@ -170,10 +208,10 @@ fn osc52_support() -> Osc52Support {
 }
 
 fn state_from_overview(settings: &profile::Settings, overview: &Overview) -> MainState {
-    let connection = format!(
-        "conectado a {} · {}",
-        settings.url,
-        api::control_plane_version_line(overview.version.as_deref())
+    let version = api::control_plane_version_line(overview.version.as_deref());
+    let connection = i18n::t_fmt(
+        "tui.main.connected",
+        &[("url", &settings.url), ("version", &version)],
     );
     let mut state = MainState::new(connection, NavCounts::from_overview(overview));
     state.screens.audit.console_url = screens::audit::console_base(&settings.url);
@@ -189,7 +227,9 @@ fn draw_main(terminal: &mut Tui, theme: ui::UiTheme, state: &MainState) -> Resul
     terminal
         .draw(|frame| ui::draw(frame, ui::View::Main(state), theme))
         .map(|_| ())
-        .map_err(|error| format!("no se pudo dibujar: {error}"))
+        .map_err(|error| {
+            i18n::t_fmt("tui.main.draw_failed", &[("error", &error.to_string())])
+        })
 }
 
 fn draw_connection(
@@ -200,7 +240,9 @@ fn draw_connection(
     terminal
         .draw(|frame| ui::draw(frame, ui::View::Connection(form), theme))
         .map(|_| ())
-        .map_err(|error| format!("no se pudo dibujar: {error}"))
+        .map_err(|error| {
+            i18n::t_fmt("tui.main.draw_failed", &[("error", &error.to_string())])
+        })
 }
 
 /// Runs the network and clipboard tasks queued by the pure state. With a
@@ -247,7 +289,9 @@ fn event_loop(terminal: &mut Tui, theme: ui::UiTheme, mut runtime: Runtime) -> R
         }
 
         let timeout = Duration::from_millis(250);
-        if !event::poll(timeout).map_err(|error| format!("no se pudo leer la terminal: {error}"))? {
+        if !event::poll(timeout)
+            .map_err(|error| i18n::t_fmt("tui.main.terminal_read_failed", &[("error", &error.to_string())]))?
+        {
             let now = Utc::now();
             let due = match &runtime.session {
                 Session::Main(state) => state.refresh_due(now) && state.mode() == app::Mode::Normal,
@@ -269,10 +313,14 @@ fn event_loop(terminal: &mut Tui, theme: ui::UiTheme, mut runtime: Runtime) -> R
             continue;
         }
 
-        match event::read().map_err(|error| format!("no se pudo leer la terminal: {error}"))? {
+        match event::read()
+            .map_err(|error| i18n::t_fmt("tui.main.terminal_read_failed", &[("error", &error.to_string())]))?
+        {
             Event::Resize(width, height) => terminal
                 .resize(ratatui::layout::Rect::new(0, 0, width, height))
-                .map_err(|error| format!("no se pudo redimensionar: {error}"))?,
+                .map_err(|error| {
+                    i18n::t_fmt("tui.main.resize_failed", &[("error", &error.to_string())])
+                })?,
             Event::Key(key)
                 if key.kind != KeyEventKind::Release
                     && handle_key(terminal, theme, &mut runtime, key)? =>
@@ -303,7 +351,7 @@ fn handle_key(
                 form.url = profile::normalize_url(&form.url);
                 if form.url.is_empty() || form.token.is_empty() {
                     form.status = Some(ProbeStatus::Error(
-                        "Escribe la URL y el token para probar.".to_string(),
+                        i18n::t("tui.main.probe_missing_fields").to_string(),
                     ));
                     return Ok(false);
                 }
@@ -337,6 +385,9 @@ fn handle_key(
             let effect = state.apply(action, Utc::now());
             tasks = effect.tasks;
             quit = effect.quit;
+            if effect.toggle_language {
+                toggle_language(profile_path.as_deref());
+            }
         }
     }
     if let Session::Main(state) = &mut runtime.session {
@@ -354,19 +405,24 @@ fn handle_key(
 
 fn save_profile(path: Option<&std::path::Path>, form: &ConnectionForm) -> Result<(), String> {
     let Some(path) = path else {
-        return Err("No se encontró la carpeta de configuración del usuario.".to_string());
+        return Err(i18n::t("tui.main.missing_config_dir").to_string());
     };
     profile::save_profile(path, &form.profile())
 }
 
 fn init_terminal() -> Result<Tui, String> {
     install_panic_hook();
-    enable_raw_mode().map_err(|error| format!("no se pudo activar el modo terminal: {error}"))?;
+    enable_raw_mode().map_err(|error| {
+        i18n::t_fmt("tui.main.raw_mode_failed", &[("error", &error.to_string())])
+    })?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)
-        .map_err(|error| format!("no se pudo entrar en pantalla alternativa: {error}"))?;
+    execute!(stdout, EnterAlternateScreen).map_err(|error| {
+        i18n::t_fmt("tui.main.alt_screen_failed", &[("error", &error.to_string())])
+    })?;
     let backend = CrosstermBackend::new(stdout);
-    Terminal::new(backend).map_err(|error| format!("no se pudo iniciar la terminal: {error}"))
+    Terminal::new(backend).map_err(|error| {
+        i18n::t_fmt("tui.main.terminal_init_failed", &[("error", &error.to_string())])
+    })
 }
 
 fn restore_terminal(terminal: &mut Tui) {

@@ -15,6 +15,7 @@ use sql_audit_desktop::api::{
     self, Event, EventsResponse, Filters, IncidentDetail, RangePreset, EVENT_PAGE_LIMIT,
 };
 use sql_audit_desktop::format;
+use sql_audit_desktop::i18n;
 
 use super::{
     hints, kv, muted, section, state_lines, Load, Pane, ScreenEffect, ScreenOutcome, Selection,
@@ -37,9 +38,9 @@ impl OutcomeFilter {
 
     pub fn label(self) -> &'static str {
         match self {
-            OutcomeFilter::All => "cualquier resultado",
-            OutcomeFilter::Ok => "correcto",
-            OutcomeFilter::Failed => "fallido",
+            OutcomeFilter::All => i18n::t("tui.audit.outcome_all"),
+            OutcomeFilter::Ok => i18n::t("tui.audit.outcome_ok"),
+            OutcomeFilter::Failed => i18n::t("tui.audit.outcome_failed"),
         }
     }
 
@@ -86,13 +87,13 @@ impl AuditField {
 
     pub fn label(self) -> &'static str {
         match self {
-            AuditField::Q => "Buscar",
-            AuditField::StatementQ => "Sentencia",
-            AuditField::Range => "Rango",
-            AuditField::Instance => "Instancia",
-            AuditField::Database => "Base de datos",
-            AuditField::Category => "Categoría",
-            AuditField::Outcome => "Resultado",
+            AuditField::Q => i18n::t("tui.audit.field_q"),
+            AuditField::StatementQ => i18n::t("tui.audit.field_statement"),
+            AuditField::Range => i18n::t("tui.audit.field_range"),
+            AuditField::Instance => i18n::t("tui.audit.field_instance"),
+            AuditField::Database => i18n::t("tui.audit.field_database"),
+            AuditField::Category => i18n::t("tui.audit.field_category"),
+            AuditField::Outcome => i18n::t("tui.audit.field_outcome"),
         }
     }
 
@@ -142,7 +143,7 @@ impl AuditFilters {
             AuditField::Database => self.database.clone(),
             AuditField::Category => {
                 if self.category.is_empty() {
-                    "todas".to_string()
+                    i18n::t("tui.audit.all_categories").to_string()
                 } else {
                     self.category.clone()
                 }
@@ -618,10 +619,7 @@ impl AuditState {
 
     fn expand(&mut self) -> ScreenOutcome {
         if self.incident_id.is_none() {
-            self.message = Some(
-                "Abre el registro desde una incidencia para ver sus eventos relacionados."
-                    .to_string(),
-            );
+            self.message = Some(i18n::t("tui.audit.related_requires_incident").to_string());
             return ScreenOutcome::handled();
         }
         self.related.open = !self.related.open;
@@ -636,20 +634,17 @@ impl AuditState {
 
     fn copy(&mut self) -> ScreenOutcome {
         let Some(event) = self.selected_event() else {
-            self.message = Some("Selecciona un evento para copiarlo.".to_string());
+            self.message = Some(i18n::t("tui.audit.copy_select_event").to_string());
             return ScreenOutcome::handled();
         };
         let json = event_json(event);
         match osc52_sequence(&json, self.osc52) {
             Some(sequence) => {
-                self.message = Some("Evento copiado (OSC52).".to_string());
+                self.message = Some(i18n::t("tui.audit.copied_osc52").to_string());
                 ScreenOutcome::effect(ScreenEffect::CopyOsc52(sequence))
             }
             None => {
-                self.message = Some(
-                    "Este terminal no admite OSC52; abre el detalle y copia el JSON a mano."
-                        .to_string(),
-                );
+                self.message = Some(i18n::t("tui.audit.osc52_unsupported").to_string());
                 ScreenOutcome::handled()
             }
         }
@@ -659,13 +654,11 @@ impl AuditState {
         match &self.console_url {
             Some(base) => {
                 let url = console_url_for(base, &self.filters.to_api());
-                self.message = Some(format!("URL para copiar: {url}"));
+                self.message = Some(i18n::t_fmt("tui.audit.copy_url", &[("url", &url)]));
                 ScreenOutcome::effect(ScreenEffect::ShowUrl(url))
             }
             None => {
-                self.message = Some(
-                    "No hay URL del navegador configurada; copia el detalle con c.".to_string(),
-                );
+                self.message = Some(i18n::t("tui.audit.no_browser_url").to_string());
                 ScreenOutcome::handled()
             }
         }
@@ -746,9 +739,9 @@ fn event_time(event: &Event, now: DateTime<Utc>) -> String {
 
 fn result_label(success: bool) -> &'static str {
     if success {
-        "ok"
+        i18n::t("tui.audit.result_ok")
     } else {
-        "fallo"
+        i18n::t("tui.audit.result_fail")
     }
 }
 
@@ -759,26 +752,47 @@ fn optional(value: &Option<String>) -> String {
 /// Every field of one event, with the attribution rows.
 pub fn event_detail_lines(event: &Event) -> Vec<Line<'static>> {
     let mut lines = vec![
-        kv("Id", &event.id),
-        kv("Hora", format::format_exact_detail(&event.occurred_at)),
-        kv("Recibido", format::format_exact_detail(&event.received_at)),
-        kv("Categoría", &event.category),
-        kv("Acción", &event.action),
-        section("ATRIBUCIÓN"),
-        kv("Principal", &event.principal),
-        kv("Host", optional(&event.client_host)),
-        kv("Aplicación", optional(&event.application_name)),
-        kv("Instancia", &event.instance_id),
-        kv("Base de datos", optional(&event.database_name)),
-        kv("Sesión", &event.session_id),
-        kv("Secuencia", event.sequence_no.to_string()),
-        section("OBJETO Y RESULTADO"),
-        kv("Objeto", optional(&event.object_name)),
-        kv("Motor", &event.engine),
-        kv("Resultado", result_label(event.success)),
-        kv("Severidad", &event.severity),
-        kv("Sentencia", optional(&event.statement)),
-        section("JSON"),
+        kv(i18n::t("tui.audit.detail_id"), &event.id),
+        kv(
+            i18n::t("tui.audit.detail_time"),
+            format::format_exact_detail(&event.occurred_at),
+        ),
+        kv(
+            i18n::t("tui.audit.detail_received"),
+            format::format_exact_detail(&event.received_at),
+        ),
+        kv(i18n::t("tui.audit.detail_category"), &event.category),
+        kv(i18n::t("tui.audit.detail_action"), &event.action),
+        section(i18n::t("tui.audit.section_attribution")),
+        kv(i18n::t("tui.audit.detail_principal"), &event.principal),
+        kv(i18n::t("tui.audit.detail_host"), optional(&event.client_host)),
+        kv(
+            i18n::t("tui.audit.detail_application"),
+            optional(&event.application_name),
+        ),
+        kv(i18n::t("tui.audit.detail_instance"), &event.instance_id),
+        kv(
+            i18n::t("tui.audit.detail_database"),
+            optional(&event.database_name),
+        ),
+        kv(i18n::t("tui.audit.detail_session"), &event.session_id),
+        kv(
+            i18n::t("tui.audit.detail_sequence"),
+            event.sequence_no.to_string(),
+        ),
+        section(i18n::t("tui.audit.section_object_result")),
+        kv(i18n::t("tui.audit.detail_object"), optional(&event.object_name)),
+        kv(i18n::t("tui.audit.detail_engine"), &event.engine),
+        kv(
+            i18n::t("tui.audit.detail_result"),
+            result_label(event.success),
+        ),
+        kv(i18n::t("tui.audit.detail_severity"), &event.severity),
+        kv(
+            i18n::t("tui.audit.detail_statement"),
+            optional(&event.statement),
+        ),
+        section(i18n::t("tui.audit.section_json")),
     ];
     for line in format::pretty_raw_json(&event.raw).lines() {
         lines.push(Line::from(line.to_string()));
@@ -838,29 +852,32 @@ fn filter_lines(state: &AuditState, theme: UiTheme) -> Vec<Line<'static>> {
     }
     lines.push(if state.editing.is_some() {
         hints(&[
-            ("Tab", "siguiente filtro"),
-            ("←/→", "cambiar valor"),
-            ("Enter", "aplicar"),
-            ("Esc", "cancelar"),
+            ("Tab", i18n::t("tui.audit.hint_next_filter")),
+            ("←/→", i18n::t("tui.audit.hint_change_value")),
+            ("Enter", i18n::t("tui.audit.hint_apply")),
+            ("Esc", i18n::t("tui.audit.hint_cancel")),
         ])
     } else {
         hints(&[
-            ("Tab", "foco"),
-            ("/", "filtrar"),
-            ("n/p", "página"),
-            ("Enter", "detalle"),
-            ("e", "relacionados"),
-            ("c", "copiar"),
-            ("o", "URL"),
+            ("Tab", i18n::t("tui.audit.hint_focus")),
+            ("/", i18n::t("tui.audit.hint_filter")),
+            ("n/p", i18n::t("tui.audit.hint_page")),
+            ("Enter", i18n::t("tui.audit.hint_detail")),
+            ("e", i18n::t("tui.audit.hint_related")),
+            ("c", i18n::t("tui.audit.hint_copy")),
+            ("o", i18n::t("tui.audit.hint_url")),
         ])
     });
     lines
 }
 
 fn related_lines(state: &AuditState, theme: UiTheme) -> Vec<Line<'static>> {
-    let mut lines = vec![section("EVENTOS RELACIONADOS")];
+    let mut lines = vec![section(i18n::t("tui.audit.section_related"))];
     if let Some(title) = (!state.incident_title.is_empty()).then_some(&state.incident_title) {
-        lines.push(muted(format!("Incidencia: {title}")));
+        lines.push(muted(i18n::t_fmt(
+            "tui.audit.incident_line",
+            &[("title", title)],
+        )));
     }
     lines.push(muted(super::related_page_line(
         state.related.offset,
@@ -868,15 +885,17 @@ fn related_lines(state: &AuditState, theme: UiTheme) -> Vec<Line<'static>> {
         state.related.total(),
     )));
     match &state.related.load {
-        Some(Load::Loading) => lines.push(muted("Cargando eventos relacionados…")),
+        Some(Load::Loading) => {
+            lines.push(muted(i18n::t("tui.audit.related_loading")))
+        }
         Some(Load::Error(message)) => {
             lines.push(Line::from(Span::styled(
-                format!("No se pudieron cargar: {message}"),
+                i18n::t_fmt("tui.audit.related_error", &[("message", message)]),
                 theme.error(),
             )));
         }
         Some(Load::Ready(_)) if state.related.items().is_empty() => {
-            lines.push(muted("Sin eventos relacionados."));
+            lines.push(muted(i18n::t("tui.audit.related_empty")));
         }
         Some(Load::Ready(_)) => {
             for event in state.related.items().iter().take(20) {
@@ -891,14 +910,14 @@ fn related_lines(state: &AuditState, theme: UiTheme) -> Vec<Line<'static>> {
         }
         None => {}
     }
-    lines.push(hints(&[("n/p", "página de relacionados")]));
+    lines.push(hints(&[("n/p", i18n::t("tui.audit.hint_related_page"))]));
     lines
 }
 
 fn detail_lines(state: &AuditState, theme: UiTheme) -> Vec<Line<'static>> {
     let mut lines = match state.selected_event() {
         Some(event) => event_detail_lines(event),
-        None => vec![muted("Sin evento seleccionado.")],
+        None => vec![muted(i18n::t("tui.audit.no_event_selected"))],
     };
     if state.incident_id.is_some() {
         lines.push(Line::from(""));
@@ -917,7 +936,10 @@ pub fn render(
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme.title())
-        .title(Span::styled(" Audit log ", theme.title()));
+        .title(Span::styled(
+            format!(" {} ", i18n::t("tui.audit.title")),
+            theme.title(),
+        ));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 {
@@ -938,7 +960,7 @@ pub fn render(
                 } else {
                     Style::default()
                 })
-                .title(" filtros "),
+                .title(format!(" {} ", i18n::t("tui.audit.filters_title"))),
         ),
         rows[0],
     );
@@ -952,15 +974,18 @@ pub fn render(
         &state.load,
         |_| empty,
         super::empty_lines(
-            "Sin eventos para estos filtros.",
-            "Cambia los filtros con / o pulsa x para limpiarlos.",
+            i18n::t("tui.audit.empty_events"),
+            i18n::t("tui.audit.empty_events_hint"),
         ),
     );
     if let Some(lines) = state_text {
         frame.render_widget(
             Paragraph::new(lines)
                 .wrap(Wrap { trim: true })
-                .block(Block::default().borders(Borders::ALL).title(" eventos ")),
+                .block(Block::default().borders(Borders::ALL).title(format!(
+                    " {} ",
+                    i18n::t("tui.audit.events_title")
+                ))),
             rows[1],
         );
         return;
@@ -978,15 +1003,15 @@ pub fn render(
     };
 
     let page = format::format_event_page(state.offset, EVENT_PAGE_LIMIT, state.total())
-        .unwrap_or_else(|| "sin eventos".to_string());
+        .unwrap_or_else(|| i18n::t("tui.audit.no_events_page").to_string());
     let header = Row::new(vec![
-        "hora",
-        "categoría",
-        "acción",
-        "principal",
-        "objeto",
-        "base",
-        "res.",
+        i18n::t("tui.audit.col_time"),
+        i18n::t("tui.audit.col_category"),
+        i18n::t("tui.audit.col_action"),
+        i18n::t("tui.audit.col_principal"),
+        i18n::t("tui.audit.col_object"),
+        i18n::t("tui.audit.col_database"),
+        i18n::t("tui.audit.col_status"),
     ])
     .style(Style::default().add_modifier(Modifier::BOLD));
     let table = Table::new(
@@ -1010,7 +1035,10 @@ pub fn render(
             } else {
                 Style::default()
             })
-            .title(format!(" eventos · {page} ")),
+            .title(format!(
+                " {} ",
+                i18n::t_fmt("tui.audit.title_page", &[("page", &page)])
+            )),
     );
     frame.render_widget(table, body[0]);
 
@@ -1027,7 +1055,10 @@ pub fn render(
                         } else {
                             Style::default()
                         })
-                        .title(" detalle "),
+                        .title(format!(
+                            " {} ",
+                            i18n::t("tui.audit.detail_title")
+                        )),
                 ),
             body[1],
         );
