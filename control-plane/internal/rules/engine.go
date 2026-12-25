@@ -121,15 +121,26 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 			continue
 		}
 		breaching[g.Key] = true
+		displayCount := g.Count
+		if r.RowsOver != nil {
+			// The incident lists linked access events, never batch rows; its
+			// event count follows that view.
+			c, err := e.store.RelatedEventCount(ctx, r, g.Key, now.Add(-window), now)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			displayCount = c
+		}
 		if inc, ok := byKey[g.Key]; ok {
-			if err := e.store.UpdateIncident(ctx, inc.ID, g.Count, g.LastEventAt); err != nil {
+			if err := e.store.UpdateIncident(ctx, inc.ID, displayCount, g.LastEventAt); err != nil {
 				errs = append(errs, err)
 			} else if err := e.cover(ctx, matching, inc.ID, g.Key, now.Add(-window), now); err != nil {
 				errs = append(errs, err)
 			}
 			continue
 		}
-		inc, err := e.store.OpenIncident(ctx, r.ID, g.Key, g.Count, now, g.LastEventAt)
+		inc, err := e.store.OpenIncident(ctx, r.ID, g.Key, displayCount, now, g.LastEventAt)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -147,7 +158,7 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 				continue
 			}
 		}
-		if e.notify(ctx, Notification{Rule: r, GroupKey: g.Key, EventCount: g.Count, OpenedAt: now,
+		if e.notify(ctx, Notification{Rule: r, GroupKey: g.Key, EventCount: displayCount, OpenedAt: now,
 			IncidentID: inc.ID, IncidentURL: e.incidentURL(inc.ID)}) {
 			if err := e.store.MarkIncidentNotified(ctx, inc.ID, now); err != nil {
 				errs = append(errs, err)

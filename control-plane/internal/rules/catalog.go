@@ -190,6 +190,14 @@ func containsAny(values ...string) *store.AlarmTextMatch {
 	return textOp(store.AlarmTextOp{ContainsAny: values})
 }
 
+// notBatchActions keeps templates whose statements can match batch text from
+// firing on BATCH/RPC_COMPLETED rows (S5).
+func notBatchActions() *store.AlarmTextMatch {
+	return textOp(store.AlarmTextOp{NotIn: []string{
+		store.ActionBatchCompleted, store.ActionSensitiveBatchCompleted, store.ActionRPCCompleted,
+	}})
+}
+
 // FindTemplate returns the template with id.
 func FindTemplate(id string) (Template, bool) {
 	for _, t := range Catalog() {
@@ -360,7 +368,8 @@ func Catalog() []Template {
 			},
 			Categories: by("admin"),
 			Filter: store.AlarmFilter{Category: "admin", Success: &succeeded,
-				Statement: containsAny("sp_configure", "reconfigure")},
+				Statement:   containsAny("sp_configure", "reconfigure"),
+				ActionMatch: notBatchActions()},
 			GroupBy: by("principal", "instance_id"), Threshold: 1, WindowSeconds: window,
 		},
 		{
@@ -386,7 +395,8 @@ func Catalog() []Template {
 			},
 			Categories: by("admin", "ddl"),
 			Filter: store.AlarmFilter{CategoryMatch: oneOf("ddl", "admin"), Success: &succeeded,
-				Statement: textOp(store.AlarmTextOp{Contains: ptr("sp_addlinkedserver")})},
+				ActionMatch: notBatchActions(),
+				Statement:   textOp(store.AlarmTextOp{Contains: ptr("sp_addlinkedserver")})},
 			GroupBy: by("principal", "instance_id"), Threshold: 1, WindowSeconds: window,
 		},
 		{
@@ -459,8 +469,8 @@ func Catalog() []Template {
 			Name:     Localized{"Lectura o cambio masivo de filas", "Mass read or change of rows"},
 			Severity: "high",
 			Explanation: Localized{
-				"Un lote o llamada RPC afectó o devolvió más filas que el límite. SQL Server solo envía el conteo de filas si la especificación de auditoría del servidor incluye BATCH_COMPLETED_GROUP, que los scripts generados no agregan porque registra cada lote de cada sesión.",
-				"One batch or RPC call affected or returned more rows than the limit. SQL Server sends row counts only when the server audit specification includes BATCH_COMPLETED_GROUP, which the generated scripts do not add because it records every batch of every session.",
+				"Un lote o llamada RPC afectó o devolvió más filas que el límite. Los conteos se activan por base de datos (BATCH_COMPLETED_GROUP en la especificación de auditoría de esa base), que registra el texto completo de los lotes; cada lote cuenta una vez aunque esté dividido en varias filas.",
+				"One batch or RPC call affected or returned more rows than the limit. Counts are enabled per database (BATCH_COMPLETED_GROUP in that database's audit specification), which records the full batch text; each batch counts once even when split across rows.",
 			},
 			// BATCH_COMPLETED arrives as admin, RPC_COMPLETED as dml
 			Categories: by("admin", "dml"),

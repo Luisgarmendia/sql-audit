@@ -84,6 +84,25 @@ func (s *Store) IncidentEvents(ctx context.Context, sc IncidentScope, limit, off
 	if err != nil {
 		return nil, 0, fmt.Errorf("incident events: %w", err)
 	}
+	if sc.Rule.RowsOver != nil {
+		matches, err := s.eventsForWhere(ctx, where, args)
+		if err != nil {
+			return nil, 0, fmt.Errorf("incident events: %w", err)
+		}
+		view, err := s.relatedViewFromMatches(ctx, matches)
+		if err != nil {
+			return nil, 0, fmt.Errorf("incident events: %w", err)
+		}
+		total := len(view)
+		if offset >= total {
+			return nil, total, nil
+		}
+		end := total
+		if limit > 0 && offset+limit < end {
+			end = offset + limit
+		}
+		return view[offset:end], total, nil
+	}
 	return s.queryEventPage(ctx, where, args, limit, offset)
 }
 
@@ -114,6 +133,17 @@ func (s *Store) IncidentBreakdown(ctx context.Context, sc IncidentScope) (Incide
 	where, args, err := s.incidentConditions(ctx, sc)
 	if err != nil {
 		return IncidentBreakdown{}, fmt.Errorf("incident breakdown: %w", err)
+	}
+	if sc.Rule.RowsOver != nil {
+		matches, err := s.eventsForWhere(ctx, where, args)
+		if err != nil {
+			return IncidentBreakdown{}, fmt.Errorf("incident breakdown: %w", err)
+		}
+		view, err := s.relatedViewFromMatches(ctx, matches)
+		if err != nil {
+			return IncidentBreakdown{}, fmt.Errorf("incident breakdown: %w", err)
+		}
+		return s.breakdownForEvents(ctx, sc, view)
 	}
 	var b IncidentBreakdown
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events `+where, args...).Scan(&b.Total); err != nil {
@@ -147,7 +177,82 @@ func (s *Store) IncidentDistinctStatements(ctx context.Context, sc IncidentScope
 	if err != nil {
 		return 0, fmt.Errorf("incident distinct statements: %w", err)
 	}
+	if sc.Rule.RowsOver != nil {
+		matches, err := s.eventsForWhere(ctx, where, args)
+		if err != nil {
+			return 0, fmt.Errorf("incident distinct statements: %w", err)
+		}
+		view, err := s.relatedViewFromMatches(ctx, matches)
+		if err != nil {
+			return 0, fmt.Errorf("incident distinct statements: %w", err)
+		}
+		return s.distinctStatementsForEvents(ctx, view)
+	}
 	return s.incidentDistinctStatements(ctx, where, args)
+}
+
+// breakdownForEvents summarizes an already-filtered event list (the massread
+// access-event view) with the same shape as IncidentBreakdown.
+func (s *Store) breakdownForEvents(ctx context.Context, sc IncidentScope, events []Event) (IncidentBreakdown, error) {
+	b := IncidentBreakdown{Total: len(events)}
+	distinct, err := s.distinctStatementsForEvents(ctx, events)
+	if err != nil {
+		return IncidentBreakdown{}, err
+	}
+	b.DistinctStatements = distinct
+	tops := func(values func(Event) string) []ValueCount {
+		counts := map[string]int{}
+		for _, e := range events {
+			v := values(e)
+			if strings.TrimSpace(v) != "" {
+				counts[v]++
+			}
+		}
+		out := make([]ValueCount, 0, len(counts))
+		for v, n := range counts {
+			out = append(out, ValueCount{Value: v, Count: n})
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].Count != out[j].Count {
+				return out[i].Count > out[j].Count
+			}
+			return out[i].Value < out[j].Value
+		})
+		if len(out) > incidentTopLimit {
+			out = out[:incidentTopLimit]
+		}
+		return out
+	}
+	b.Actions = tops(func(e Event) string { return e.Action })
+	b.Objects = tops(func(e Event) string { return derefString(e.ObjectName) })
+	b.Databases = tops(func(e Event) string { return derefString(e.DatabaseName) })
+	b.ClientHosts = tops(func(e Event) string { return derefString(e.ClientHost) })
+	b.Principals = tops(func(e Event) string { return e.Principal })
+
+	start := sc.From.UTC().Truncate(time.Minute)
+	span := sc.To.UTC().Sub(start)
+	bucket := time.Minute
+	if span > maxIncidentSeriesPoints*bucket {
+		minutes := (span + maxIncidentSeriesPoints*time.Minute - 1) / (maxIncidentSeriesPoints * time.Minute)
+		bucket = minutes * time.Minute
+	}
+	n := int((span + bucket - 1) / bucket)
+	if n < 1 {
+		n = 1
+	}
+	b.Bucket, b.SeriesStart, b.SeriesCounts = bucket, start, make([]int, n)
+	for _, e := range events {
+		minute := e.OccurredAt.UTC().Truncate(time.Minute)
+		idx := int(minute.Sub(start) / bucket)
+		if idx < 0 {
+			idx = 0
+		}
+		if idx >= n {
+			idx = n - 1
+		}
+		b.SeriesCounts[idx]++
+	}
+	return b, nil
 }
 
 func (s *Store) incidentDistinctStatements(ctx context.Context, where string, args []any) (int, error) {

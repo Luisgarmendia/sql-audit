@@ -279,6 +279,10 @@ func (s *server) handleIncidentEvents(w http.ResponseWriter, r *http.Request, id
 		resp.SplitPart = split[e.ID]
 		out = append(out, resp)
 	}
+	if err := s.annotateQueryResults(r.Context(), evs, out); err != nil {
+		s.internalError(w, "annotate incident query results failed", err, "incident_id", id)
+		return
+	}
 	writeJSON(w, http.StatusOK, eventsResponse{Items: out, Total: total, Limit: limit, Offset: offset})
 }
 

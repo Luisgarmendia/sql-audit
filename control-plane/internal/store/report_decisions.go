@@ -464,6 +464,7 @@ func (sc reportScope) conds(from, to time.Time) (string, []any) {
 		conds = append(conds, `principal LIKE ? ESCAPE '\'`)
 		args = append(args, GlobToLike(sc.Principal))
 	}
+	conds = append(conds, hiddenActionsCond)
 	return "WHERE " + strings.Join(conds, " AND "), args
 }
 
