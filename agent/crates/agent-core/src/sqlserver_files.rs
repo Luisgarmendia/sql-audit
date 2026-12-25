@@ -14,7 +14,7 @@
 use crate::pb::{AuditEvent, Category};
 use crate::sqlserver_cursor::{file_key, Cursor, Facts, FileState, Stage};
 use crate::sqlserver_paging::{settle, Pager, ReadError, Records};
-use chrono::NaiveDateTime;
+use chrono::{Datelike, NaiveDateTime};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The most files no audit writes that one poll identifies, and the most it
@@ -93,13 +93,24 @@ pub(crate) struct Coverage {
     pub total_file_bytes: i64,
 }
 
-fn created_unix_ms(text: &str) -> Option<i64> {
+fn parsed_time_unix_ms(text: &str) -> Option<(i64, i32)> {
     let text = text.trim();
     let text = text.strip_suffix('Z').unwrap_or(text);
-    NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f")
+    let time = NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f")
         .or_else(|_| NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S"))
-        .ok()
-        .map(|time| time.and_utc().timestamp_millis())
+        .ok()?;
+    Some((time.and_utc().timestamp_millis(), time.year()))
+}
+
+fn usable_time_unix_ms(text: &str) -> Option<i64> {
+    let (ms, year) = parsed_time_unix_ms(text)?;
+    (year >= 2000).then_some(ms)
+}
+
+/// Creation time when usable; otherwise the last write time as a conservative
+/// estimate (never the 1601 placeholder Linux returns for creation time).
+fn file_time_unix_ms(facts: &Facts) -> Option<i64> {
+    usable_time_unix_ms(&facts.created).or_else(|| usable_time_unix_ms(&facts.written))
 }
 
 fn coverage_of(listing: &Listing) -> Coverage {
@@ -108,8 +119,8 @@ fn coverage_of(listing: &Listing) -> Coverage {
     for file in &listing.files {
         let Some(facts) = &file.facts else { continue };
         total_file_bytes = total_file_bytes.saturating_add(facts.size.max(0));
-        if let Some(created) = created_unix_ms(&facts.created) {
-            oldest = Some(oldest.map_or(created, |old| old.min(created)));
+        if let Some(time) = file_time_unix_ms(facts) {
+            oldest = Some(oldest.map_or(time, |old| old.min(time)));
         }
     }
     Coverage {
@@ -683,6 +694,23 @@ mod tests {
         })
     }
 
+    fn facts_with(size: i64, created: &str, written: &str) -> Option<Facts> {
+        Some(Facts {
+            size,
+            created: created.into(),
+            written: written.into(),
+        })
+    }
+
+    fn ms(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> i64 {
+        NaiveDate::from_ymd_opt(year, month, day)
+            .unwrap()
+            .and_hms_opt(hour, minute, second)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis()
+    }
+
     #[test]
     fn coverage_uses_file_count_size_and_oldest_creation_time() {
         let listing = Listing {
@@ -729,5 +757,69 @@ mod tests {
                 total_file_bytes: 0,
             }
         );
+    }
+
+    #[test]
+    fn linux_placeholder_creation_uses_the_oldest_last_write_time() {
+        let listing = Listing {
+            files: vec![
+                Listed {
+                    path: "old.sqlaudit".into(),
+                    facts: facts_with(100, "1601-01-01T00:00:00", "2024-02-01T09:00:00"),
+                },
+                Listed {
+                    path: "new.sqlaudit".into(),
+                    facts: facts_with(200, "1601-01-01T00:00:00.0000000", "2024-03-01T10:00:00"),
+                },
+            ],
+            ..Default::default()
+        };
+        let coverage = coverage_of(&listing);
+        assert_eq!(coverage.audit_files, 2);
+        assert_eq!(coverage.total_file_bytes, 300);
+        assert_eq!(coverage.oldest_file_unix_ms, ms(2024, 2, 1, 9, 0, 0));
+        assert!(coverage.oldest_file_unix_ms > 0, "never a 1601 value");
+    }
+
+    #[test]
+    fn usable_windows_creation_time_wins_over_last_write_time() {
+        let listing = Listing {
+            files: vec![Listed {
+                path: "w.sqlaudit".into(),
+                facts: facts_with(100, "2024-02-01T09:00:00.1234567", "2024-03-01T10:00:00"),
+            }],
+            ..Default::default()
+        };
+        let coverage = coverage_of(&listing);
+        assert_eq!(
+            coverage.oldest_file_unix_ms,
+            NaiveDate::from_ymd_opt(2024, 2, 1)
+                .unwrap()
+                .and_hms_nano_opt(9, 0, 0, 123_456_700)
+                .unwrap()
+                .and_utc()
+                .timestamp_millis()
+        );
+    }
+
+    #[test]
+    fn no_usable_creation_or_write_time_reports_zero() {
+        let listing = Listing {
+            files: vec![
+                Listed {
+                    path: "placeholder.sqlaudit".into(),
+                    facts: facts_with(100, "1601-01-01T00:00:00", "1601-01-01T00:00:00"),
+                },
+                Listed {
+                    path: "empty-times.sqlaudit".into(),
+                    facts: facts_with(50, "", "not a time"),
+                },
+            ],
+            ..Default::default()
+        };
+        let coverage = coverage_of(&listing);
+        assert_eq!(coverage.audit_files, 2);
+        assert_eq!(coverage.total_file_bytes, 150);
+        assert_eq!(coverage.oldest_file_unix_ms, 0);
     }
 }
