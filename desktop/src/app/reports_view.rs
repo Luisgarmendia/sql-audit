@@ -909,13 +909,34 @@ pub(super) fn decision_days(decision: &api::ReportDecision) -> Option<(String, S
     Some((from, to))
 }
 
-/// Reason of a risk row in Spanish; an older server only sends `reason`.
-pub(super) fn reason_text(row: &api::RiskRow) -> &str {
-    if row.reason_es.is_empty() {
-        &row.reason
-    } else {
-        &row.reason_es
+/// Reason of a risk row for the given locale; an older server only sends
+/// `reason`, and an empty English reason falls back to the Spanish one.
+pub(super) fn reason_for_locale<'a>(
+    reason: &'a str,
+    reason_es: &'a str,
+    lang: i18n::Lang,
+) -> &'a str {
+    match lang {
+        i18n::Lang::Es => {
+            if reason_es.is_empty() {
+                reason
+            } else {
+                reason_es
+            }
+        }
+        i18n::Lang::En => {
+            if reason.is_empty() {
+                reason_es
+            } else {
+                reason
+            }
+        }
     }
+}
+
+/// Reason of a risk row in the current desktop language.
+pub(super) fn reason_text(row: &api::RiskRow) -> &str {
+    reason_for_locale(&row.reason, &row.reason_es, i18n::current())
 }
 
 pub(super) fn risk_count_text(total: i64, shown: usize, limit: i64) -> String {
@@ -3478,15 +3499,39 @@ mod tests {
     }
 
     #[test]
-    fn risk_reasons_and_counts_are_in_spanish() {
+    fn risk_reasons_follow_the_locale_with_fallbacks() {
         let row: api::RiskRow = serde_json::from_str(
             r#"{"reason":"xp_cmdshell action","reason_es":"Acción xp_cmdshell"}"#,
         )
         .unwrap();
-        assert_eq!(reason_text(&row), "Acción xp_cmdshell");
+        assert_eq!(
+            reason_for_locale(&row.reason, &row.reason_es, i18n::Lang::Es),
+            "Acción xp_cmdshell"
+        );
+        assert_eq!(
+            reason_for_locale(&row.reason, &row.reason_es, i18n::Lang::En),
+            "xp_cmdshell action"
+        );
         let older: api::RiskRow =
             serde_json::from_str(r#"{"reason":"xp_cmdshell action"}"#).unwrap();
-        assert_eq!(reason_text(&older), "xp_cmdshell action");
+        assert_eq!(
+            reason_for_locale(&older.reason, &older.reason_es, i18n::Lang::Es),
+            "xp_cmdshell action"
+        );
+        assert_eq!(
+            reason_for_locale(&older.reason, &older.reason_es, i18n::Lang::En),
+            "xp_cmdshell action"
+        );
+        // Empty English reason falls back to the Spanish one.
+        assert_eq!(
+            reason_for_locale("", "Acción xp_cmdshell", i18n::Lang::En),
+            "Acción xp_cmdshell"
+        );
+        assert_eq!(reason_for_locale("", "", i18n::Lang::En), "");
+    }
+
+    #[test]
+    fn risk_counts_are_in_spanish_by_default() {
         assert_eq!(
             risk_count_text(1, 1, 500),
             "1 coincidencia · 1 mostrada (límite 500)"
