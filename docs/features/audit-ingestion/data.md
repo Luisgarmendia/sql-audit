@@ -276,15 +276,17 @@ never summed.
 A batch belongs to the sessions whose current database is the toggled one;
 connect-time `SET`/`USE` batches and other applications also produce them (cost:
 one event per batch, full statement text). The control plane links an access
-event to a batch only by the rule verified on a live server: same `connection_id`
-**and** `database_name`, **next batch in file order** (`raw.file_name`,
-`audit_file_offset`, `sequence_number`), and access `event_time` in
-`[batch_end - duration_ms - 10 ms, batch_end]`. The splits of one batch count
-once; when no batch matches the link is `missing`, when more than one is a
-candidate it is `ambiguous`, and no number is shown (never another session's
-numbers). Tables come from the linked access events in order of access, not from
-the batch statement. The stored batch rows are hidden from event and incident
-lists by default (`include_batches=1` shows them for troubleshooting).
+event to a batch by the implemented read-time rule: candidates are batches of
+the same `connection_id` and `database_name` whose window
+`[occurred_at_end - duration - 10 ms, occurred_at_end]` contains the access
+`occurred_at`; the candidate with the smallest `occurred_at_end` wins. If more
+than one distinct batch has that same smallest end, the link is `ambiguous` (no
+numbers, never another session's); if none matches it is `missing`. Stored/file
+order never decides a link (same-timestamp BCM rows can be stored before or
+after the access row). Split batches share `sequence_group_id` and count once,
+never summed. Tables come from the linked access events in order of access, not
+from the batch statement. The stored batch rows are hidden from event and
+incident lists by default (`include_batches=1` shows them for troubleshooting).
 
 The toggle lives in `row_counts_databases (instance_id, database_name,
   enabled_at, enabled_by)` (`migrations/0038_row_counts_databases.sql`); enabling
