@@ -1461,4 +1461,3 @@ is the file server's 404.
 - **Method errors.** 405 carries an `Allow` header (`requireGET`,
   `handler.go:294`; `methodNotAllowed`, `alarms.go:184`).
 
-[Showing lines 1-759 of 804 (50.0KB limit). Use offset=760 to continue.]
