@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sqlaudit/control-plane/internal/i18n"
 )
 
 var permissionNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(?:[ ][A-Za-z][A-Za-z0-9_]*)*$`)
@@ -436,11 +438,17 @@ func BaselineRollback(section, databaseName, key string, before, after *string) 
 }
 
 // BaselineChangeLine is the one-line summary of a change used in notifications:
-// "section · database · key: before → after (rollback)".
+// "section · database · key: before → after (rollback)". It resolves
+// SQLAUDIT_LANG; use BaselineChangeLineLang to select the language explicitly.
 func BaselineChangeLine(c BaselineChange) string {
+	return BaselineChangeLineLang(i18n.FromEnv(), c)
+}
+
+// BaselineChangeLineLang is BaselineChangeLine with operator text in lang.
+func BaselineChangeLineLang(lang i18n.Lang, c BaselineChange) string {
 	base := c.DatabaseName
 	if base == "" {
-		base = "servidor"
+		base = i18n.Pick(lang, "servidor", "server")
 	}
 	before, after := "—", "—"
 	if c.Before != nil {
@@ -453,7 +461,7 @@ func BaselineChangeLine(c BaselineChange) string {
 	if rb == nil {
 		rb = BaselineRollback(c.Section, c.DatabaseName, c.Key, c.Before, c.After)
 	}
-	rollback := "sin rollback automático"
+	rollback := i18n.Pick(lang, "sin rollback automático", "no automatic rollback")
 	if rb != nil {
 		rollback = strings.ReplaceAll(*rb, "\n", " ")
 	}

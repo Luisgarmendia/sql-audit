@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sqlaudit/control-plane/internal/i18n"
 )
 
 // configureRe matches sp_configure calls with literal option and numeric value.
@@ -281,8 +283,14 @@ func (s *Store) configBaselineBefore(ctx context.Context, instanceID, option, ne
 // ConfigIncidentChanges synthesizes before/after changes for a config alert
 // from its matching events (with companion sp_configure lookup) and baseline
 // knowledge. When no option can be parsed it returns one clear placeholder
-// change with no invented values.
+// change with no invented values. It resolves SQLAUDIT_LANG; use
+// ConfigIncidentChangesLang to select the language explicitly.
 func (s *Store) ConfigIncidentChanges(ctx context.Context, r AlarmRule, inc Incident, now time.Time) ([]BaselineChange, error) {
+	return s.ConfigIncidentChangesLang(ctx, i18n.FromEnv(), r, inc, now)
+}
+
+// ConfigIncidentChangesLang is ConfigIncidentChanges with operator text in lang.
+func (s *Store) ConfigIncidentChangesLang(ctx context.Context, lang i18n.Lang, r AlarmRule, inc Incident, now time.Time) ([]BaselineChange, error) {
 	if r.TemplateID != "config" {
 		return []BaselineChange{}, nil
 	}
@@ -334,22 +342,35 @@ func (s *Store) ConfigIncidentChanges(ctx context.Context, r AlarmRule, inc Inci
 		ev := events[last]
 		out = append(out, BaselineChange{
 			ID: ids[last], InstanceID: ev.InstanceID, Section: "server_config", DatabaseName: "",
-			Key: "configuración", DetectedAt: ev.OccurredAt,
+			Key: configPlaceholderKey(lang), DetectedAt: ev.OccurredAt,
 		})
 	}
 	return out, nil
 }
 
-// ConfigChangeLine formats one synthesized config change for notifications.
+// configPlaceholderKey is the key of the synthesized change used when no
+// sp_configure option could be parsed.
+func configPlaceholderKey(lang i18n.Lang) string {
+	return i18n.Pick(lang, "configuración", "configuration")
+}
+
+// ConfigChangeLine formats one synthesized config change for notifications. It
+// resolves SQLAUDIT_LANG; use ConfigChangeLineLang to select the language
+// explicitly.
 func ConfigChangeLine(c BaselineChange) string {
-	if c.Key == "configuración" && c.Before == nil && c.After == nil {
-		return "configuración del servidor cambiada (RECONFIGURE)"
+	return ConfigChangeLineLang(i18n.FromEnv(), c)
+}
+
+// ConfigChangeLineLang is ConfigChangeLine with operator text in lang.
+func ConfigChangeLineLang(lang i18n.Lang, c BaselineChange) string {
+	if c.Before == nil && c.After == nil && (c.Key == configPlaceholderKey(i18n.ES) || c.Key == configPlaceholderKey(i18n.EN)) {
+		return i18n.Pick(lang, "configuración del servidor cambiada (RECONFIGURE)", "server configuration changed (RECONFIGURE)")
 	}
-	before := "antes desconocido"
+	before := i18n.Pick(lang, "antes desconocido", "before unknown")
 	if c.Before != nil {
 		before = *c.Before
 	}
-	after := "desconocido"
+	after := i18n.Pick(lang, "desconocido", "unknown")
 	if c.After != nil {
 		after = *c.After
 	}
