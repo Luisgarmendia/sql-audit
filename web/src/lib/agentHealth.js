@@ -15,10 +15,19 @@ const KNOWN_CODES = [
   "audit_drift_extra",
   "drift_unknown",
   "audit_script_outdated",
+  "exclusions_degraded",
+  "coverage_at_risk",
+  "coverage_exceeded",
 ];
 // Codes whose server message carries the specific items (what is missing,
 // disabled or extra); the UI shows it next to the localized title.
-const DETAIL_CODES = ["audit_drift", "audit_drift_extra"];
+const DETAIL_CODES = [
+  "audit_drift",
+  "audit_drift_extra",
+  "exclusions_degraded",
+  "coverage_at_risk",
+  "coverage_exceeded",
+];
 // Severity of a reason code. lag and disk_low can also be critical past the
 // server thresholds; the status chip stays the source for the final status.
 const SEVERITY = {
@@ -31,6 +40,9 @@ const SEVERITY = {
   disk_low: "warn",
   audit_drift_extra: "warn",
   drift_unknown: "warn",
+  exclusions_degraded: "warn",
+  coverage_at_risk: "warn",
+  coverage_exceeded: "critical",
   audit_script_outdated: "info",
 };
 
@@ -78,7 +90,10 @@ export function reasonDescriptor(reason, audits) {
     return { key: "health.reason.agent_offline", vars: { minutes: Number(match[1]) }, bytes: null, text };
   }
   if (DETAIL_CODES.includes(code)) {
-    return { key: "health.reason." + code, vars: {}, bytes: null, text, detail: text };
+    const detail = text || undefined;
+    return detail === undefined
+      ? { key: "health.reason." + code, vars: {}, bytes: null, text }
+      : { key: "health.reason." + code, vars: {}, bytes: null, text, detail };
   }
   return { key: "health.reason." + code, vars: {}, bytes: null, text };
 }

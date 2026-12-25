@@ -230,3 +230,48 @@ test("an outdated audit script is an informative reason with its own label", asy
   const main = mainReason({ reasons: [{ code: "audit_script_outdated" }, { code: "audit_drift_extra", message: "x" }] });
   assert.equal(main["key"], "health.reason.audit_drift_extra");
 });
+
+test("resilience reasons have severity, localized titles and server detail", () => {
+  assert.equal(reasonSeverity("exclusions_degraded"), "warn");
+  assert.equal(reasonSeverity("coverage_at_risk"), "warn");
+  assert.equal(reasonSeverity("coverage_exceeded"), "critical");
+
+  const degraded = reasonDescriptor({ code: "exclusions_degraded", message: "3 reglas aplican; reintento en 10 min" }, []);
+  assert.equal(degraded.key, "health.reason.exclusions_degraded");
+  assert.equal(degraded.text, "3 reglas aplican; reintento en 10 min");
+  assert.equal(degraded.detail, "3 reglas aplican; reintento en 10 min");
+
+  const risk = reasonDescriptor({
+    code: "coverage_at_risk",
+    message: "Cobertura de auditoría: ~10.0 h; el agente está atrasado 6.0 h (riesgo de perder eventos antes de leerlos)",
+  }, []);
+  assert.equal(risk.key, "health.reason.coverage_at_risk");
+  assert.match(risk.detail, /~10\.0 h/);
+
+  const exceeded = reasonDescriptor({
+    code: "coverage_exceeded",
+    message: "Cobertura de auditoría: ~10.0 h; el agente está atrasado 12.0 h (los archivos de auditoría pueden estar rotando y perdiéndose)",
+  }, []);
+  assert.equal(exceeded.key, "health.reason.coverage_exceeded");
+  assert.match(exceeded.detail, /perdiéndose/);
+
+  const fallback = reasonDescriptor({ code: "coverage_exceeded", message: "" }, []);
+  assert.equal(fallback.key, "health.reason.coverage_exceeded");
+  assert.equal(fallback.detail, undefined);
+});
+
+test("resilience reasons keep their severity order and do not hide other reasons", () => {
+  const h = {
+    status: "critical",
+    reasons: [
+      { code: "exclusions_degraded", message: "reducidas" },
+      { code: "coverage_at_risk", message: "riesgo" },
+      { code: "coverage_exceeded", message: "excedida" },
+    ],
+  };
+  assert.equal(mainReason(h).key, "health.reason.coverage_exceeded");
+  assert.equal(mainReason(h).detail, "excedida");
+  const out = dashboardHealth([{ id: "a1", instance_id: "i1", health: h }], "");
+  assert.equal(out.rows[0].reason.key, "health.reason.coverage_exceeded");
+  assert.equal(out.rows[0].status, "critical");
+});

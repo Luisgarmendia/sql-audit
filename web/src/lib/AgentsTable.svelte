@@ -10,7 +10,7 @@
 
   let ro = $derived(auth.role === "viewer");
 
-  let { rows, loading, now, onUpdate, onRevoke, onCerts, instanceFilter = "", onClearFilter, refreshToken = 0 } = $props();
+  let { rows, loading, now, onUpdate, onRevoke, onCerts, onIntegrity, instanceFilter = "", onClearFilter, refreshToken = 0 } = $props();
 
   let shown = $derived(filterAgentsByInstance(rows, instanceFilter));
   let expanded = $state({});
@@ -133,6 +133,14 @@
                 aria-controls={"health-" + agent.id}
                 onclick={() => toggleExpanded(agent.id)}
               >{expanded[agent.id] ? t("health.hide") : t("health.details")}</button>
+              {#if agent.instance_id}
+                <button
+                  type="button"
+                  class="copy-btn health-toggle"
+                  title={t("integrity.openTitle", { id: agent.instance_id })}
+                  onclick={() => onIntegrity?.(agent)}
+                >{t("integrity.open")}</button>
+              {/if}
               {#if reasons.length > 0}
                 <span class="c-faint health-main">{reasonText(reasons[0], audits)}</span>
               {/if}

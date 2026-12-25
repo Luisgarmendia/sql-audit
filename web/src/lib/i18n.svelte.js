@@ -7,6 +7,7 @@ import { archiveEn, archiveEs } from "./i18n.archive.js";
 import { alertsEn, alertsEs } from "./i18n.alerts.js";
 import { actionsEn, actionsEs } from "./i18n.actions.js";
 import { exclusionsEn, exclusionsEs } from "./i18n.exclusions.js";
+import { integrityEn, integrityEs } from "./i18n.integrity.js";
 
 const STORAGE_KEY = "sqlaudit.lang";
 
@@ -1378,6 +1379,7 @@ export const en = {
   ...archiveEn,
   ...actionsEn,
   ...exclusionsEn,
+  ...integrityEn,
 };
 
 export const es = {
@@ -2748,6 +2750,7 @@ export const es = {
   ...archiveEs,
   ...actionsEs,
   ...exclusionsEs,
+  ...integrityEs,
 };
 
 export const dictionaries = { en, es };
