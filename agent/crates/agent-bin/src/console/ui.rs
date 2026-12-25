@@ -1,9 +1,8 @@
 //! Rendering of the console state (no input handling). Layout for 80x24: a menu on the left,
 //! the screen on the right, a one-line notice and an always visible help bar.
 
-use super::app::{
-    Action, App, Level, PathsState, Screen, ServiceState, StatusInfo, TaskLog, NEEDS_PRIVILEGES,
-};
+use super::app::{Action, App, Level, PathsState, Screen, ServiceState, StatusInfo, TaskLog};
+use crate::i18n::{t, t_fmt};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -67,33 +66,31 @@ impl Theme {
 
     fn level(self, level: Level) -> (Style, &'static str) {
         match level {
-            Level::Ok => (self.ok(), "[OK]   "),
-            Level::Warn => (self.warn(), "[AVISO]"),
-            Level::Fail => (self.fail(), "[FALLO]"),
+            Level::Ok => (self.ok(), t("level.ok")),
+            Level::Warn => (self.warn(), t("level.warn")),
+            Level::Fail => (self.fail(), t("level.fail")),
         }
     }
 }
 
-const TAIL: &str = "Tab/←→ pantalla  q salir";
-
 fn help(app: &App) -> String {
     let screen = if app.service.confirm.is_some() {
-        return "←→ elegir  Enter aceptar  s Sí  n/Esc No".to_string();
+        return t("help.confirm").to_string();
     } else if app.cfg.edit.is_some() {
-        return "Escriba el valor  Enter aceptar  Esc cancelar".to_string();
+        return t("help.edit").to_string();
     } else if app.logs.filtering {
-        return "Escriba el filtro  Enter aplicar  Esc borrar".to_string();
+        return t("help.filter").to_string();
     } else {
         match app.screen {
-            Screen::Estado => "r actualizar",
-            Screen::Configuracion => "↑↓ campo  Enter editar  s guardar  r recargar",
-            Screen::Conexion => "Enter ejecutar  ↑↓ desplazar",
-            Screen::Rutas => "d descubrir  Espacio marcar  g guardar  ↑↓ mover",
-            Screen::Servicio => "↑↓ elegir  Enter ejecutar  PgUp/PgDn salida",
-            Screen::Logs => "/ filtrar  r recargar  ↑↓ PgUp/PgDn  End final",
+            Screen::Estado => t("help.status"),
+            Screen::Configuracion => t("help.config"),
+            Screen::Conexion => t("help.connection"),
+            Screen::Rutas => t("help.paths"),
+            Screen::Servicio => t("help.service"),
+            Screen::Logs => t("help.logs"),
         }
     };
-    format!("{screen}  {TAIL}")
+    format!("{screen}  {}", t("help.tail"))
 }
 
 pub fn render(frame: &mut Frame, app: &App, theme: Theme) {
@@ -128,7 +125,9 @@ pub fn render(frame: &mut Frame, app: &App, theme: Theme) {
         Screen::Logs => logs(frame, inner, app, theme),
     }
     if let Some(notice) = &app.notice {
-        let style = if notice.starts_with("No se pudo") || notice == NEEDS_PRIVILEGES {
+        let style = if notice.starts_with(t("notice.error_prefix"))
+            || notice == t("notice.needs_privileges")
+        {
             theme.warn()
         } else {
             theme.ok()
@@ -155,10 +154,10 @@ fn menu(frame: &mut Frame, area: Rect, app: &App, theme: Theme) {
 fn estado(frame: &mut Frame, area: Rect, app: &App, theme: Theme) {
     let mut lines: Vec<Line> = Vec::new();
     match &app.status {
-        None => lines.push(Line::from("Cargando el estado…")),
+        None => lines.push(Line::from(t("status.loading"))),
         Some(Err(e)) => {
             lines.push(Line::from(Span::styled(
-                "No se pudo leer el estado del servicio:",
+                t("status.load_failed"),
                 theme.fail(),
             )));
             lines.push(Line::from(e.as_str()));
@@ -171,29 +170,30 @@ fn estado(frame: &mut Frame, area: Rect, app: &App, theme: Theme) {
 fn status_lines(s: &StatusInfo, privileged: bool, theme: Theme) -> Vec<Line<'static>> {
     let state_style = if s.running { theme.ok() } else { theme.warn() };
     let mut lines = vec![
-        Line::from(format!("Servicio:       {}", s.service)),
+        Line::from(format!("{}{}", t("status.service_label"), s.service)),
         Line::from(vec![
-            Span::raw("Estado:         "),
+            Span::raw(t("status.state_label")),
             Span::styled(s.state.clone(), state_style),
         ]),
-        Line::from(format!("Versión:        {}", s.version)),
+        Line::from(format!("{}{}", t("status.version_label"), s.version)),
         Line::from(format!(
-            "Último latido:  {}",
-            s.heartbeat.as_deref().unwrap_or("ninguno registrado")
+            "{}{}",
+            t("status.heartbeat_label"),
+            s.heartbeat
+                .as_deref()
+                .unwrap_or_else(|| t("status.heartbeat_none"))
         )),
         Line::from(format!(
-            "Privilegios:    {}",
+            "{}{}",
+            t("status.privileges_label"),
             if privileged {
-                "administrador/root"
+                t("status.privileges_admin")
             } else {
-                "solo lectura (sin administrador/root)"
+                t("status.privileges_readonly")
             }
         )),
         Line::from(""),
-        Line::from(Span::styled(
-            "Salud (comprobaciones locales)",
-            theme.title(),
-        )),
+        Line::from(Span::styled(t("status.health_title"), theme.title())),
     ];
     for h in &s.health {
         let (style, tag) = theme.level(h.level);
@@ -209,7 +209,7 @@ fn configuracion(frame: &mut Frame, area: Rect, app: &App, theme: Theme) {
     let cfg = &app.cfg;
     if let Some(e) = &cfg.load_error {
         let text = vec![
-            Line::from(Span::styled("No se pudo leer agent.conf:", theme.fail())),
+            Line::from(Span::styled(t("config.load_failed"), theme.fail())),
             Line::from(e.as_str()),
         ];
         frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), area);
@@ -228,7 +228,7 @@ fn configuracion(frame: &mut Frame, area: Rect, app: &App, theme: Theme) {
             };
             let changed = f.value != f.original;
             let mark = if changed { "*" } else { " " };
-            ListItem::new(format!("{mark}{:<23}{value}", f.label))
+            ListItem::new(format!("{mark}{:<23}{value}", t(f.label_key)))
         })
         .collect();
     let mut state = ListState::default().with_selected(Some(cfg.selected));
@@ -263,9 +263,9 @@ fn task_lines<'a>(log: &'a TaskLog, height: usize, theme: Theme) -> Vec<Line<'a>
 
 fn result_line(log_running: bool, result: Option<bool>, theme: Theme) -> Line<'static> {
     match (log_running, result) {
-        (true, _) => Line::from(Span::styled("Ejecutando…", theme.warn())),
-        (false, Some(true)) => Line::from(Span::styled("Resultado: CORRECTO", theme.ok())),
-        (false, Some(false)) => Line::from(Span::styled("Resultado: FALLÓ", theme.fail())),
+        (true, _) => Line::from(Span::styled(t("task.running"), theme.warn())),
+        (false, Some(true)) => Line::from(Span::styled(t("task.result_ok"), theme.ok())),
+        (false, Some(false)) => Line::from(Span::styled(t("task.result_failed"), theme.fail())),
         (false, None) => Line::from(""),
     }
 }
@@ -278,8 +278,7 @@ fn conexion(frame: &mut Frame, area: Rect, check: &TaskLog, theme: Theme) {
     ])
     .split(area);
     frame.render_widget(
-        Paragraph::new("Comprueba SQL Server, la ruta de auditoría y controld (mTLS).\nEnter para ejecutar la comprobación.")
-            .style(theme.dim()),
+        Paragraph::new(t("connection.intro")).style(theme.dim()),
         parts[0],
     );
     frame.render_widget(
@@ -294,28 +293,21 @@ fn conexion(frame: &mut Frame, area: Rect, check: &TaskLog, theme: Theme) {
 
 fn rutas(frame: &mut Frame, area: Rect, paths: &PathsState, theme: Theme) {
     if paths.running {
-        frame.render_widget(
-            Paragraph::new("Descubriendo las auditorías de SQL Server…"),
-            area,
-        );
+        frame.render_widget(Paragraph::new(t("paths.discovering")), area);
         return;
     }
     if let Some(e) = &paths.error {
         let text = vec![
-            Line::from(Span::styled("Falló el descubrimiento:", theme.fail())),
+            Line::from(Span::styled(t("paths.failed"), theme.fail())),
             Line::from(e.as_str()),
             Line::from(""),
-            Line::from("Pulse d para reintentar."),
+            Line::from(t("paths.retry")),
         ];
         frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), area);
         return;
     }
     if paths.entries.is_empty() {
-        frame.render_widget(
-            Paragraph::new("Pulse d (o Enter) para descubrir las auditorías de SQL Server.\nLas rutas marcadas se guardan en AUDIT_PATH.")
-                .style(theme.dim()),
-            area,
-        );
+        frame.render_widget(Paragraph::new(t("paths.empty")).style(theme.dim()), area);
         return;
     }
     let items: Vec<ListItem> = paths
@@ -325,10 +317,15 @@ fn rutas(frame: &mut Frame, area: Rect, paths: &PathsState, theme: Theme) {
         .map(|(e, on)| {
             if PathsState::selectable(e) {
                 let mark = if *on { "[x]" } else { "[ ]" };
-                let off = if e.enabled { "" } else { " (deshabilitada)" };
+                let off = if e.enabled {
+                    String::new()
+                } else {
+                    format!(" {}", t("paths.disabled_suffix"))
+                };
                 ListItem::new(format!("{mark} {} {}{off}", e.audit_name, e.path))
             } else {
-                ListItem::new(format!("    {} (no es de archivo)", e.audit_name)).style(theme.dim())
+                ListItem::new(t_fmt("paths.not_file", &[("name", &e.audit_name)]))
+                    .style(theme.dim())
             }
         })
         .collect();
@@ -373,7 +370,7 @@ fn servicio(frame: &mut Frame, area: Rect, app: &App, theme: Theme) {
         let installed = matches!(&app.status, Some(Ok(s)) if s.installed);
         let popup = centered(area, 48, 7);
         frame.render_widget(Clear, popup);
-        let block = Block::bordered().title(" Confirmar ");
+        let block = Block::bordered().title(t("service.confirm_title"));
         let inner = block.inner(popup);
         frame.render_widget(block, popup);
         let rows = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner);
@@ -388,9 +385,9 @@ fn servicio(frame: &mut Frame, area: Rect, app: &App, theme: Theme) {
         };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(" Sí ", yes),
+                Span::styled(t("service.yes"), yes),
                 Span::raw("   "),
-                Span::styled(" No ", no),
+                Span::styled(t("service.no"), no),
             ]))
             .alignment(Alignment::Center),
             rows[1],
@@ -414,14 +411,14 @@ fn logs(frame: &mut Frame, area: Rect, app: &App, theme: Theme) {
     let parts = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).split(area);
     let cursor = if logs.filtering { "_" } else { "" };
     let filter = if logs.filter.is_empty() && !logs.filtering {
-        "Filtro: (ninguno; / para filtrar)".to_string()
+        t("logs.filter_none").to_string()
     } else {
-        format!("Filtro: {}{cursor}", logs.filter)
+        format!("{}{}{cursor}", t("logs.filter_prefix"), logs.filter)
     };
     frame.render_widget(Paragraph::new(filter).style(theme.dim()), parts[0]);
     if let Some(e) = &logs.error {
         frame.render_widget(
-            Paragraph::new(format!("No se pudo leer el log: {e}")).style(theme.fail()),
+            Paragraph::new(t_fmt("logs.read_failed", &[("error", e)])).style(theme.fail()),
             parts[1],
         );
         return;

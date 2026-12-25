@@ -3,11 +3,9 @@
 //! perform (`Effect`) come out, so every screen can be tested by feeding events.
 
 use crate::config;
+use crate::i18n::{self, Lang};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::collections::BTreeMap;
-
-/// Shown when a write action is attempted without admin/root.
-pub const NEEDS_PRIVILEGES: &str = "Se requieren privilegios de administrador/root para esta acción: abra la consola como administrador (Windows) o con sudo (Linux). Las pantallas de solo lectura funcionan sin ellos.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -31,12 +29,12 @@ impl Screen {
 
     pub fn title(self) -> &'static str {
         match self {
-            Screen::Estado => "Estado",
-            Screen::Configuracion => "Configuración",
-            Screen::Conexion => "Conexión",
-            Screen::Rutas => "Rutas de auditoría",
-            Screen::Servicio => "Instalar/Desinstalar",
-            Screen::Logs => "Logs",
+            Screen::Estado => i18n::t("screen.status"),
+            Screen::Configuracion => i18n::t("screen.config"),
+            Screen::Conexion => i18n::t("screen.connection"),
+            Screen::Rutas => i18n::t("screen.paths"),
+            Screen::Servicio => i18n::t("screen.service"),
+            Screen::Logs => i18n::t("screen.logs"),
         }
     }
 
@@ -101,31 +99,21 @@ impl Action {
 
     pub fn label(self) -> &'static str {
         match self {
-            Action::Install => "Instalar el servicio",
-            Action::Update => "Actualizar el servicio (con este ejecutable)",
-            Action::Uninstall { keep_data: false } => "Desinstalar (borra los datos)",
-            Action::Uninstall { keep_data: true } => {
-                "Desinstalar conservando el buffer y el cursor"
-            }
+            Action::Install => i18n::t("action.install"),
+            Action::Update => i18n::t("action.update"),
+            Action::Uninstall { keep_data: false } => i18n::t("action.uninstall"),
+            Action::Uninstall { keep_data: true } => i18n::t("action.uninstall_keep"),
         }
     }
 
     /// Question of the confirmation dialog.
     pub fn question(self, installed: bool) -> &'static str {
         match (self, installed) {
-            (Action::Install, true) => {
-                "Ya hay un servicio instalado: se detendrá y se reemplazará. ¿Continuar?"
-            }
-            (Action::Install, false) => "Se instalará y arrancará el servicio. ¿Continuar?",
-            (Action::Update, _) => {
-                "Se detendrá el servicio y se reemplazará su ejecutable. ¿Continuar?"
-            }
-            (Action::Uninstall { keep_data: false }, _) => {
-                "Se desinstalará el servicio y se borrarán sus datos. ¿Continuar?"
-            }
-            (Action::Uninstall { keep_data: true }, _) => {
-                "Se desinstalará el servicio conservando el buffer y el cursor. ¿Continuar?"
-            }
+            (Action::Install, true) => i18n::t("confirm.install_installed"),
+            (Action::Install, false) => i18n::t("confirm.install"),
+            (Action::Update, _) => i18n::t("confirm.update"),
+            (Action::Uninstall { keep_data: false }, _) => i18n::t("confirm.uninstall"),
+            (Action::Uninstall { keep_data: true }, _) => i18n::t("confirm.uninstall_keep"),
         }
     }
 }
@@ -182,40 +170,49 @@ const AUTH_CHOICES: &[&str] = &["windows", "sql"];
 const AUTH_CHOICES: &[&str] = &["sql"];
 
 const FIELD_DEFS: &[(&str, &str, Kind)] = &[
-    ("CONTROLD_ADDR", "Servidor controld", Kind::Text),
-    ("INSTANCE_ID", "ID de instancia", Kind::ReadOnly),
-    ("SOURCE", "Origen", Kind::Choice(&["mock", "sqlserver"])),
-    ("SQL_HOST", "SQL Server (host)", Kind::Text),
-    ("SQL_PORT", "SQL Server (puerto)", Kind::Text),
-    ("SQL_AUTH", "Autenticación", Kind::Choice(AUTH_CHOICES)),
-    ("SQL_USER", "Usuario SQL", Kind::Text),
-    ("SQL_PASSWORD", "Contraseña SQL", Kind::Secret),
+    (
+        config::LANGUAGE_KEY,
+        "field.language",
+        Kind::Choice(&["es", "en"]),
+    ),
+    ("CONTROLD_ADDR", "field.controld_addr", Kind::Text),
+    ("INSTANCE_ID", "field.instance_id", Kind::ReadOnly),
+    (
+        "SOURCE",
+        "field.source",
+        Kind::Choice(&["mock", "sqlserver"]),
+    ),
+    ("SQL_HOST", "field.sql_host", Kind::Text),
+    ("SQL_PORT", "field.sql_port", Kind::Text),
+    ("SQL_AUTH", "field.sql_auth", Kind::Choice(AUTH_CHOICES)),
+    ("SQL_USER", "field.sql_user", Kind::Text),
+    ("SQL_PASSWORD", "field.sql_password", Kind::Secret),
     (
         "SQL_TRUST_CERT",
-        "Confiar en certificado",
+        "field.sql_trust_cert",
         Kind::Choice(&["true", "false"]),
     ),
-    ("AUDIT_PATH", "Ruta de auditoría", Kind::Text),
-    ("AUDIT_EXCLUDE", "Excluir auditorías", Kind::Text),
-    ("POLL_SECONDS", "Intervalo (segundos)", Kind::Text),
+    ("AUDIT_PATH", "field.audit_path", Kind::Text),
+    ("AUDIT_EXCLUDE", "field.audit_exclude", Kind::Text),
+    ("POLL_SECONDS", "field.poll_seconds", Kind::Text),
     (
         "START_FROM",
-        "Empezar desde",
+        "field.start_from",
         Kind::Choice(&["now", "beginning"]),
     ),
-    ("CATEGORIES", "Categorías", Kind::Text),
-    ("TLS_CERT", "Certificado cliente", Kind::Text),
-    ("TLS_KEY", "Clave del cliente", Kind::Text),
-    ("TLS_CA", "Certificado CA", Kind::Text),
-    ("TLS_DOMAIN", "Dominio TLS", Kind::Text),
-    ("BUFFER_PATH", "Ruta del buffer", Kind::Text),
-    ("BUFFER_MAX_MB", "Buffer máximo (MB)", Kind::Text),
+    ("CATEGORIES", "field.categories", Kind::Text),
+    ("TLS_CERT", "field.tls_cert", Kind::Text),
+    ("TLS_KEY", "field.tls_key", Kind::Text),
+    ("TLS_CA", "field.tls_ca", Kind::Text),
+    ("TLS_DOMAIN", "field.tls_domain", Kind::Text),
+    ("BUFFER_PATH", "field.buffer_path", Kind::Text),
+    ("BUFFER_MAX_MB", "field.buffer_max_mb", Kind::Text),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Field {
     pub key: &'static str,
-    pub label: &'static str,
+    pub label_key: &'static str,
     pub kind: Kind,
     pub value: String,
     pub original: String,
@@ -225,9 +222,9 @@ impl Field {
     /// The value as displayed: a password is never shown.
     pub fn shown(&self, cfg: &ConfigState) -> String {
         match self.kind {
-            Kind::Secret if cfg.pending_password.is_some() => "******** (nueva)".to_string(),
-            Kind::Secret if cfg.has_password => "******** (cifrada)".to_string(),
-            Kind::Secret => "(sin definir)".to_string(),
+            Kind::Secret if cfg.pending_password.is_some() => i18n::t("secret.pending").to_string(),
+            Kind::Secret if cfg.has_password => i18n::t("secret.encrypted").to_string(),
+            Kind::Secret => i18n::t("secret.unset").to_string(),
             _ => self.value.clone(),
         }
     }
@@ -279,15 +276,17 @@ impl ConfigState {
             has_password: get("SQL_PASSWORD_ENC").or(get("SQL_PASSWORD")).is_some(),
             fields: FIELD_DEFS
                 .iter()
-                .map(|(key, label, kind)| {
+                .map(|(key, label_key, kind)| {
                     let value = if *kind == Kind::Secret {
                         String::new()
+                    } else if *key == config::LANGUAGE_KEY {
+                        i18n::current().code().to_string()
                     } else {
                         values.get(*key).cloned().unwrap_or_default()
                     };
                     Field {
                         key,
-                        label,
+                        label_key,
                         kind: *kind,
                         original: value.clone(),
                         value,
@@ -485,12 +484,14 @@ impl App {
             }
             Msg::Saved(Ok(warning)) => {
                 self.notice = Some(match warning {
-                    Some(w) => format!("Configuración guardada. Aviso: {w}"),
-                    None => "Configuración guardada.".to_string(),
+                    Some(w) => i18n::t_fmt("notice.saved_warning", &[("warning", &w)]),
+                    None => i18n::t("notice.saved").to_string(),
                 });
                 return vec![Effect::LoadConfig];
             }
-            Msg::Saved(Err(e)) => self.notice = Some(format!("No se pudo guardar: {e}")),
+            Msg::Saved(Err(e)) => {
+                self.notice = Some(i18n::t_fmt("notice.save_failed", &[("error", &e)]));
+            }
             Msg::CheckLine(l) => self.check.lines.push(l),
             Msg::CheckDone(ok) => {
                 self.check.running = false;
@@ -573,7 +574,7 @@ impl App {
         if self.privileged {
             return false;
         }
-        self.notice = Some(NEEDS_PRIVILEGES.to_string());
+        self.notice = Some(i18n::t("notice.needs_privileges").to_string());
         true
     }
 
@@ -593,9 +594,7 @@ impl App {
                 };
                 match field.kind {
                     Kind::ReadOnly => {
-                        self.notice = Some(
-                            "El ID de instancia no se puede cambiar: nombra el servicio y cifra la contraseña.".to_string(),
-                        );
+                        self.notice = Some(i18n::t("notice.instance_id_readonly").to_string());
                     }
                     Kind::Choice(options) => {
                         let next = options
@@ -603,6 +602,11 @@ impl App {
                             .position(|o| *o == field.value)
                             .map_or(0, |i| (i + 1) % options.len());
                         field.value = options[next].to_string();
+                        if field.key == config::LANGUAGE_KEY {
+                            if let Some(lang) = Lang::parse(&field.value) {
+                                i18n::set(lang);
+                            }
+                        }
                     }
                     Kind::Secret => {
                         cfg.error = None;
@@ -624,7 +628,7 @@ impl App {
 
     fn save_config(&mut self) -> Vec<Effect> {
         if !self.cfg.dirty() {
-            self.notice = Some("No hay cambios que guardar.".to_string());
+            self.notice = Some(i18n::t("notice.no_changes").to_string());
             return Vec::new();
         }
         if self.deny_without_privileges() {
@@ -660,7 +664,8 @@ impl App {
                         cfg.pending_password = Some(edit.buffer.clone());
                     }
                 } else if let Err(e) = config::validate_field(field.key, &buffer) {
-                    cfg.error = Some(format!("Valor no válido: {e:#}"));
+                    let error = format!("{e:#}");
+                    cfg.error = Some(i18n::t_fmt("notice.invalid_value", &[("error", &error)]));
                     return;
                 } else {
                     field.value = buffer;
@@ -702,9 +707,7 @@ impl App {
             KeyCode::Char('g') => {
                 let chosen = paths.selected_paths();
                 if chosen.is_empty() {
-                    self.notice = Some(
-                        "Seleccione al menos una ruta (Espacio) antes de guardar.".to_string(),
-                    );
+                    self.notice = Some(i18n::t("notice.select_path").to_string());
                     return Vec::new();
                 }
                 if self.deny_without_privileges() {
@@ -745,8 +748,7 @@ impl App {
                     return Vec::new();
                 }
                 if action == Action::Update && !self.installed() {
-                    self.notice =
-                        Some("El servicio no está instalado: use primero «Instalar».".to_string());
+                    self.notice = Some(i18n::t("notice.update_not_installed").to_string());
                     return Vec::new();
                 }
                 self.service.confirm = Some(Confirm { action, yes: false });

@@ -21,8 +21,12 @@ const DEFAULT_SQL_PORT: u16 = 1433;
 /// File name looked up next to the executable when no config path is given.
 pub const DEFAULT_CONFIG_FILE: &str = "agent.conf";
 
+/// Key in `agent.conf` that stores the interface language (`es` or `en`).
+pub const LANGUAGE_KEY: &str = "LANGUAGE";
+
 /// Keys accepted in `agent.conf`.
 const FILE_KEYS: &[&str] = &[
+    LANGUAGE_KEY,
     "CONTROLD_ADDR",
     "INSTANCE_ID",
     "TLS_CERT",
@@ -446,6 +450,9 @@ pub(crate) fn validate_field(key: &str, value: &str) -> Result<()> {
         }
         "CATEGORIES" => {
             parse_categories(v)?;
+        }
+        "LANGUAGE" if crate::i18n::Lang::parse(v).is_none() => {
+            bail!("LANGUAGE must be es or en")
         }
         k if FILE_KEYS.contains(&k) => {}
         _ => bail!("unknown key {key}"),
@@ -1375,5 +1382,56 @@ mod tests {
         let dir = Path::new(".");
         assert!(validate_conf_text("INSTANCE_ID=a\n", dir).is_ok());
         assert!(validate_conf_text("SOURCE=sqlserver\n", dir).is_err());
+    }
+
+    #[test]
+    fn language_key_is_whitelisted_validated_and_invalid_values_are_ignored_in_files() {
+        let (values, warnings) = parse_conf("LANGUAGE=en\nINSTANCE_ID=x\n").unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(values["LANGUAGE"], "en");
+        let inv = build(&[], &[], Some(("/cfg", "LANGUAGE=en\n"))).unwrap();
+        assert!(inv.warnings.is_empty(), "{:?}", inv.warnings);
+        // Existing configs without the key stay valid and produce no warning.
+        let inv = build(&[], &[], Some(("/cfg", "INSTANCE_ID=x\n"))).unwrap();
+        assert!(inv.warnings.is_empty(), "{:?}", inv.warnings);
+        // Unknown keys are still rejected/warned as before.
+        let (_, warnings) = parse_conf("LANGUAGE=en\nFOO=1\n").unwrap();
+        assert!(warnings.iter().any(|w| w.contains("unknown key FOO")));
+        assert!(validate_field("NOPE", "1").is_err());
+        for good in ["es", "en", "EN", ""] {
+            assert!(validate_field("LANGUAGE", good).is_ok(), "{good:?}");
+        }
+        for bad in ["fr", "english", "es-ES"] {
+            assert!(validate_field("LANGUAGE", bad).is_err(), "{bad:?}");
+        }
+        // A manually edited invalid language never fails whole-file validation.
+        let dir = Path::new(".");
+        assert!(validate_conf_text("INSTANCE_ID=a\nLANGUAGE=xx\n", dir).is_ok());
+    }
+
+    #[test]
+    fn language_persists_through_confedit_without_touching_other_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.conf");
+        std::fs::write(
+            &path,
+            "# keep me\nINSTANCE_ID=prod-1\nSQL_USER=u\nLANGUAGE=es\n",
+        )
+        .unwrap();
+        assert_eq!(
+            crate::confedit::set_value(&path, "LANGUAGE", "en").unwrap(),
+            None
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            text,
+            "# keep me\nINSTANCE_ID=prod-1\nSQL_USER=u\nLANGUAGE=en\n"
+        );
+        let (values, warnings) = parse_conf(&text).unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(values["LANGUAGE"], "en");
+        // An invalid edit is rejected and leaves the file unchanged.
+        assert!(crate::confedit::set_value(&path, "LANGUAGE", "fr").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     }
 }

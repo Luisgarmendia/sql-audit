@@ -8,6 +8,7 @@ use super::app::{Action, Effect, HealthLine, Level, Msg, PathEntry, StatusInfo};
 use crate::command;
 use crate::confedit;
 use crate::config::{self, Config, SourceKind};
+use crate::i18n::t_fmt;
 use crate::install;
 use crate::plan::{self, Naming};
 use crate::platform;
@@ -52,14 +53,11 @@ impl Ctx {
     }
 
     fn instance_id(&self) -> Result<String> {
+        let path = self.conf_path.display().to_string();
         let text = safefs::read_plain_text(&self.conf_path)
-            .with_context(|| format!("no se pudo leer {}", self.conf_path.display()))?;
-        plan::conf_instance_id(&text).with_context(|| {
-            format!(
-                "{} no define INSTANCE_ID (use --config <archivo>)",
-                self.conf_path.display()
-            )
-        })
+            .with_context(|| t_fmt("error.read_conf", &[("path", &path)]))?;
+        plan::conf_instance_id(&text)
+            .with_context(|| t_fmt("error.instance_id_missing", &[("path", &path)]))
     }
 }
 
@@ -76,11 +74,14 @@ fn run(effect: Effect, ctx: &Ctx, tx: &Sender<Msg>) {
     let text = |e: anyhow::Error| format!("{e:#}");
     match effect {
         Effect::LoadStatus => send(Msg::Status(status_info(ctx).map_err(text))),
-        Effect::LoadConfig => send(Msg::ConfigText(
-            safefs::read_plain_text(&ctx.conf_path)
-                .with_context(|| format!("no se pudo leer {}", ctx.conf_path.display()))
-                .map_err(text),
-        )),
+        Effect::LoadConfig => {
+            let path = ctx.conf_path.display().to_string();
+            send(Msg::ConfigText(
+                safefs::read_plain_text(&ctx.conf_path)
+                    .with_context(|| t_fmt("error.read_conf", &[("path", &path)]))
+                    .map_err(text),
+            ))
+        }
         Effect::SaveConfig { edits, password } => send(Msg::Saved(
             confedit::save_edits(&ctx.conf_path, &edits, password.as_deref()).map_err(text),
         )),
@@ -145,7 +146,9 @@ fn child(
     let mut child = match spawned {
         Ok(c) => c,
         Err(e) => {
-            line(format!("No se pudo ejecutar {}: {e}", ctx.exe.display()));
+            let exe = ctx.exe.display().to_string();
+            let error = e.to_string();
+            line(t_fmt("error.run_exe", &[("exe", &exe), ("error", &error)]));
             return false;
         }
     };
@@ -201,14 +204,16 @@ fn discover(ctx: &Ctx) -> Result<Vec<PathEntry>> {
         |k| std::env::var(k).ok(),
         None,
     )
-    .context("configuración no válida")?;
-    let conn = inv.config.sql.as_ref().context(
-        "faltan los datos de conexión a SQL Server (SQL_HOST, SQL_AUTH, SQL_USER y contraseña)",
-    )?;
+    .context(crate::i18n::t("error.invalid_config"))?;
+    let conn = inv
+        .config
+        .sql
+        .as_ref()
+        .context(crate::i18n::t("error.missing_sql"))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .context("no se pudo iniciar el runtime")?;
+        .context(crate::i18n::t("error.runtime"))?;
     let entries = runtime
         .block_on(agent_core::discover_audits(conn))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -225,16 +230,14 @@ fn discover(ctx: &Ctx) -> Result<Vec<PathEntry>> {
 
 fn load_logs(ctx: &Ctx) -> Result<String> {
     let id = ctx.instance_id()?;
-    let naming = Naming::for_instance(&id).context("INSTANCE_ID vacío")?;
+    let naming = Naming::for_instance(&id).context(crate::i18n::t("error.empty_instance_id"))?;
     let dir = install::status_report(Some(&id))
         .ok()
         .and_then(|s| s.dir)
         .unwrap_or_else(|| ctx.conf_dir().to_path_buf());
     platform::recent_log(&naming, &dir)
         .map(|log| printable(&log))
-        .context(
-            "no hay log disponible (¿el servicio está instalado? en Linux se lee con journalctl)",
-        )
+        .context(crate::i18n::t("error.no_log"))
 }
 
 fn status_info(ctx: &Ctx) -> Result<StatusInfo> {
@@ -290,47 +293,65 @@ pub fn health_lines(
     let line = |level, text: String| HealthLine { level, text };
     let mut out = Vec::new();
     match loaded {
-        Err(e) => out.push(line(Level::Fail, format!("agent.conf no es válido: {e}"))),
+        Err(e) => out.push(line(
+            Level::Fail,
+            t_fmt("health.config_invalid", &[("error", &e)]),
+        )),
         Ok(cfg) => {
-            out.push(line(Level::Ok, "agent.conf válido".to_string()));
-            for (what, path) in [
-                ("certificado cliente", &cfg.tls_cert),
-                ("clave del cliente", &cfg.tls_key),
-                ("certificado CA", &cfg.tls_ca),
+            out.push(line(
+                Level::Ok,
+                crate::i18n::t("health.config_valid").to_string(),
+            ));
+            for (label_key, path) in [
+                ("health.client_cert", &cfg.tls_cert),
+                ("health.client_key", &cfg.tls_key),
+                ("health.ca_cert", &cfg.tls_ca),
             ] {
+                let what = crate::i18n::t(label_key);
                 out.push(if exists(path) {
-                    line(Level::Ok, format!("{what}: presente"))
+                    line(Level::Ok, t_fmt("health.present", &[("what", what)]))
                 } else {
-                    line(Level::Fail, format!("{what}: falta {}", path.display()))
+                    let path = path.display().to_string();
+                    line(
+                        Level::Fail,
+                        t_fmt("health.missing", &[("what", what), ("path", &path)]),
+                    )
                 });
             }
             out.push(match cfg.source {
-                SourceKind::SqlServer => line(Level::Ok, "origen: SQL Server".to_string()),
+                SourceKind::SqlServer => {
+                    line(Level::Ok, crate::i18n::t("health.source_sql").to_string())
+                }
                 SourceKind::Mock => line(
                     Level::Warn,
-                    "origen: mock (no audita SQL Server)".to_string(),
+                    crate::i18n::t("health.source_mock").to_string(),
                 ),
             });
         }
     }
     if needs_host_key {
         let key = conf_dir.join(agent_core::KEY_FILE_NAME);
+        let what = crate::i18n::t("health.host_key");
         out.push(if exists(&key) {
-            line(
-                Level::Ok,
-                "clave de cifrado de la contraseña: presente".to_string(),
-            )
+            line(Level::Ok, t_fmt("health.present", &[("what", what)]))
         } else {
+            let path = key.display().to_string();
             line(
                 Level::Fail,
-                format!("clave de cifrado de la contraseña: falta {}", key.display()),
+                t_fmt("health.missing", &[("what", what), ("path", &path)]),
             )
         });
     }
     out.push(if running {
-        line(Level::Ok, "servicio en ejecución".to_string())
+        line(
+            Level::Ok,
+            crate::i18n::t("health.service_running").to_string(),
+        )
     } else {
-        line(Level::Warn, "servicio detenido o no instalado".to_string())
+        line(
+            Level::Warn,
+            crate::i18n::t("health.service_stopped").to_string(),
+        )
     });
     out
 }
@@ -355,6 +376,7 @@ mod tests {
 
     #[test]
     fn health_reports_missing_files_and_state_without_the_network() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::Es);
         let c = cfg("mock");
         let present = |p: &Path| p.ends_with(c.tls_cert.file_name().unwrap());
         let lines = health_lines(Ok(&c), true, Path::new("/etc/a"), false, &present);
@@ -369,6 +391,7 @@ mod tests {
 
     #[test]
     fn health_with_everything_in_place_has_no_failures() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::Es);
         let c = cfg("mock");
         let lines = health_lines(Ok(&c), false, Path::new("."), true, &|_| true);
         assert!(texts(&lines, Level::Fail).is_empty());
@@ -377,12 +400,43 @@ mod tests {
 
     #[test]
     fn health_reports_an_invalid_config_and_skips_the_file_checks() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::Es);
         let lines = health_lines(Err("boom".into()), false, Path::new("."), true, &|_| true);
         assert_eq!(
             texts(&lines, Level::Fail),
             vec!["agent.conf no es válido: boom"]
         );
         assert_eq!(lines.len(), 2);
+    }
+
+    #[test]
+    fn health_lines_are_translated_to_english() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::En);
+        let c = cfg("mock");
+        let present = |p: &Path| p.ends_with(c.tls_cert.file_name().unwrap());
+        let lines = health_lines(Ok(&c), true, Path::new("/etc/a"), false, &present);
+        let ok = texts(&lines, Level::Ok);
+        assert!(ok.contains(&"agent.conf valid".to_string()), "{ok:?}");
+        assert!(ok.contains(&"client certificate: present".to_string()));
+        let fails = texts(&lines, Level::Fail);
+        assert!(
+            fails
+                .iter()
+                .any(|t| t.starts_with("CA certificate: missing")),
+            "{fails:?}"
+        );
+        let warns = texts(&lines, Level::Warn);
+        assert!(warns
+            .iter()
+            .any(|t| t == "source: mock (does not audit SQL Server)"));
+        assert!(warns
+            .iter()
+            .any(|t| t == "service stopped or not installed"));
+        let lines = health_lines(Err("boom".into()), false, Path::new("."), true, &|_| true);
+        assert_eq!(
+            texts(&lines, Level::Fail),
+            vec!["agent.conf is not valid: boom"]
+        );
     }
 
     #[test]

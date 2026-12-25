@@ -1,9 +1,14 @@
 use super::*;
 use crate::console::app::{Event, HealthLine, Msg, PathEntry, StatusInfo};
+use crate::i18n::{self, Lang};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::backend::TestBackend;
 use ratatui::style::Color;
 use ratatui::Terminal;
+
+fn es() -> i18n::TestLang {
+    i18n::use_lang(Lang::Es)
+}
 
 const CONF: &str = "INSTANCE_ID=prod-1\nSOURCE=sqlserver\nSQL_PORT=1433\nSQL_USER=sa\nSQL_PASSWORD_ENC=v1:AAAA\nAUDIT_PATH=/old/*.sqlaudit\n";
 
@@ -65,6 +70,7 @@ fn contains(lines: &[String], needle: &str) -> bool {
 
 #[test]
 fn every_screen_fits_80x24_with_the_menu_and_the_help_bar() {
+    let _lang = es();
     let mut app = App::new(false);
     app.update(Event::Msg(Msg::Status(Ok(status()))));
     app.update(Event::Msg(Msg::ConfigText(Ok(CONF.into()))));
@@ -83,6 +89,7 @@ fn every_screen_fits_80x24_with_the_menu_and_the_help_bar() {
 
 #[test]
 fn estado_shows_service_version_heartbeat_and_health() {
+    let _lang = es();
     let mut app = App::new(false);
     app.update(Event::Msg(Msg::Status(Ok(status()))));
     let lines = screen_text(&app);
@@ -103,6 +110,7 @@ fn estado_shows_service_version_heartbeat_and_health() {
 
 #[test]
 fn estado_shows_a_load_error() {
+    let _lang = es();
     let mut app = App::new(true);
     app.update(Event::Msg(Msg::Status(Err("sin instancia".into()))));
     assert!(contains(&screen_text(&app), "sin instancia"));
@@ -110,6 +118,7 @@ fn estado_shows_a_load_error() {
 
 #[test]
 fn configuracion_masks_the_password_and_hides_typed_characters() {
+    let _lang = es();
     let mut app = App::new(true);
     app.update(Event::Msg(Msg::ConfigText(Ok(CONF.into()))));
     goto(&mut app, Screen::Configuracion);
@@ -135,6 +144,7 @@ fn configuracion_masks_the_password_and_hides_typed_characters() {
 
 #[test]
 fn configuracion_shows_validation_errors_and_the_dirty_mark() {
+    let _lang = es();
     let mut app = App::new(true);
     app.update(Event::Msg(Msg::ConfigText(Ok(CONF.into()))));
     goto(&mut app, Screen::Configuracion);
@@ -162,6 +172,7 @@ fn configuracion_shows_validation_errors_and_the_dirty_mark() {
 
 #[test]
 fn the_selected_field_stays_visible_when_the_form_scrolls() {
+    let _lang = es();
     let mut app = App::new(true);
     app.update(Event::Msg(Msg::ConfigText(Ok(CONF.into()))));
     goto(&mut app, Screen::Configuracion);
@@ -171,6 +182,7 @@ fn the_selected_field_stays_visible_when_the_form_scrolls() {
 
 #[test]
 fn conexion_shows_output_and_result() {
+    let _lang = es();
     let mut app = App::new(false);
     goto(&mut app, Screen::Conexion);
     assert!(contains(&screen_text(&app), "Enter para ejecutar"));
@@ -191,6 +203,7 @@ fn conexion_shows_output_and_result() {
 
 #[test]
 fn rutas_lists_audits_with_their_selection() {
+    let _lang = es();
     let mut app = App::new(true);
     goto(&mut app, Screen::Rutas);
     assert!(contains(&screen_text(&app), "Pulse d"));
@@ -217,6 +230,7 @@ fn rutas_lists_audits_with_their_selection() {
 
 #[test]
 fn servicio_lists_actions_and_draws_the_confirmation_dialog() {
+    let _lang = es();
     let mut app = App::new(true);
     app.update(Event::Msg(Msg::Status(Ok(status()))));
     goto(&mut app, Screen::Servicio);
@@ -235,6 +249,7 @@ fn servicio_lists_actions_and_draws_the_confirmation_dialog() {
 
 #[test]
 fn servicio_shows_progress_output() {
+    let _lang = es();
     let mut app = App::new(true);
     app.update(Event::Msg(Msg::Status(Ok(status()))));
     goto(&mut app, Screen::Servicio);
@@ -249,6 +264,7 @@ fn servicio_shows_progress_output() {
 
 #[test]
 fn logs_show_the_tail_the_filter_and_errors() {
+    let _lang = es();
     let mut app = App::new(false);
     goto(&mut app, Screen::Logs);
     let text: String = (0..40)
@@ -275,6 +291,7 @@ fn logs_show_the_tail_the_filter_and_errors() {
 
 #[test]
 fn the_notice_line_shows_why_an_action_was_refused() {
+    let _lang = es();
     let mut app = App::new(false);
     goto(&mut app, Screen::Servicio);
     press(&mut app, KeyCode::Enter);
@@ -295,6 +312,7 @@ fn colors(terminal: &Terminal<TestBackend>) -> bool {
 
 #[test]
 fn no_color_removes_every_color_but_keeps_the_text() {
+    let _lang = es();
     let mut app = App::new(false);
     app.update(Event::Msg(Msg::Status(Ok(status()))));
     let plain = draw(&app, Theme::from_no_color(Some("1")));
@@ -303,4 +321,93 @@ fn no_color_removes_every_color_but_keeps_the_text() {
     assert!(colors(&colored));
     assert_eq!(rows(&plain), rows(&colored));
     assert!(Theme::from_no_color(Some("")).color);
+}
+
+#[test]
+fn english_rendering_covers_representative_screens_and_messages() {
+    let _lang = i18n::use_lang(Lang::En);
+    let mut app = App::new(true);
+    app.update(Event::Msg(Msg::Status(Ok(StatusInfo {
+        service: "SqlAuditAgent$prod-1".into(),
+        installed: true,
+        running: true,
+        state: "active".into(),
+        heartbeat: None,
+        version: "0.1.0".into(),
+        health: vec![HealthLine {
+            level: Level::Ok,
+            text: "agent.conf valid".into(),
+        }],
+    }))));
+    app.update(Event::Msg(Msg::ConfigText(Ok(CONF.into()))));
+    let lines = screen_text(&app);
+    for needle in [
+        "Status",
+        "Service:",
+        "Status:",
+        "Version:",
+        "Last heartbeat:",
+        "none recorded",
+        "Privileges:",
+        "administrator/root",
+        "Health (local checks)",
+        "agent.conf valid",
+        "Tab/←→ screen  q quit",
+    ] {
+        assert!(contains(&lines, needle), "{needle}\n{}", lines.join("\n"));
+    }
+    for screen in Screen::ALL {
+        goto(&mut app, screen);
+        let lines = screen_text(&app);
+        assert!(lines.last().unwrap().contains("Tab/←→ screen  q quit"));
+    }
+    goto(&mut app, Screen::Configuracion);
+    let lines = screen_text(&app);
+    assert!(contains(&lines, "Configuration"));
+    assert!(contains(&lines, "Language"));
+    assert!(contains(&lines, "SQL password"));
+    assert!(contains(&lines, "******** (encrypted)"));
+    assert!(!contains(&lines, "Configuración"));
+
+    goto(&mut app, Screen::Conexion);
+    assert!(contains(&screen_text(&app), "Enter to run the check."));
+    goto(&mut app, Screen::Rutas);
+    assert!(contains(&screen_text(&app), "Press d"));
+    goto(&mut app, Screen::Servicio);
+    let lines = screen_text(&app);
+    assert!(contains(&lines, "Install the service"));
+    assert!(contains(&lines, "Uninstall (deletes data)"));
+    press(&mut app, KeyCode::Enter);
+    let lines = screen_text(&app);
+    assert!(contains(&lines, "Confirm"));
+    assert!(contains(&lines, "A service is already installed"));
+    assert!(contains(&lines, "Yes") && contains(&lines, "No"));
+    assert!(lines.last().unwrap().contains("n/Esc No"));
+    press(&mut app, KeyCode::Esc);
+    goto(&mut app, Screen::Logs);
+    assert!(contains(&screen_text(&app), "Filter: (none; / to filter)"));
+}
+
+#[test]
+fn toggling_the_language_row_switches_the_rendered_ui_live() {
+    let _lang = es();
+    let mut app = App::new(true);
+    app.update(Event::Msg(Msg::ConfigText(Ok(CONF.into()))));
+    goto(&mut app, Screen::Configuracion);
+    let lines = screen_text(&app);
+    assert!(contains(&lines, "Configuración"));
+    assert!(contains(&lines, "Idioma"));
+    app.cfg.selected = app
+        .cfg
+        .fields
+        .iter()
+        .position(|f| f.key == "LANGUAGE")
+        .unwrap();
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(i18n::current(), Lang::En);
+    let lines = screen_text(&app);
+    assert!(contains(&lines, "Configuration"), "{}", lines.join("\n"));
+    assert!(contains(&lines, "Language"));
+    assert!(!contains(&lines, "Idioma"));
+    assert!(contains(&lines, "en"));
 }

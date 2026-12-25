@@ -1,5 +1,10 @@
 use super::*;
+use crate::i18n::{self, Lang};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+fn es() -> i18n::TestLang {
+    i18n::use_lang(Lang::Es)
+}
 
 const CONF: &str = "INSTANCE_ID=prod-1\nSOURCE=sqlserver\nSQL_PORT=1433\nSQL_USER=sa\nSQL_PASSWORD_ENC=v1:AAAA\nAUDIT_PATH=/old/*.sqlaudit\n";
 
@@ -65,6 +70,7 @@ fn mentions_privileges(notice: &Option<String>) -> bool {
 
 #[test]
 fn tab_and_backtab_cycle_through_every_screen() {
+    let _lang = es();
     let mut a = app(false);
     let mut seen = vec![a.screen];
     for _ in 0..6 {
@@ -79,6 +85,7 @@ fn tab_and_backtab_cycle_through_every_screen() {
 
 #[test]
 fn startup_and_screen_changes_request_the_data_they_show() {
+    let _lang = es();
     let mut a = app(false);
     assert_eq!(a.init(), vec![Effect::LoadStatus, Effect::LoadConfig]);
     assert_eq!(press(&mut a, KeyCode::BackTab), vec![Effect::LoadLogs]);
@@ -87,6 +94,7 @@ fn startup_and_screen_changes_request_the_data_they_show() {
 
 #[test]
 fn q_quits_but_is_text_while_editing() {
+    let _lang = es();
     let mut a = app(true);
     loaded_config(&mut a);
     select(&mut a, "SQL_USER");
@@ -100,6 +108,7 @@ fn q_quits_but_is_text_while_editing() {
 
 #[test]
 fn config_fields_show_file_values_and_never_the_password() {
+    let _lang = es();
     let mut a = app(true);
     loaded_config(&mut a);
     assert_eq!(value(&a, "SQL_PORT"), "1433");
@@ -113,6 +122,7 @@ fn config_fields_show_file_values_and_never_the_password() {
 
 #[test]
 fn an_invalid_value_stays_in_the_editor_with_an_error_and_changes_nothing() {
+    let _lang = es();
     let mut a = app(true);
     loaded_config(&mut a);
     select(&mut a, "SQL_PORT");
@@ -133,6 +143,7 @@ fn an_invalid_value_stays_in_the_editor_with_an_error_and_changes_nothing() {
 
 #[test]
 fn a_valid_value_is_kept_and_marks_the_form_dirty() {
+    let _lang = es();
     let mut a = app(true);
     loaded_config(&mut a);
     select(&mut a, "SQL_PORT");
@@ -148,6 +159,7 @@ fn a_valid_value_is_kept_and_marks_the_form_dirty() {
 
 #[test]
 fn choice_fields_cycle_their_options_and_instance_id_is_read_only() {
+    let _lang = es();
     let mut a = app(true);
     loaded_config(&mut a);
     select(&mut a, "SOURCE");
@@ -164,6 +176,7 @@ fn choice_fields_cycle_their_options_and_instance_id_is_read_only() {
 
 #[test]
 fn saving_needs_privileges_and_sends_only_the_changed_fields() {
+    let _lang = es();
     for privileged in [false, true] {
         let mut a = app(privileged);
         loaded_config(&mut a);
@@ -190,6 +203,7 @@ fn saving_needs_privileges_and_sends_only_the_changed_fields() {
 
 #[test]
 fn the_password_is_typed_hidden_and_sent_for_encryption() {
+    let _lang = es();
     let mut a = app(true);
     loaded_config(&mut a);
     select(&mut a, "SQL_PASSWORD");
@@ -211,6 +225,7 @@ fn the_password_is_typed_hidden_and_sent_for_encryption() {
 
 #[test]
 fn save_results_reload_the_file_or_keep_the_edits() {
+    let _lang = es();
     let mut a = app(true);
     loaded_config(&mut a);
     select(&mut a, "SQL_USER");
@@ -235,6 +250,7 @@ fn save_results_reload_the_file_or_keep_the_edits() {
 
 #[test]
 fn connection_check_runs_once_and_collects_its_output() {
+    let _lang = es();
     let mut a = app(false);
     goto(&mut a, Screen::Conexion);
     assert_eq!(press(&mut a, KeyCode::Enter), vec![Effect::RunCheck]);
@@ -265,6 +281,7 @@ fn entries() -> Vec<PathEntry> {
 
 #[test]
 fn discovery_preselects_enabled_file_audits_and_writes_the_chosen_paths() {
+    let _lang = es();
     let mut a = app(true);
     goto(&mut a, Screen::Rutas);
     assert_eq!(press(&mut a, KeyCode::Char('d')), vec![Effect::Discover]);
@@ -294,6 +311,7 @@ fn discovery_preselects_enabled_file_audits_and_writes_the_chosen_paths() {
 
 #[test]
 fn writing_audit_paths_needs_a_selection_and_privileges() {
+    let _lang = es();
     let mut a = app(true);
     goto(&mut a, Screen::Rutas);
     msg(&mut a, Msg::Discovered(Ok(entries())));
@@ -313,6 +331,7 @@ fn writing_audit_paths_needs_a_selection_and_privileges() {
 
 #[test]
 fn discovery_errors_are_shown_not_selected() {
+    let _lang = es();
     let mut a = app(true);
     goto(&mut a, Screen::Rutas);
     press(&mut a, KeyCode::Char('d'));
@@ -331,6 +350,7 @@ fn service_app(installed: bool, privileged: bool) -> App {
 
 #[test]
 fn install_needs_a_confirmation_before_anything_runs() {
+    let _lang = es();
     let mut a = service_app(false, true);
     assert!(press(&mut a, KeyCode::Enter).is_empty());
     assert!(a.service.confirm.is_some());
@@ -353,6 +373,7 @@ fn install_needs_a_confirmation_before_anything_runs() {
 
 #[test]
 fn uninstall_variants_confirm_with_the_s_shortcut() {
+    let _lang = es();
     let mut a = service_app(true, true);
     press(&mut a, KeyCode::Down);
     press(&mut a, KeyCode::Down);
@@ -376,6 +397,7 @@ fn uninstall_variants_confirm_with_the_s_shortcut() {
 
 #[test]
 fn write_actions_explain_missing_privileges_and_update_needs_an_install() {
+    let _lang = es();
     let mut a = service_app(false, false);
     assert!(press(&mut a, KeyCode::Enter).is_empty());
     assert!(a.service.confirm.is_none());
@@ -390,6 +412,7 @@ fn write_actions_explain_missing_privileges_and_update_needs_an_install() {
 
 #[test]
 fn log_filter_is_typed_applied_and_cleared() {
+    let _lang = es();
     let mut a = app(false);
     goto(&mut a, Screen::Logs);
     msg(
@@ -412,6 +435,7 @@ fn log_filter_is_typed_applied_and_cleared() {
 
 #[test]
 fn load_errors_are_kept_for_display() {
+    let _lang = es();
     let mut a = app(false);
     msg(&mut a, Msg::Status(Err("no instance".into())));
     assert_eq!(
@@ -421,4 +445,82 @@ fn load_errors_are_kept_for_display() {
     msg(&mut a, Msg::ConfigText(Err("missing file".into())));
     assert_eq!(a.cfg.load_error.as_deref(), Some("missing file"));
     assert!(a.cfg.fields.is_empty());
+}
+
+#[test]
+fn language_row_switches_live_and_saves_only_the_language() {
+    let _lang = es();
+    let mut a = app(true);
+    loaded_config(&mut a);
+    assert_eq!(value(&a, "LANGUAGE"), "es");
+    assert_eq!(i18n::current(), Lang::Es);
+    select(&mut a, "LANGUAGE");
+    assert!(press(&mut a, KeyCode::Enter).is_empty());
+    assert_eq!(value(&a, "LANGUAGE"), "en");
+    assert_eq!(i18n::current(), Lang::En);
+    assert!(a.cfg.dirty());
+    assert_eq!(
+        press(&mut a, KeyCode::Char('s')),
+        vec![Effect::SaveConfig {
+            edits: vec![("LANGUAGE".into(), "en".into())],
+            password: None
+        }]
+    );
+    assert_eq!(msg(&mut a, Msg::Saved(Ok(None))), vec![Effect::LoadConfig]);
+    msg(&mut a, Msg::ConfigText(Ok(CONF.into())));
+    assert_eq!(i18n::current(), Lang::En);
+    assert_eq!(value(&a, "LANGUAGE"), "en");
+    assert!(!a.cfg.dirty());
+    select(&mut a, "LANGUAGE");
+    press(&mut a, KeyCode::Enter);
+    assert_eq!(value(&a, "LANGUAGE"), "es");
+    assert_eq!(i18n::current(), Lang::Es);
+}
+
+#[test]
+fn english_notices_and_validation_errors_are_complete() {
+    let _lang = i18n::use_lang(Lang::En);
+    let mut a = app(false);
+    loaded_config(&mut a);
+    select(&mut a, "SQL_PORT");
+    press(&mut a, KeyCode::Enter);
+    for _ in 0..4 {
+        press(&mut a, KeyCode::Backspace);
+    }
+    typ(&mut a, "70000");
+    press(&mut a, KeyCode::Enter);
+    assert!(
+        a.cfg
+            .error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("Invalid value:")),
+        "{:?}",
+        a.cfg.error
+    );
+    press(&mut a, KeyCode::Esc);
+    select(&mut a, "INSTANCE_ID");
+    press(&mut a, KeyCode::Enter);
+    assert!(a
+        .notice
+        .as_deref()
+        .is_some_and(|n| n.contains("cannot be changed")));
+    a.notice = None;
+    assert!(press(&mut a, KeyCode::Char('s')).is_empty());
+    assert_eq!(a.notice.as_deref(), Some("There are no changes to save."));
+
+    let mut b = app(false);
+    goto(&mut b, Screen::Servicio);
+    press(&mut b, KeyCode::Enter);
+    assert!(b
+        .notice
+        .as_deref()
+        .is_some_and(|n| n.starts_with("Administrator/root privileges")));
+    msg(&mut b, Msg::Saved(Err("denied".into())));
+    assert!(
+        b.notice
+            .as_deref()
+            .is_some_and(|n| n.starts_with("Could not save: denied")),
+        "{:?}",
+        b.notice
+    );
 }

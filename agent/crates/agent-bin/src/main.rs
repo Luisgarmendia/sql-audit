@@ -12,6 +12,7 @@ mod confedit;
 mod config;
 mod console;
 mod discover;
+mod i18n;
 mod install;
 mod instance_suffix;
 mod logfile;
@@ -49,8 +50,9 @@ USAGE:
     agent-bin install --answers <file> [--install-dir <dir>] [--skip-check]
                                       unattended install: the answers file is an agent.conf
                                       (a plain SQL_PASSWORD is stored encrypted)
-    agent-bin console [--config <file>]
-                                      full-screen management console (keyboard only)
+    agent-bin console [--config <file>] [--lang es|en]
+                                      full-screen management console (keyboard only);
+                                      --lang selects the language (also SQLAUDIT_LANG)
     agent-bin check|discover [FLAGS]  same as --check / --discover-audits
     agent-bin config show [--config <file>]
                                       print agent.conf with the password masked
