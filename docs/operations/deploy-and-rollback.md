@@ -164,7 +164,10 @@ follow `journalctl -u sql-audit-platform`; the Windows service writes no log fil
 The binary replacement is all or nothing (`desktop/src/bin/platform_setup/upgrade.rs`):
 
 1. After terminating a running `sql-audit-desktop.exe` the installer waits for it to exit
-   (at most 30 s) before copying.
+   (at most 30 s) before copying. A host update requested from the desktop console on
+   Windows starts a hidden sibling `sqlaudit-tui.exe` helper beforehand that reopens the
+   console in the user session once the installer finishes; an update started from the web
+   console or CLI does not reopen it ([apply a host update](release.md#apply-a-host-update)).
 2. Every payload file (`controld.exe`, `sql-audit-desktop.exe`, `sqlaudit-tui.exe`, the
    `agent-bin` factory binaries) is first copied to `<name>.new` next to its destination and
    its SHA-256 is checked against the payload; a mismatch replaces nothing.

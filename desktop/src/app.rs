@@ -25,6 +25,7 @@ use crate::dropdown;
 use crate::format;
 use crate::ldap;
 use crate::logging;
+use crate::relaunch_after_update;
 use crate::save_dialog;
 use crate::smtp;
 use crate::text_edit::EditState;
@@ -2481,6 +2482,7 @@ impl ControlPlane {
             return;
         };
         logging::info(format!("aplicar actualización: solicitado {target}"));
+        trigger_relaunch_before_apply(&self.update_apply, Some(token.as_str()));
         let api_base = self.api_base.clone();
         let tls = self.tls.clone();
         cx.spawn(async move |this, cx| {
@@ -13310,6 +13312,59 @@ fn render_loading_state(api_base: &str) -> Div {
         )
 }
 
+/// Whether a confirmed apply may start the relaunch helper: the request must
+/// have passed confirmation (`Applying`) and have a token. A failed token
+/// check never reaches the POST or the helper.
+fn relaunch_helper_allowed(state: &UpdateApplyState, token: Option<&str>) -> bool {
+    matches!(state, UpdateApplyState::Applying { .. })
+        && token.is_some_and(|token| !token.trim().is_empty())
+}
+
+/// Starts the best-effort relaunch helper before `POST /api/update/apply`.
+/// Missing executable or spawn errors are logged and never block the request.
+#[cfg(windows)]
+fn trigger_relaunch_before_apply(state: &UpdateApplyState, token: Option<&str>) {
+    if !relaunch_helper_allowed(state, token) {
+        return;
+    }
+    let current_exe = std::env::current_exe().ok();
+    let result = spawn_relaunch_helper_before_apply(
+        current_exe.as_deref(),
+        std::process::id(),
+        relaunch_after_update::unix_now_ms(),
+    );
+    match result {
+        Ok(()) => logging::info("reabrir consola tras actualizar: helper iniciado"),
+        Err(error) => logging::warn(format!("reabrir consola tras actualizar: {error}")),
+    }
+}
+
+#[cfg(not(windows))]
+fn trigger_relaunch_before_apply(_state: &UpdateApplyState, _token: Option<&str>) {}
+
+/// Builds the helper command from the current executable and spawns it on
+/// Windows; on other platforms nothing is spawned.
+fn spawn_relaunch_helper_before_apply(
+    current_exe: Option<&std::path::Path>,
+    old_pid: u32,
+    started_unix_ms: u64,
+) -> Result<(), String> {
+    let spawn = |helper: &std::path::Path,
+                 args: &relaunch_after_update::RelaunchArgs|
+     -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            relaunch_after_update::spawn_helper_process(helper, args)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (helper, args);
+            Ok(())
+        }
+    };
+    relaunch_after_update::trigger_relaunch_helper(current_exe, old_pid, started_unix_ms, spawn)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -13485,6 +13540,52 @@ mod tests {
                 true
             ))
         );
+    }
+
+    #[test]
+    fn relaunch_helper_only_runs_for_a_confirmed_apply_with_a_token() {
+        let applying = UpdateApplyState::Applying {
+            target: "0.1.7".into(),
+        };
+        assert!(relaunch_helper_allowed(&applying, Some("tok")));
+        assert!(!relaunch_helper_allowed(&applying, None));
+        assert!(!relaunch_helper_allowed(&applying, Some("   ")));
+        assert!(!relaunch_helper_allowed(
+            &UpdateApplyState::Idle,
+            Some("tok")
+        ));
+        assert!(!relaunch_helper_allowed(
+            &UpdateApplyState::Confirming {
+                target: "0.1.7".into()
+            },
+            Some("tok")
+        ));
+        assert!(!relaunch_helper_allowed(
+            &UpdateApplyState::Applied {
+                target: "0.1.7".into()
+            },
+            Some("tok")
+        ));
+        assert!(!relaunch_helper_allowed(
+            &UpdateApplyState::Failed {
+                target: "0.1.7".into(),
+                message: "x".into()
+            },
+            Some("tok")
+        ));
+    }
+
+    #[test]
+    fn relaunch_helper_spawn_failure_is_reported_and_never_blocks_the_apply() {
+        // The apply flow logs this error and still sends the POST.
+        assert!(spawn_relaunch_helper_before_apply(None, 1234, 1).is_err());
+        let missing = std::env::temp_dir()
+            .join(format!("sql-audit-missing-helper-{}", std::process::id()))
+            .join("sql-audit-desktop.exe");
+        #[cfg(windows)]
+        assert!(spawn_relaunch_helper_before_apply(Some(&missing), 1234, 1).is_err());
+        #[cfg(not(windows))]
+        assert!(spawn_relaunch_helper_before_apply(Some(&missing), 1234, 1).is_ok());
     }
 
     #[test]

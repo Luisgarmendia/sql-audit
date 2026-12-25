@@ -12,7 +12,8 @@ mod titlebar;
 
 // Shared with the TUI binary through the package library.
 pub use sql_audit_desktop::{
-    alerts, api, auth, backup, format, inputs, ldap, logging, smtp, text_edit,
+    alerts, api, auth, backup, format, inputs, ldap, logging, relaunch_after_update, smtp,
+    text_edit,
 };
 pub use titlebar::theme;
 
