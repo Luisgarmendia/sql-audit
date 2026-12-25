@@ -11,6 +11,7 @@ use crate::pb::{AuditEvent, Category, ExclusionRule};
 use crate::sqlserver_cursor::{file_key, Block, Cursor, Position};
 use crate::sqlserver_map::{category_selected, classify, normalize, AuditRow};
 use std::collections::HashMap;
+use std::time::Duration;
 use tiberius::ColumnData;
 
 /// The columns that say where a row is.
@@ -78,6 +79,11 @@ pub(crate) fn rules_limit(message: &str) -> Option<String> {
     }
 }
 
+/// First wait before retrying the full exclusion rule set after degrading.
+const RETRY_INITIAL: Duration = Duration::from_secs(10 * 60);
+/// Largest wait between full-rule retries after repeated failures.
+const RETRY_MAX: Duration = Duration::from_secs(60 * 60);
+
 /// How many of the exclusion rules SQL Server runs. Rules it cannot run must not
 /// stop the reading: their events are delivered instead.
 #[derive(Debug, Default)]
@@ -86,6 +92,26 @@ pub(crate) struct RuleFit {
     rules: Vec<ExclusionRule>,
     kept: usize,
     cause: Option<String>,
+    /// When the full rule set is to be tried again while degraded.
+    retry_at: Option<tokio::time::Instant>,
+    /// Delay scheduled for the next retry (doubles on failure up to RETRY_MAX).
+    retry_in: Duration,
+}
+
+fn describe_wait(wait: Duration) -> String {
+    let secs = wait.as_secs();
+    if secs >= 60 {
+        let mins = secs.div_ceil(60);
+        if mins == 1 {
+            "1 minute".to_string()
+        } else {
+            format!("{mins} minutes")
+        }
+    } else if secs == 1 {
+        "1 second".to_string()
+    } else {
+        format!("{secs} seconds")
+    }
 }
 
 impl RuleFit {
@@ -94,17 +120,41 @@ impl RuleFit {
             self.rules = rules.to_vec();
             self.kept = rules.len();
             self.cause = None;
+            self.retry_at = None;
+            self.retry_in = RETRY_INITIAL;
         }
+    }
+
+    fn retry_due(&self) -> bool {
+        self.cause.is_some()
+            && self
+                .retry_at
+                .is_some_and(|at| tokio::time::Instant::now() >= at)
+    }
+
+    fn schedule_initial(&mut self) {
+        self.retry_in = RETRY_INITIAL;
+        self.retry_at = Some(tokio::time::Instant::now() + self.retry_in);
+    }
+
+    fn schedule_next(&mut self) {
+        self.retry_in = self.retry_in.saturating_mul(2).min(RETRY_MAX);
+        self.retry_at = Some(tokio::time::Instant::now() + self.retry_in);
     }
 
     /// What to say while some rules are not applied.
     pub(crate) fn degraded(&self) -> Option<String> {
         self.cause.as_ref().map(|cause| {
+            let wait = self
+                .retry_at
+                .map(|at| at.saturating_duration_since(tokio::time::Instant::now()))
+                .unwrap_or_default();
             format!(
-                "SQL Server cannot run the exclusion rules ({cause}): {} of {} applied until \
-                 they change; events the others exclude are delivered",
+                "SQL Server cannot run the exclusion rules ({cause}): {} of {} apply; events the \
+                 others exclude are delivered; retrying all rules in {}",
                 self.kept,
-                self.rules.len()
+                self.rules.len(),
+                describe_wait(wait)
             )
         })
     }
@@ -128,24 +178,47 @@ pub(crate) async fn read_fitting(
     first: bool,
 ) -> Result<Vec<Cells>, ReadError> {
     fit.follow(rules);
-    let mut kept = fit.kept;
-    let mut cause = None;
+    let retrying = fit.retry_due();
+    let mut kept = if retrying { rules.len() } else { fit.kept };
+    let mut cause = if retrying { None } else { fit.cause.clone() };
     loop {
         match read.rows(&rules[..kept]).await {
-            Ok(rows) if kept == fit.kept => return Ok(rows),
             Ok(rows) => {
-                fit.kept = kept;
-                fit.cause = cause;
-                return if first {
-                    Ok(rows)
-                } else {
-                    Err(ReadError::Retry(
-                        "fewer exclusion rules applied; reading the page again".into(),
-                    ))
-                };
+                if retrying && kept == rules.len() {
+                    fit.kept = kept;
+                    fit.cause = None;
+                    fit.retry_at = None;
+                    fit.retry_in = RETRY_INITIAL;
+                    return Ok(rows);
+                }
+                let changed = kept != fit.kept || cause != fit.cause || retrying;
+                if changed {
+                    fit.kept = kept;
+                    fit.cause = cause.clone();
+                    if kept < rules.len() {
+                        if retrying {
+                            fit.schedule_next();
+                        } else if fit.retry_at.is_none() {
+                            fit.schedule_initial();
+                        }
+                    } else {
+                        fit.cause = None;
+                        fit.retry_at = None;
+                        fit.retry_in = RETRY_INITIAL;
+                    }
+                    if !first {
+                        return Err(ReadError::Retry(
+                            "fewer exclusion rules applied; reading the page again".into(),
+                        ));
+                    }
+                }
+                return Ok(rows);
             }
             Err(ReadError::Retry(message)) if kept > 0 => {
                 let Some(limit) = rules_limit(&message) else {
+                    if retrying {
+                        fit.schedule_next();
+                    }
                     return Err(ReadError::Retry(message));
                 };
                 kept = if limit.starts_with("error") {
@@ -155,7 +228,12 @@ pub(crate) async fn read_fitting(
                 };
                 cause = Some(limit);
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                if retrying {
+                    fit.schedule_next();
+                }
+                return Err(error);
+            }
         }
     }
 }

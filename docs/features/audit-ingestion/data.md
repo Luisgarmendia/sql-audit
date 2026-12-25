@@ -211,6 +211,35 @@ assigned by the agent, so **every row is stored again as a new event**: duplicat
 raised again for old events, and events that retention had deleted come back. The cost is
 the whole backlog at 1,000 rows per query, each query scanning what is left of the files.
 
+### Coverage, delivered progress and degraded exclusions
+
+The heartbeat's `AuditHealth` reports coverage and delivery facts per audit path (fields
+in [the gRPC audit API](../../api/grpc-audit.md)):
+
+- **Coverage** reuses the per-poll folder listing: `audit_files` is the number of listed
+  files, `total_file_bytes` the sum of their sizes and `oldest_file_unix_ms` the oldest
+  readable `creation_time` (UTC ms; 0 when unknown). No extra file IO is done. On Linux
+  the listing creation time may be a placeholder (1601), which makes the coverage window
+  look very wide; that is a documented limit. `max_file_size_bytes` and
+  `max_rollover_files` come from `sys.server_file_audits` in the health catalog query; a
+  missing/non-file audit or NULL leaves them 0.
+- **File progress** tallies delivered events per audit file from `raw.file_name` in memory
+  since the agent process started (`SharedPollHealth::record_delivered` at cursor commit).
+  The heartbeat carries at most 200 files per path, busiest first then newest, only files
+  with rows delivered > 0; the map is bounded (evicts the least busy/oldest entry), so
+  memory never grows with rollover. Counts reset on restart and cover only reported files.
+  The platform compares them with stored events per file for reconciliation; a network
+  backlog or rejected events show as differences.
+- **Degraded exclusions**: when SQL Server rejects the exclusion rules (error 191, 701,
+  8003, 8621, 8623, 8631, 8632 or a timeout), `RuleFit` reduces the rules as before, but
+  retries the FULL set 10 minutes after degrading, then doubling the wait up to 60 minutes.
+  A rule change or startup retries the full set immediately; a successful full retry
+  clears the degraded state and resets the wait to 10 minutes. The text states how many
+  rules apply, the cause and when the full set will be retried; it goes to
+  `AuditHealth.degraded_message`, never to `last_error_code`/`last_error_message`. The
+  platform maps it to warning `exclusions_degraded` (old agents that put it in
+  `last_error_message` still show critical `read_error`).
+
 ### Text is read as bytes; unreadable records
 
 SQL Server cuts values at UTF-16 units, so a column can end in half a surrogate pair.

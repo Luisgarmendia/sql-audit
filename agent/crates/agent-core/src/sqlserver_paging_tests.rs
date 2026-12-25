@@ -2270,6 +2270,7 @@ async fn rules_sql_server_rejects_never_stop_the_reading() {
         said.contains("error 8632") && said.contains("1 of 6"),
         "{said}"
     );
+    assert!(said.contains("10 minutes"), "{said}");
     // Remembered: no query is rejected again.
     assert_eq!(
         read_more(&mut run, 30).await,
@@ -2285,6 +2286,101 @@ async fn rules_sql_server_rejects_never_stop_the_reading() {
     assert_eq!(run.sim.rejected, 2);
     assert_eq!(run.sim.fit.degraded(), None);
     run.check("rules too big, then small");
+}
+
+async fn read_one_rule_fit(fit: &mut RuleFit, sim: &mut Sim, rules: &[ExclusionRule]) {
+    let at = Cursor::default();
+    let mut page = SimPage {
+        sim,
+        at: &at,
+        skip: 0,
+        take: 1,
+        column: None,
+    };
+    read_fitting(fit, &mut page, rules, true)
+        .await
+        .expect("a read");
+}
+
+#[tokio::test(start_paused = true)]
+async fn degraded_rules_retry_full_backoff_doubles_and_success_resets() {
+    let rules = some_rules(6);
+    let mut sim = Sim {
+        capacity: Some((4, TOO_COMPLEX)),
+        ..Sim::default()
+    };
+    let mut fit = RuleFit::default();
+    read_one_rule_fit(&mut fit, &mut sim, &rules).await;
+    assert_eq!(sim.rejected, 2);
+    let said = fit.degraded().unwrap();
+    assert!(
+        said.contains("1 of 6") && said.contains("error 8632"),
+        "{said}"
+    );
+    assert!(said.contains("10 minutes"), "{said}");
+
+    // Not due yet: the reduced set is used and nothing is rejected.
+    tokio::time::advance(Duration::from_secs(599)).await;
+    read_one_rule_fit(&mut fit, &mut sim, &rules).await;
+    assert_eq!(sim.rejected, 2);
+    assert!(fit.degraded().unwrap().contains("1 second"));
+
+    // First retry at ten minutes tries all rules, fails and doubles to twenty.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    read_one_rule_fit(&mut fit, &mut sim, &rules).await;
+    assert_eq!(sim.rejected, 4);
+    let said = fit.degraded().unwrap();
+    assert!(said.contains("20 minutes"), "{said}");
+
+    // Doubling: 20 -> 40 -> 60 -> 60 (maximum).
+    tokio::time::advance(Duration::from_secs(20 * 60)).await;
+    read_one_rule_fit(&mut fit, &mut sim, &rules).await;
+    assert_eq!(sim.rejected, 6);
+    assert!(fit.degraded().unwrap().contains("40 minutes"));
+
+    tokio::time::advance(Duration::from_secs(40 * 60)).await;
+    read_one_rule_fit(&mut fit, &mut sim, &rules).await;
+    assert_eq!(sim.rejected, 8);
+    assert!(fit.degraded().unwrap().contains("60 minutes"));
+
+    tokio::time::advance(Duration::from_secs(60 * 60)).await;
+    read_one_rule_fit(&mut fit, &mut sim, &rules).await;
+    assert_eq!(sim.rejected, 10);
+    assert!(fit.degraded().unwrap().contains("60 minutes"));
+
+    // A successful full retry clears the degraded state and resets the backoff.
+    sim.capacity = Some((12, TOO_COMPLEX));
+    tokio::time::advance(Duration::from_secs(60 * 60)).await;
+    read_one_rule_fit(&mut fit, &mut sim, &rules).await;
+    assert_eq!(sim.rejected, 10);
+    assert_eq!(fit.degraded(), None);
+
+    sim.capacity = Some((4, TOO_COMPLEX));
+    read_one_rule_fit(&mut fit, &mut sim, &rules).await;
+    assert_eq!(sim.rejected, 12);
+    assert!(fit.degraded().unwrap().contains("10 minutes"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rule_change_retries_the_full_set_at_once_and_restarts_the_backoff() {
+    let rules = some_rules(6);
+    let mut sim = Sim {
+        capacity: Some((4, TOO_COMPLEX)),
+        ..Sim::default()
+    };
+    let mut fit = RuleFit::default();
+    read_one_rule_fit(&mut fit, &mut sim, &rules).await;
+    assert_eq!(sim.rejected, 2);
+    tokio::time::advance(Duration::from_secs(60)).await;
+    // Not due for another nine minutes, but the rules changed.
+    let changed = some_rules(5);
+    read_one_rule_fit(&mut fit, &mut sim, &changed).await;
+    assert_eq!(sim.rejected, 3);
+    let said = fit.degraded().unwrap();
+    assert!(
+        said.contains("2 of 5") && said.contains("10 minutes"),
+        "{said}"
+    );
 }
 
 #[tokio::test]
