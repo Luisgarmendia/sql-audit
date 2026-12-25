@@ -77,6 +77,9 @@
   let excluding = $state(false);
   let panelEl = $state();
   let seq = 0;
+  let copiedId = $state(null);
+  let copyFailedId = $state(null);
+  let copyTimer = null;
   let lastToken = untrack(() => refreshToken);
 
   let chips = $derived(groupChips(detail?.group));
@@ -93,6 +96,10 @@
   let notes = $derived(Array.isArray(detail?.notes) ? detail.notes : []);
   let counts = $derived(incidentCounts(detail, breakdown));
   let since = $derived(detail && events ? sinceActionCounts(detail, events.items, events.total) : {});
+  let changes = $derived(Array.isArray(detail?.changes) ? detail.changes : []);
+  let baselineNoEvents = $derived(
+    changes.length > 0 && events && (events.total || 0) === 0 && (events.items?.length ?? 0) === 0
+  );
 
   function ruleLines(rule) {
     const filter = filterSummaryParts(rule.filter, (op) => t("ruleForm.operator." + op), t("ruleForm.filterAnd"));
@@ -105,6 +112,64 @@
 
   function fieldLabel(field) {
     return FIELD_KEYS[field] ? t(FIELD_KEYS[field]) : field;
+  }
+
+  function sectionLabel(section) {
+    const key = "incident.section." + section;
+    const text = t(key);
+    return text === key ? section : text;
+  }
+
+  function changeValue(value, missingKey) {
+    return value === null || value === undefined ? t(missingKey) : String(value);
+  }
+
+  function changeLine(change) {
+    return (
+      String(change.key ?? "") +
+      ": " +
+      changeValue(change.before, "incident.changes.added") +
+      " → " +
+      changeValue(change.after, "incident.changes.removed")
+    );
+  }
+
+  function fallbackCopy(text) {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.className = "sr-only";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    if (!ok) throw new Error("copy failed");
+  }
+
+  async function copyRollback(change) {
+    const text = change?.rollback;
+    if (!text) return;
+    let ok = true;
+    try {
+      if (navigator.clipboard?.writeText && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        fallbackCopy(text);
+      }
+    } catch {
+      try {
+        fallbackCopy(text);
+      } catch {
+        ok = false;
+      }
+    }
+    copiedId = ok ? change.id : null;
+    copyFailedId = ok ? null : change.id;
+    if (copyTimer) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      copiedId = null;
+      copyFailedId = null;
+    }, 1400);
   }
 
   function fmtWindow(seconds) {
@@ -167,6 +232,7 @@
     loadAll();
     return () => {
       seq++;
+      if (copyTimer) clearTimeout(copyTimer);
     };
   });
   $effect(() => {
@@ -366,6 +432,34 @@
       </dl>
     </section>
 
+    {#if changes.length > 0}
+      <section class="inc-sec" aria-labelledby="inc-changes-title">
+        <h3 id="inc-changes-title">{t("incident.changes.title")}</h3>
+        <ul class="inc-changes">
+          {#each changes as change, index (change.id ?? index)}
+            <li class="inc-change">
+              <p class="inc-change-meta">
+                <time datetime={change.detected_at} title={fmtExact(change.detected_at)}>{fmtDateTime(change.detected_at, fmtIso)}</time>
+                <span>{sectionLabel(change.section)}</span>
+                {#if change.database_name}
+                  <span>{t("incident.changes.database")}: {change.database_name}</span>
+                {/if}
+              </p>
+              <p class="inc-change-line"><code class="inc-change-diff">{changeLine(change)}</code></p>
+              <p class="inc-change-action">
+                {#if change.rollback}
+                  <button type="button" class="copy-btn" onclick={() => copyRollback(change)}>{t("incident.changes.copyRollback")}</button>
+                  <span class="c-faint" aria-live="polite">{copiedId === change.id ? t("incident.changes.copied") : copyFailedId === change.id ? t("incident.changes.copyFailed") : ""}</span>
+                {:else}
+                  <span class="c-faint">{t("incident.changes.noRollback")}</span>
+                {/if}
+              </p>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
+
     <section class="inc-sec" aria-label={t("incident.actions")}>
       <div class="row-actions">
         <button type="button" class="copy-btn" disabled={ro || busy || status !== "open"} title={ro ? t("auth.needsAdmin") : undefined} onclick={() => run("ack")}>{t("alarms.ackButton")}</button>
@@ -448,6 +542,9 @@
           <button type="button" class="copy-btn" onclick={() => loadEvents()}>{t("common.retry")}</button>
         </div>
       {/if}
+      {#if baselineNoEvents}
+        <p class="c-faint">{t("incident.noEvents")}</p>
+      {:else}
       <div class="table-wrap">
         <table class="deck inc-events">
           <caption class="sr-only">{t("incident.eventsCaption")}</caption>
@@ -507,6 +604,7 @@
           <span class="c-faint">{t("incident.page", { page: offset / PAGE + 1, pages })}</span>
           <button type="button" class="copy-btn" disabled={offset / PAGE + 1 >= pages} onclick={() => goPage(offset / PAGE + 1)}>{t("incident.next")}</button>
         </p>
+      {/if}
       {/if}
     </section>
 

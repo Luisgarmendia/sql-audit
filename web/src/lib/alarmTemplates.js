@@ -27,9 +27,9 @@ const LIMITS = {
 
 const GROUPS = {
   access: ["brute", "spray", "sa", "bfok", "newhost", "ssms", "denied"],
-  permissions: ["sysadmin", "login", "offhours"],
+  permissions: ["sysadmin", "login", "offhours", "ownership", "serverrole"],
   data: ["drop", "ddl", "restore", "massread"],
-  server: ["xp", "audit", "config", "linked"],
+  server: ["xp", "audit", "config", "linked", "trustworthy", "clr", "baseline"],
 };
 const SEVERITY_RANK = { critical: 0, high: 1, medium: 2 };
 
@@ -189,5 +189,6 @@ export function coverageLines(template, instances = []) {
     instance: instances.find((item) => item.id === gap.instance_id)?.name || gap.instance_id,
     categories: gap.missing_categories || [],
     data: gap.missing_data || [],
+    message: gap.message || "",
   }));
 }

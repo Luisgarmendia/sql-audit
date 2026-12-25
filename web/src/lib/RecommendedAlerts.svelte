@@ -46,13 +46,15 @@
   }
 
   function gapTexts(template) {
-    return coverageLines(template, instances).flatMap(({ instance, categories, data }) => {
+    return coverageLines(template, instances).flatMap(({ instance, categories, data, message }) => {
       const out = [];
       if (categories.length) {
         const names = categories.map((name) => label("rec.category." + name, name)).join(", ");
         out.push(t("rec.gap.categories", { instance, categories: names }));
       }
+      if (message) out.push(t("rec.gap.message", { instance, message }));
       for (const item of data) {
+        if (message && item === "baseline") continue;
         out.push(t(item === "row_counts" ? "rec.gap.rowCounts" : "rec.gap.data", { instance, data: item }));
       }
       return out;
