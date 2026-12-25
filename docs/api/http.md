@@ -182,11 +182,14 @@ link once per query: `query_rows` (the larger of rows returned and rows
 affected) and `query_ms` when linked to a unique batch, or `query_unlinked:
 true` when no batch matches or the link is ambiguous. A database without row
 counts enabled carries neither field. The link rule: same `connection_id` and
-`database_name`; candidate batches whose window `[batch_end - duration_ms - 10
-ms, batch_end]` contains the access `occurred_at`; the candidate with the
-smallest `batch_end` wins; if two distinct batches share that smallest
-`batch_end` it is `ambiguous`, and stored/audit order never decides. Split
-parts share `sequence_group_id` and count once. See
+`database_name`; candidate batches exclude session-control-only batches (whose
+statements are only `SET`, `USE` or `WAITFOR`) and must have window `[batch_end
+- duration_ms - 10 ms, batch_end]` containing the access `occurred_at`; the
+candidate with the smallest `batch_end` wins. A tie among distinct batches at
+that smallest end is broken only by a unique batch whose statement contains the
+normalized access statement (trimmed, case-insensitive, whitespace collapsed);
+otherwise it is `ambiguous`. Stored/audit order never decides. Split parts
+share `sequence_group_id` and count once. See
 [Row counts](#row-counts).
 
 `GET /api/events/{id}` returns one `eventDetailResponse`: the `eventResponse`
@@ -208,10 +211,12 @@ carries `query_result`: `{rows_returned, rows_affected, duration_ms, tables,
 batch_id, batch_occurred_at}`. `tables` are the `schema.name` values of the
 linked access events in order of access (never repeated per table), and the
 counts belong once to the whole batch/RPC call. The link uses the same
-`connection_id` and `database_name`, the batch window `[batch_end - duration_ms
-- 10 ms, batch_end]` containing the access time, and the smallest `batch_end`;
-ties between distinct batches at that smallest end are `ambiguous`. When no
-batch matches or more than one is a candidate, it is `{"unlinked":
+`connection_id` and `database_name`, excludes session-control-only batches
+(`SET`/`USE`/`WAITFOR`), requires the batch window `[batch_end - duration_ms -
+10 ms, batch_end]` to contain the access time, and picks the smallest
+`batch_end`. On a tie at that end, a unique batch whose statement contains the
+normalized access statement wins; otherwise the tie is `ambiguous`. When no
+batch matches or the link is ambiguous, it is `{"unlinked":
 "missing"|"ambiguous"}` and no number is shown. A database without row counts
 enabled has no `query_result`. A batch event requested directly (or via
 `include_batches=1`) also returns its `query_result` with the counts and linked

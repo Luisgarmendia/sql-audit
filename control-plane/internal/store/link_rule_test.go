@@ -109,7 +109,7 @@ func TestLinkRuleEarliestBatchEndWinsOverLaterWaitfor(t *testing.T) {
 	// A later WAITFOR batch on the same connection whose window also covers the
 	// access time must not win over the access's own batch at the same end.
 	waitfor := insertLinkTestEvent(t, s, "b2", "admin", "BATCH_COMPLETED", "App",
-		linkTestRaw("c1", "F1", 200, 1, "", 0, 0, 400), at.Add(400*time.Millisecond), 3)
+		linkTestRawStmt("c1", "F1", 200, 1, "", 0, 0, 400, "WAITFOR DELAY '00:00:00.400'"), at.Add(400*time.Millisecond), 3)
 	_ = waitfor
 
 	qr, err := s.QueryResultForEvent(ctx, access)
@@ -119,15 +119,16 @@ func TestLinkRuleEarliestBatchEndWinsOverLaterWaitfor(t *testing.T) {
 	if qr == nil || qr.Unlinked != "" || qr.BatchID != own.ID || qr.RowsReturned != 3 || qr.DurationMs != 10 {
 		t.Fatalf("access query_result = %+v, want own batch %s", qr, own.ID)
 	}
-	// A later access whose only window candidate is the WAITFOR batch gets it.
+	// A later access whose only window candidate is the control-only WAITFOR
+	// batch stays missing (session-control batches never link).
 	later := insertLinkTestEvent(t, s, "a2", "dml", "SELECT", "dbo.W",
 		linkTestRaw("c1", "F1", 210, 1, "", 0, 0, 0), at.Add(100*time.Millisecond), 4)
 	qr2, err := s.QueryResultForEvent(ctx, later)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if qr2 == nil || qr2.Unlinked != "" || qr2.BatchID != "b2" || qr2.RowsReturned != 0 || qr2.DurationMs != 400 {
-		t.Errorf("later access = %+v, want waitfor b2", qr2)
+	if qr2 == nil || qr2.Unlinked != "missing" {
+		t.Errorf("later access = %+v, want missing (WAITFOR excluded)", qr2)
 	}
 }
 
@@ -236,5 +237,216 @@ func TestLinkRuleTieOnEarliestEndIsAmbiguous(t *testing.T) {
 	}
 	if qr == nil || qr.Unlinked != "ambiguous" {
 		t.Errorf("tie query_result = %+v, want ambiguous", qr)
+	}
+}
+
+func linkTestRawStmt(conn, file string, offset, seqNum int64, group string, affected, response, duration int64, statement string) string {
+	m := map[string]any{
+		"connection_id":         conn,
+		"file_name":             file,
+		"audit_file_offset":     offset,
+		"sequence_number":       seqNum,
+		"affected_rows":         affected,
+		"response_rows":         response,
+		"duration_milliseconds": duration,
+	}
+	if group != "" {
+		m["sequence_group_id"] = group
+	}
+	if statement != "" {
+		m["statement"] = statement
+	}
+	b, _ := json.Marshal(m)
+	return string(b)
+}
+
+func TestLinkRuleSelectTiedWithSetTextsize(t *testing.T) {
+	s, base := newLinkStore(t)
+	ctx := context.Background()
+	at := base
+	insertLinkTestEvent(t, s, "b-set", "admin", "BATCH_COMPLETED", "App",
+		linkTestRawStmt("c1", "F1", 100, 1, "", 0, 0, 0, "SET TEXTSIZE 4096"), at, 1)
+	insertLinkTestEvent(t, s, "b-sel", "admin", "BATCH_COMPLETED", "App",
+		linkTestRawStmt("c1", "F1", 100, 1, "", 3, 3, 10, "SELECT * FROM dbo.T"), at, 2)
+	access := insertLinkTestEvent(t, s, "a1", "dml", "SELECT", "dbo.T",
+		linkTestRawStmt("c1", "F1", 100, 1, "", 0, 0, 0, "SELECT * FROM dbo.T"), at, 3)
+	qr, err := s.QueryResultForEvent(ctx, access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if qr == nil || qr.Unlinked != "" || qr.BatchID != "b-sel" || qr.RowsReturned != 3 || qr.DurationMs != 10 {
+		t.Fatalf("query_result = %+v, want SELECT batch b-sel", qr)
+	}
+	if got := fmt.Sprint(qr.Tables); got != "[dbo.T]" {
+		t.Errorf("tables = %s, want [dbo.T]", got)
+	}
+}
+
+func TestLinkRuleExecInnerSelectsTiedWithBootstrap(t *testing.T) {
+	s, base := newLinkStore(t)
+	ctx := context.Background()
+	at := base
+	insertLinkTestEvent(t, s, "b-boot", "admin", "BATCH_COMPLETED", "App",
+		linkTestRawStmt("c1", "F1", 100, 1, "", 0, 0, 0, "SET QUOTED_IDENTIFIER OFF; SET ANSI_NULLS ON"), at, 1)
+	insertLinkTestEvent(t, s, "b-exec", "admin", "BATCH_COMPLETED", "App",
+		linkTestRawStmt("c1", "F1", 100, 1, "", 7, 7, 20, "SET QUOTED_IDENTIFIER OFF; EXEC [dbo].[Proc]"), at, 2)
+	a1 := insertLinkTestEvent(t, s, "a1", "dml", "SELECT", "dbo.Inner1",
+		linkTestRawStmt("c1", "F1", 100, 1, "", 0, 0, 0, "SELECT * FROM dbo.Inner1"), at, 3)
+	a2 := insertLinkTestEvent(t, s, "a2", "dml", "SELECT", "dbo.Inner2",
+		linkTestRawStmt("c1", "F1", 100, 1, "", 0, 0, 0, "SELECT * FROM dbo.Inner2"), at, 4)
+	for _, a := range []Event{a1, a2} {
+		qr, err := s.QueryResultForEvent(ctx, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if qr == nil || qr.Unlinked != "" || qr.BatchID != "b-exec" || qr.RowsReturned != 7 || qr.DurationMs != 20 {
+			t.Errorf("%s query_result = %+v, want EXEC batch b-exec", a.ID, qr)
+		}
+	}
+}
+
+func TestLinkRuleTwoTableBatchTiedWithWaitfor(t *testing.T) {
+	s, base := newLinkStore(t)
+	ctx := context.Background()
+	at := base
+	insertLinkTestEvent(t, s, "b-wait", "admin", "BATCH_COMPLETED", "App",
+		linkTestRawStmt("c1", "F1", 100, 1, "", 0, 0, 1000, "WAITFOR DELAY '00:00:01'"), at, 1)
+	insertLinkTestEvent(t, s, "b-two", "admin", "BATCH_COMPLETED", "App",
+		linkTestRawStmt("c1", "F1", 100, 1, "", 5, 5, 50, "SELECT * FROM dbo.A; SELECT * FROM dbo.B"), at, 2)
+	a1 := insertLinkTestEvent(t, s, "a1", "dml", "SELECT", "dbo.A",
+		linkTestRawStmt("c1", "F1", 100, 1, "", 0, 0, 0, "SELECT * FROM dbo.A"), at, 3)
+	a2 := insertLinkTestEvent(t, s, "a2", "dml", "SELECT", "dbo.B",
+		linkTestRawStmt("c1", "F1", 100, 1, "", 0, 0, 0, "SELECT * FROM dbo.B"), at, 4)
+	qr, err := s.QueryResultForEvent(ctx, a1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if qr == nil || qr.Unlinked != "" || qr.BatchID != "b-two" || qr.RowsReturned != 5 || qr.DurationMs != 50 {
+		t.Fatalf("a1 query_result = %+v, want two-table batch b-two", qr)
+	}
+	if got := fmt.Sprint(qr.Tables); got != "[dbo.A dbo.B]" {
+		t.Errorf("tables = %s, want [dbo.A dbo.B]", got)
+	}
+	qr2, err := s.QueryResultForEvent(ctx, a2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if qr2 == nil || qr2.Unlinked != "" || qr2.BatchID != "b-two" {
+		t.Errorf("a2 query_result = %+v, want b-two", qr2)
+	}
+}
+
+func TestLinkRuleStatementCorrespondenceBreaksTie(t *testing.T) {
+	s, base := newLinkStore(t)
+	ctx := context.Background()
+	at := base
+	insertLinkTestEvent(t, s, "b1", "admin", "BATCH_COMPLETED", "App",
+		linkTestRawStmt("c1", "F1", 100, 1, "", 10, 10, 10, "SELECT * FROM dbo.A"), at, 1)
+	insertLinkTestEvent(t, s, "b2", "admin", "BATCH_COMPLETED", "App",
+		linkTestRawStmt("c1", "F1", 100, 1, "", 20, 20, 20, "SELECT * FROM dbo.B"), at, 2)
+	access := insertLinkTestEvent(t, s, "a1", "dml", "SELECT", "dbo.A",
+		linkTestRawStmt("c1", "F1", 100, 1, "", 0, 0, 0, "  select   *   from   dbo.A  "), at, 3)
+	qr, err := s.QueryResultForEvent(ctx, access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if qr == nil || qr.Unlinked != "" || qr.BatchID != "b1" || qr.RowsReturned != 10 {
+		t.Fatalf("query_result = %+v, want matching batch b1", qr)
+	}
+}
+
+func TestLinkRuleStatementTieAmbiguous(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		b1, b2    string
+		statement string
+	}{
+		{"none matches", "SELECT * FROM dbo.A", "SELECT * FROM dbo.B", "SELECT * FROM dbo.C"},
+		{"multiple match", "SELECT * FROM dbo.A", "SELECT * FROM dbo.A JOIN dbo.B", "SELECT * FROM dbo.A"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, base := newLinkStore(t)
+			ctx := context.Background()
+			at := base
+			insertLinkTestEvent(t, s, "b1", "admin", "BATCH_COMPLETED", "App",
+				linkTestRawStmt("c1", "F1", 100, 1, "", 10, 10, 10, c.b1), at, 1)
+			insertLinkTestEvent(t, s, "b2", "admin", "BATCH_COMPLETED", "App",
+				linkTestRawStmt("c1", "F1", 100, 1, "", 20, 20, 20, c.b2), at, 2)
+			access := insertLinkTestEvent(t, s, "a1", "dml", "SELECT", "dbo.A",
+				linkTestRawStmt("c1", "F1", 100, 1, "", 0, 0, 0, c.statement), at, 3)
+			qr, err := s.QueryResultForEvent(ctx, access)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if qr == nil || qr.Unlinked != "ambiguous" {
+				t.Errorf("query_result = %+v, want ambiguous", qr)
+			}
+		})
+	}
+}
+
+func TestLinkRuleControlOnlyBatchNeverLinks(t *testing.T) {
+	for _, statement := range []string{
+		"SET TEXTSIZE 4096; -- comment\nUSE [App]",
+		"/* block ; */ SET @x = ';'; WAITFOR DELAY '00:00:00.010'; SET QUOTED_IDENTIFIER OFF",
+	} {
+		t.Run(statement, func(t *testing.T) {
+			s, base := newLinkStore(t)
+			ctx := context.Background()
+			at := base
+			insertLinkTestEvent(t, s, "b-ctl", "admin", "BATCH_COMPLETED", "App",
+				linkTestRawStmt("c1", "F1", 100, 1, "", 0, 0, 1000, statement), at, 1)
+			access := insertLinkTestEvent(t, s, "a1", "dml", "SELECT", "dbo.T",
+				linkTestRawStmt("c1", "F1", 100, 1, "", 0, 0, 0, "SELECT * FROM dbo.T"), at.Add(-500*time.Millisecond), 2)
+			qr, err := s.QueryResultForEvent(ctx, access)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if qr == nil || qr.Unlinked != "missing" {
+				t.Errorf("query_result = %+v, want missing (control-only batch ignored)", qr)
+			}
+		})
+	}
+}
+
+func TestLinkRuleWaitforThenSelectIsReal(t *testing.T) {
+	s, base := newLinkStore(t)
+	ctx := context.Background()
+	at := base
+	insertLinkTestEvent(t, s, "b-ctl", "admin", "BATCH_COMPLETED", "App",
+		linkTestRawStmt("c1", "F1", 100, 1, "", 0, 0, 0, "SET TEXTSIZE 4096"), at, 1)
+	insertLinkTestEvent(t, s, "b-real", "admin", "BATCH_COMPLETED", "App",
+		linkTestRawStmt("c1", "F1", 100, 1, "", 4, 4, 100, "WAITFOR DELAY '00:00:00.100'; SELECT * FROM dbo.A"), at, 2)
+	access := insertLinkTestEvent(t, s, "a1", "dml", "SELECT", "dbo.A",
+		linkTestRawStmt("c1", "F1", 100, 1, "", 0, 0, 0, "SELECT * FROM dbo.A"), at, 3)
+	qr, err := s.QueryResultForEvent(ctx, access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if qr == nil || qr.Unlinked != "" || qr.BatchID != "b-real" || qr.RowsReturned != 4 || qr.DurationMs != 100 {
+		t.Fatalf("query_result = %+v, want real WAITFOR+SELECT batch", qr)
+	}
+}
+
+func TestLinkRuleControlStatementParsing(t *testing.T) {
+	for _, c := range []struct {
+		statement string
+		want      bool
+	}{
+		{"", false},
+		{"SET TEXTSIZE 4096", true},
+		{"SET TEXTSIZE 4096; USE [App]", true},
+		{"waitfor delay '00:00:01'", true},
+		{"-- comment\n/* block ; */ SET @x = ';'; WAITFOR DELAY '00:00:01'", true},
+		{"SET @x = ';'", true},
+		{"SETTINGS x", false},
+		{"SET @x = 'WAITFOR'; SELECT 1", false},
+		{"WAITFOR DELAY '00:00:01'; SELECT 1", false},
+		{"SELECT ';'; USE [App]", false},
+		{"EXEC dbo.P", false},
+	} {
+		if got := isControlOnlyBatchStatement(c.statement); got != c.want {
+			t.Errorf("isControlOnlyBatchStatement(%q) = %v, want %v", c.statement, got, c.want)
+		}
 	}
 }

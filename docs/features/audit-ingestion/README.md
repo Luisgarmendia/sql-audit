@@ -186,9 +186,12 @@ the full text with literal values.
 connections); the read-time link uses the verified rule: same `connection_id`
 and `database_name`, candidate batches whose window `[batch_end - duration_ms -
 10 ms, batch_end]` contains the access `occurred_at`, and the candidate with
-the smallest `batch_end` wins. If two distinct batches share that smallest
-`batch_end`, the link is `ambiguous`; no batch matching is `missing`. Stored or
-audit-file order never decides a link (same-timestamp BCM rows can be stored
+the smallest `batch_end` wins. Candidates exclude session-control-only batches
+(statements only `SET`, `USE` or `WAITFOR`). On a tie among distinct batches at
+that smallest `batch_end`, a unique batch whose statement contains the
+normalized access statement (trimmed, case-insensitive, whitespace collapsed)
+wins; otherwise the link is `ambiguous`; no batch matching is `missing`. Stored
+or audit-file order never decides a link (same-timestamp BCM rows can be stored
 before or after the access row). Split batches share `sequence_group_id` and
 repeat the counts: they count once, never sum. Tables are taken from the linked
 access events (`schema.name`, in order of access), not from the batch statement.
