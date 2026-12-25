@@ -1972,6 +1972,28 @@ pub struct IncidentNote {
     pub created_at: String,
 }
 
+/// One baseline change covered by a `baseline` incident, as
+/// `GET /api/incidents/{id}` sends it inside `changes`.
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+pub struct IncidentChange {
+    #[serde(default)]
+    pub id: i64,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub detected_at: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub section: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub database_name: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub key: String,
+    #[serde(default)]
+    pub before: Option<String>,
+    #[serde(default)]
+    pub after: Option<String>,
+    #[serde(default)]
+    pub rollback: Option<String>,
+}
+
 /// `GET /api/incidents/{id}`: the incident plus its rule, group and history.
 #[derive(Debug, Clone, Deserialize)]
 pub struct IncidentDetail {
@@ -1989,6 +2011,10 @@ pub struct IncidentDetail {
     pub activity: Vec<IncidentActivity>,
     #[serde(default, deserialize_with = "null_to_empty_vec")]
     pub notes: Vec<IncidentNote>,
+    /// Baseline changes covered by a `baseline` incident; `[]` for normal
+    /// incidents.
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub changes: Vec<IncidentChange>,
     /// Distinct statements among the related events (audit parts sharing
     /// `occurred_at` and `session_id` count once).
     #[serde(default)]
@@ -8654,15 +8680,58 @@ mod incident_detail_tests {
     #[test]
     fn detail_tolerates_null_collections_and_rejects_garbage() {
         let detail = parse_incident_detail(
-            br#"{"id":"i","group":null,"activity":null,"notes":null,"rule":{"group_by":null}}"#,
+            br#"{"id":"i","group":null,"activity":null,"notes":null,"changes":null,"rule":{"group_by":null}}"#,
         )
         .unwrap();
         assert!(detail.group.is_empty());
         assert!(detail.activity.is_empty());
         assert!(detail.notes.is_empty());
+        assert!(detail.changes.is_empty());
         assert!(detail.rule.group_by.is_empty());
         let err = parse_incident_detail(b"nope").unwrap_err();
         assert!(err.contains("detalle de incidencia"), "{err}");
+    }
+
+    #[test]
+    fn detail_parses_baseline_changes_with_null_before_after_and_rollback() {
+        let detail = parse_incident_detail(
+            br#"{
+                "id":"inc-b","rule_id":"r1","rule_name":"Baseline changes",
+                "status":"open","event_count":3,"opened_at":"2026-03-05T10:00:00Z",
+                "rule":{"name":"Baseline changes","filter":{},
+                        "group_by":["instance_id"],"threshold":1,"window_seconds":3600},
+                "group":{"instance_id":"srv1"},
+                "changes":[
+                    {"id":10,"detected_at":"2026-03-05T10:00:00Z","section":"server_config",
+                     "database_name":"","key":"xp_cmdshell",
+                     "before":"{\"value\":0,\"value_in_use\":0,\"is_dynamic\":true,\"is_advanced\":true}",
+                     "after":"{\"value\":1,\"value_in_use\":1,\"is_dynamic\":true,\"is_advanced\":true}",
+                     "rollback":"EXEC sp_configure N'show advanced options', 1; RECONFIGURE; EXEC sp_configure N'xp_cmdshell', 0; RECONFIGURE;"},
+                    {"id":11,"detected_at":"2026-03-05T10:01:00Z","section":"databases",
+                     "database_name":"Ventas","key":"trustworthy","before":null,"after":"{\"trustworthy\":true}",
+                     "rollback":"ALTER DATABASE [Ventas] SET TRUSTWORTHY OFF;"},
+                    {"id":12,"detected_at":"2026-03-05T10:02:00Z","section":"server_roles",
+                     "database_name":"","key":"[\"sysadmin\",\"ana\"]","before":"{\"role\":\"sysadmin\",\"member\":\"ana\"}",
+                     "after":null,"rollback":null}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(detail.changes.len(), 3);
+        let first = &detail.changes[0];
+        assert_eq!(first.id, 10);
+        assert_eq!(first.section, "server_config");
+        assert_eq!(first.database_name, "");
+        assert_eq!(first.key, "xp_cmdshell");
+        assert!(first.before.as_deref().unwrap().contains("\"value\":0"));
+        assert!(first.after.as_deref().unwrap().contains("\"value\":1"));
+        assert!(first.rollback.as_deref().unwrap().contains("sp_configure"));
+        assert_eq!(detail.changes[1].before, None);
+        assert_eq!(detail.changes[1].database_name, "Ventas");
+        assert_eq!(detail.changes[2].after, None);
+        assert_eq!(detail.changes[2].rollback, None);
+        let legacy = parse_incident_detail(br#"{"id":"i"}"#).unwrap();
+        assert!(legacy.changes.is_empty());
     }
 
     #[test]

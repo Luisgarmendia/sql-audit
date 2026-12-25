@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::api::{
-    EventsResponse, IncidentBreakdown, IncidentDetail, IncidentRange, IncidentRule, SeriesPoint,
+    EventsResponse, IncidentBreakdown, IncidentChange, IncidentDetail, IncidentRange, IncidentRule,
+    SeriesPoint,
 };
 
 /// Chips of the incident group, in the rule's `group_by` order and then any
@@ -28,6 +29,53 @@ fn group_label(key: &str) -> &str {
         "action" => "acción",
         other => other,
     }
+}
+
+/// Readable name of a baseline section (`GET /api/incidents/{id}` changes).
+pub(super) fn baseline_section_label(section: &str) -> &str {
+    match section {
+        "server_config" => "configuración del servidor",
+        "server_permissions" => "permisos del servidor",
+        "server_roles" => "roles del servidor",
+        "logins" => "cuentas de inicio de sesión",
+        "databases" => "bases de datos",
+        "db_permissions" => "permisos de base de datos",
+        "db_roles" => "roles de base de datos",
+        "db_principals" => "usuarios de base de datos",
+        other => other,
+    }
+}
+
+/// Section and, when present, the database of one baseline change.
+pub(super) fn change_location(change: &IncidentChange) -> String {
+    let section = baseline_section_label(&change.section);
+    let database = change.database_name.trim();
+    if database.is_empty() {
+        section.to_string()
+    } else {
+        format!("{section} · {database}")
+    }
+}
+
+/// `clave: antes → después`; a null before is `nuevo`, a null after `eliminado`.
+pub(super) fn change_line(change: &IncidentChange) -> String {
+    let before = change.before.as_deref().unwrap_or("nuevo");
+    let after = change.after.as_deref().unwrap_or("eliminado");
+    format!("{}: {before} → {after}", change.key)
+}
+
+/// The rollback T-SQL when the server derived one, else `None`.
+pub(super) fn change_rollback_text(change: &IncidentChange) -> Option<&str> {
+    change
+        .rollback
+        .as_deref()
+        .map(str::trim)
+        .filter(|sql| !sql.is_empty())
+}
+
+/// Time of a change in the platform zone (UTC, labelled, until known).
+pub(super) fn change_time(change: &IncidentChange) -> String {
+    format::format_exact(&change.detected_at)
 }
 
 /// Seconds the incident has been (or was) open: until `closed_at` once
@@ -726,6 +774,9 @@ impl ControlPlane {
         let mut body = div().flex().flex_col().gap(px(10.0)).pb(px(12.0));
         body = body.child(self.render_incident_header(panel, now));
         body = body.child(self.render_incident_actions(panel, cx));
+        if let Some(changes) = self.render_incident_changes(panel, cx) {
+            body = body.child(changes);
+        }
         body = body.child(self.render_incident_events(panel, now, cx));
         body = body.child(render_incident_breakdown(panel));
         body = body.child(self.render_incident_activity(panel, now, cx));
@@ -957,6 +1008,96 @@ impl ControlPlane {
             )
             .on_click(cx.listener(|this, _, _, cx| this.open_incident_in_audit(cx))),
         )
+    }
+
+    fn render_incident_changes(
+        &self,
+        panel: &IncidentPanel,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let detail = panel.detail()?;
+        if detail.changes.is_empty() {
+            return None;
+        }
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(panel_title("CAMBIOS DETECTADOS"));
+        for change in &detail.changes {
+            let mut row = div()
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .py(px(5.0))
+                .border_b_1()
+                .border_color(rgb(theme().line))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(muted_line(&change_time(change)))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(theme().text))
+                                .child(change_location(change)),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme().text))
+                        .whitespace_normal()
+                        .child(change_line(change)),
+                );
+            match change_rollback_text(change) {
+                Some(sql) => {
+                    let copy = sql.to_string();
+                    row = row.child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .p(px(6.0))
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(rgb(theme().line))
+                                    .bg(rgb(theme().bg))
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(theme().detail_text))
+                                    .whitespace_normal()
+                                    .child(sql.to_string()),
+                            )
+                            .child(
+                                action_button(
+                                    SharedString::from(format!(
+                                        "incident-change-copy-{}",
+                                        change.id
+                                    )),
+                                    "Copiar rollback",
+                                    theme().text,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.copy_text("rollback", copy.clone(), cx);
+                                    },
+                                )),
+                            ),
+                    );
+                }
+                None => row = row.child(muted_line("sin rollback automático")),
+            }
+            section = section.child(row);
+        }
+        Some(section)
     }
 
     fn render_incident_events(
@@ -1358,6 +1499,93 @@ mod tests {
 
     fn at(text: &str) -> DateTime<Utc> {
         format::parse_time(text).unwrap()
+    }
+
+    #[test]
+    fn change_helpers_show_before_after_nulls_and_rollback() {
+        fn change(value: serde_json::Value) -> IncidentChange {
+            serde_json::from_value(value).unwrap()
+        }
+        let added = change(serde_json::json!({
+            "id": 1, "detected_at": "2026-03-05T10:00:00Z", "section": "databases",
+            "database_name": "Ventas", "key": "trustworthy", "before": null,
+            "after": "{\"trustworthy\":true}", "rollback": "ALTER DATABASE [Ventas] SET TRUSTWORTHY OFF;"
+        }));
+        assert_eq!(change_location(&added), "bases de datos · Ventas");
+        assert_eq!(
+            change_line(&added),
+            "trustworthy: nuevo → {\"trustworthy\":true}"
+        );
+        assert_eq!(
+            change_rollback_text(&added),
+            Some("ALTER DATABASE [Ventas] SET TRUSTWORTHY OFF;")
+        );
+        format::set_zone(None);
+        assert_eq!(change_time(&added), "2026-03-05 10:00:00 UTC");
+
+        let removed = change(serde_json::json!({
+            "id": 2, "detected_at": "2026-03-05T10:01:00Z", "section": "server_roles",
+            "database_name": "", "key": "role_member", "before": "{\"member\":\"ana\"}",
+            "after": null, "rollback": null
+        }));
+        assert_eq!(change_location(&removed), "roles del servidor");
+        assert_eq!(
+            change_line(&removed),
+            "role_member: {\"member\":\"ana\"} → eliminado"
+        );
+        assert_eq!(change_rollback_text(&removed), None);
+
+        let blank = change(serde_json::json!({
+            "id": 3, "section": "server_config", "key": "xp_cmdshell",
+            "before": "{\"value\":0}", "after": "{\"value\":1}", "rollback": "  "
+        }));
+        assert_eq!(change_rollback_text(&blank), None);
+    }
+
+    #[test]
+    fn baseline_sections_have_readable_names() {
+        assert_eq!(
+            baseline_section_label("server_config"),
+            "configuración del servidor"
+        );
+        assert_eq!(
+            baseline_section_label("server_permissions"),
+            "permisos del servidor"
+        );
+        assert_eq!(baseline_section_label("server_roles"), "roles del servidor");
+        assert_eq!(
+            baseline_section_label("logins"),
+            "cuentas de inicio de sesión"
+        );
+        assert_eq!(baseline_section_label("databases"), "bases de datos");
+        assert_eq!(
+            baseline_section_label("db_permissions"),
+            "permisos de base de datos"
+        );
+        assert_eq!(baseline_section_label("db_roles"), "roles de base de datos");
+        assert_eq!(
+            baseline_section_label("db_principals"),
+            "usuarios de base de datos"
+        );
+        assert_eq!(baseline_section_label("future"), "future");
+    }
+
+    #[test]
+    fn baseline_incident_without_related_events_keeps_its_changes() {
+        let detail = api::parse_incident_detail(
+            br#"{"id":"inc-b","rule_name":"Baseline changes",
+                "status":"open","event_count":1,"rule":{"filter":{},"group_by":["instance_id"]},
+                "changes":[{"id":1,"detected_at":"2026-03-05T10:00:00Z","section":"server_config",
+                "database_name":"","key":"xp_cmdshell","before":"{\"value\":0}","after":null,
+                "rollback":"EXEC sp_configure N'xp_cmdshell', 0; RECONFIGURE;"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(detail.changes.len(), 1);
+        assert_eq!(
+            change_line(&detail.changes[0]),
+            "xp_cmdshell: {\"value\":0} → eliminado"
+        );
+        assert!(change_rollback_text(&detail.changes[0]).is_some());
     }
 
     #[test]
