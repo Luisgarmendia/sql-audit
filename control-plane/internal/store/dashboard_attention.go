@@ -172,6 +172,12 @@ func (s *Store) dashboardAttention(ctx context.Context, from, to, now time.Time,
 		}
 	}
 
+	// Missing hours only count closed UTC hours: the current open hour cannot
+	// be sealed yet, so cap the upper bound at its start.
+	integrityTo := now.UTC().Truncate(time.Hour)
+	if to.Before(integrityTo) {
+		integrityTo = to
+	}
 	for _, id := range ids {
 		seal, err := s.LatestIntegritySeal(ctx, id)
 		if err != nil {
@@ -188,11 +194,14 @@ func (s *Store) dashboardAttention(ctx context.Context, from, to, now time.Time,
 				out.Integrity.LastSealAt = cloneTimePtr(&at)
 			}
 		}
-		missing, err := s.MissingIntegrityHours(ctx, id, from, to, 0)
-		if err != nil {
-			return DashboardAttention{}, err
+		var missingHours int64
+		if integrityTo.After(from) {
+			missing, err := s.MissingIntegrityHours(ctx, id, from, integrityTo, 0)
+			if err != nil {
+				return DashboardAttention{}, err
+			}
+			missingHours = int64(len(missing))
 		}
-		missingHours := int64(len(missing))
 		out.Integrity.MissingHours += missingHours
 		out.Integrity.Instances = append(out.Integrity.Instances, DashboardAttentionIntegrityInstance{
 			InstanceID: id, Name: names[id], LastSealAt: cloneTimePtr(lastSeal), MissingHours: missingHours,
