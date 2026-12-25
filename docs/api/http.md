@@ -450,7 +450,8 @@ changes.
       the last heartbeat for an offline agent when known.
     - `integrity` findings are per affected instance within `from..to`:
       `integrity_invalid` (`critical`, `count` = mismatches, at least 1) and
-      `integrity_missing_hours` (`warn`, `count` = missing hours); `last_at`
+      `integrity_missing_hours` (`warn`, `count` = missing sealed closed hours
+      in `from..to`, excluding the current open UTC hour); `last_at`
       is the latest seal time when known.
     - `delivery`: one global `deliveries_failed` item (`warn`) with `count` =
       failed notification deliveries of all sources created in `from..to`,
@@ -462,8 +463,9 @@ changes.
   - **`attention.integrity`**: `{last_seal_at, missing_hours, instances}`.
     `instances` lists every known instance (or only the filtered one) as
     `{instance_id, name, last_seal_at, missing_hours, valid}`; `missing_hours`
-    counts missing sealed hours of each instance in `from..to`, `valid` is the
-    chain verification result over the range using the same logic as
+    counts missing sealed closed hours of each instance in `from..to`,
+    excluding the current open UTC hour (it cannot be sealed yet); `valid` is
+    the chain verification result over the range using the same logic as
     `GET /api/integrity/verify` (false when mismatches exist, null only when
     verification cannot be computed), top-level `last_seal_at` is the latest
     seal among in-scope instances and top-level `missing_hours` is their sum.

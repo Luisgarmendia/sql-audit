@@ -219,6 +219,92 @@ func TestDashboardAttentionAggregationScopeAndOrder(t *testing.T) {
 	}
 }
 
+func TestDashboardAttentionIntegrityExcludesOpenHour(t *testing.T) {
+	at := func(h, m int) time.Time { return time.Date(2026, 2, 10, h, m, 0, 0, time.UTC) }
+	newStore := func(t *testing.T) *store.Store {
+		t.Helper()
+		s, _ := openTemp(t)
+		if err := s.CreateInstance(context.Background(), store.InstanceRecord{
+			ID: "i1", Name: "Alpha", Engine: "sql_server",
+		}); err != nil {
+			t.Fatalf("create instance: %v", err)
+		}
+		return s
+	}
+	insert := func(t *testing.T, s *store.Store, id string, hour, minute int, seq uint64) {
+		t.Helper()
+		if err := s.Insert(context.Background(), dashEvent(id, "i1", "login", true, "sa", "h", at(hour, minute), seq)); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+	assertMissing := func(t *testing.T, s *store.Store, rng string, want int64) {
+		t.Helper()
+		a := dash(t, s, rng, "").Attention
+		if a.Integrity.MissingHours != want {
+			t.Errorf("integrity missing_hours = %d, want %d", a.Integrity.MissingHours, want)
+		}
+		if len(a.Integrity.Instances) != 1 || a.Integrity.Instances[0].MissingHours != want {
+			t.Errorf("integrity instances = %+v, want missing %d", a.Integrity.Instances, want)
+		}
+		found := int64(-1)
+		for _, it := range a.Items {
+			if it.Code != "integrity_missing_hours" {
+				t.Errorf("unexpected item %+v", it)
+				continue
+			}
+			found = it.Count
+		}
+		if want == 0 {
+			if found != -1 {
+				t.Errorf("integrity item present with count %d, want none", found)
+			}
+			return
+		}
+		if found != want {
+			t.Errorf("integrity item count = %d, want %d", found, want)
+		}
+	}
+
+	t.Run("open hour only", func(t *testing.T) {
+		s := newStore(t)
+		insert(t, s, "e1", 10, 10, 1)
+		assertMissing(t, s, "24h", 0)
+	})
+
+	t.Run("range cap not after from", func(t *testing.T) {
+		s := newStore(t)
+		insert(t, s, "e1", 10, 10, 1)
+		assertMissing(t, s, "1h", 0)
+	})
+
+	t.Run("closed unsealed hours counted", func(t *testing.T) {
+		s := newStore(t)
+		insert(t, s, "e1", 7, 10, 1)
+		insert(t, s, "e2", 8, 10, 2)
+		assertMissing(t, s, "24h", 2)
+	})
+
+	t.Run("sealed closed hour not counted", func(t *testing.T) {
+		s := newStore(t)
+		insert(t, s, "e1", 7, 10, 1)
+		inserted, err := s.InsertIntegritySeal(context.Background(), store.IntegritySeal{
+			InstanceID: "i1", PeriodStart: at(7, 0), PeriodEnd: at(8, 0), EventCount: 1,
+			PrevHash: strings.Repeat("0", 64), Hash: strings.Repeat("a", 64), CreatedAt: at(8, 5),
+		})
+		if err != nil || !inserted {
+			t.Fatalf("insert seal = %v, %v", inserted, err)
+		}
+		assertMissing(t, s, "24h", 0)
+	})
+
+	t.Run("mix closed unsealed and open hour", func(t *testing.T) {
+		s := newStore(t)
+		insert(t, s, "e1", 9, 10, 1)
+		insert(t, s, "e2", 10, 10, 2)
+		assertMissing(t, s, "24h", 1)
+	})
+}
+
 func TestDashboardAttentionEmptyStore(t *testing.T) {
 	s, _ := openTemp(t)
 	a := dash(t, s, "24h", "").Attention
