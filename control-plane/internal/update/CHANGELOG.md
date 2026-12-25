@@ -5,6 +5,34 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.54] - 2026-12-25
+
+### Antes de actualizar
+
+- Haga una copia de seguridad.
+- Actualice el servidor y las consolas; esta versión no cambia el agente ni trae migración de base de datos nueva (la última sigue siendo la 0042).
+- La reapertura automática del escritorio aplica solo a actualizaciones iniciadas desde la app en Windows; si inicia la actualización desde la web o la línea de comandos, cierre y vuelva a abrir el escritorio a mano.
+- Para sellar desde el escritorio se necesita rol de administrador; ver sellos, reconciliación y verificar están disponibles para todos los usuarios.
+- Si venía viendo horas cerradas sin sello de una instancia con mucho historial, puede sellarlas desde Escritorio › Integridad › Sellar ahora (o esperar al sellado automático).
+
+### Novedades
+
+- Pantalla «Integridad» en el escritorio: selección de instancia, lista de sellos, reconciliación, verificación de la cadena y «Sellar ahora» para las horas cerradas pendientes (requiere administrador). Los avisos de integridad de «Requiere atención» abren esta pantalla con la instancia ya seleccionada.
+- El escritorio se vuelve a abrir solo al terminar una actualización del host iniciada desde la propia app en Windows, mediante un ayudante oculto que espera al instalador y relanza la consola en la sesión del usuario.
+
+### Correcciones
+
+- El dashboard ya no marca «Horas sin sello de integridad» por la hora UTC en curso (que está abierta y no se puede sellar): solo cuentan las horas cerradas sin sello.
+- La API y la guía de actualización precisan el avance del sellado y cuándo se reabre la consola.
+
+### Mejoras
+
+- La vista Integridad del escritorio replica el panel web (sellos, reconciliación, verificar y sellar); la exportación JSON de sellos sigue disponible en la web y la API.
+- **Limitación:** la reapertura automática tras actualizar solo ocurre si la actualización se inició desde la app de escritorio en Windows; si se inicia desde la web o la línea de comandos, el instalador cierra la consola y no la vuelve a abrir.
+- **Limitación:** la reapertura no se probó de punta a punta con un instalador real en la sesión del usuario (se cubrió con pruebas de política, comandos y compilación); el ayudante usa `sqlaudit-tui.exe` oculto y espera como máximo 10 minutos al instalador antes de abrir igualmente.
+- **Limitación:** «Sellar ahora» sella todas las horas cerradas pendientes de la instancia seleccionada; con mucho historial puede tardar. Para rangos puntuales use la API con `from`/`to`.
+- **Limitación:** la vista Integridad del escritorio no exporta sellos en JSON.
+
 ## [0.1.53] - 2026-12-25
 
 ### Antes de actualizar
