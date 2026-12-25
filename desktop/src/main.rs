@@ -12,7 +12,7 @@ mod titlebar;
 
 // Shared with the TUI binary through the package library.
 pub use sql_audit_desktop::{
-    alerts, api, auth, backup, format, inputs, ldap, logging, relaunch_after_update, smtp,
+    alerts, api, auth, backup, format, i18n, inputs, ldap, logging, relaunch_after_update, smtp,
     text_edit,
 };
 pub use titlebar::theme;
@@ -27,6 +27,7 @@ fn main() {
     logging::install_panic_hook();
     let args: Vec<String> = std::env::args().collect();
     theme::set(theme::initial_theme(&args));
+    i18n::init(&args);
     let api_base = api::resolve_api_base(args.clone(), std::env::var("SQLAUDIT_API").ok());
     logging::info(format!(
         "inicio: versión={} usuario={} datos={} api={}",
@@ -69,7 +70,7 @@ fn main() {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: titlebar::titlebar_options("SQL Audit — Plano de control"),
+                    titlebar: titlebar::titlebar_options(i18n::t("main.window_title")),
                     window_decorations: Some(WindowDecorations::Client),
                     window_min_size: Some(size(px(900.0), px(600.0))),
                     focus: true,

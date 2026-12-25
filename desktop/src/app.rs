@@ -23,6 +23,7 @@ use crate::backup;
 use crate::certificates;
 use crate::dropdown;
 use crate::format;
+use crate::i18n;
 use crate::ldap;
 use crate::logging;
 use crate::relaunch_after_update;
@@ -4577,6 +4578,11 @@ impl ControlPlane {
         cx.notify();
     }
 
+    fn set_language(&mut self, lang: i18n::Lang, cx: &mut Context<Self>) {
+        i18n::set(lang);
+        cx.notify();
+    }
+
     fn set_notice(&mut self, text: impl Into<String>, color: u32, cx: &mut Context<Self>) {
         self.notice_generation = self.notice_generation.wrapping_add(1);
         self.notice = Some(Notice {
@@ -8024,6 +8030,63 @@ impl ControlPlane {
         )
     }
 
+    fn render_language_section(&self, cx: &mut Context<Self>) -> Div {
+        let current = i18n::current();
+        let es_label = i18n::t("app.settings.language_es");
+        let en_label = i18n::t("app.settings.language_en");
+        let current_label = match current {
+            i18n::Lang::Es => es_label,
+            i18n::Lang::En => en_label,
+        };
+        dash_section(
+            i18n::t("app.settings.language_title"),
+            i18n::t("app.settings.language_hint").to_string(),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme().muted))
+                        .child(i18n::t_fmt(
+                            "app.settings.language_current",
+                            &[("lang", current_label)],
+                        )),
+                )
+                .child(
+                    action_button(
+                        "settings-language-es",
+                        es_label,
+                        if current == i18n::Lang::Es {
+                            theme().accent
+                        } else {
+                            theme().muted
+                        },
+                    )
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.set_language(i18n::Lang::Es, cx)),
+                    ),
+                )
+                .child(
+                    action_button(
+                        "settings-language-en",
+                        en_label,
+                        if current == i18n::Lang::En {
+                            theme().accent
+                        } else {
+                            theme().muted
+                        },
+                    )
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.set_language(i18n::Lang::En, cx)),
+                    ),
+                ),
+        )
+    }
+
     fn render_settings(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
         let subtitle = if self.storage_loading {
             "actualizando…".to_string()
@@ -8036,6 +8099,7 @@ impl ControlPlane {
             "z zona horaria · e retención · c correo · l directorio · s guardar retención · b backup · g carpeta de logs · o abrir log · F2 tema · r actualizar · 1-9 vistas · Ctrl+B panel · q salir",
         );
         let theme_section = self.render_theme_section(cx);
+        let language_section = self.render_language_section(cx);
         let control_plane_section = dash_section(
             "PLANO DE CONTROL",
             "conexión, versión y actualizaciones".to_string(),
@@ -8055,6 +8119,7 @@ impl ControlPlane {
                 .flex_1()
                 .min_h_0()
                 .child(theme_section)
+                .child(language_section)
                 .child(control_plane_section);
             return match error {
                 Some(error) => root.child(column.child(render_error_state(&error))),
@@ -8294,6 +8359,7 @@ impl ControlPlane {
         // the ones below it.
         let body = body
             .child(theme_section)
+            .child(language_section)
             .children(self.render_zone_section(now, cx))
             .child(control_plane_section)
             .child(storage_section)
