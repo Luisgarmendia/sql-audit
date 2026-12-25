@@ -18,6 +18,7 @@
     onStatementSubmit,
     onFilterChange,
     onClearAll,
+    onEvidence = null,
     searchEl = $bindable(),
   } = $props();
 
@@ -251,6 +252,10 @@
       <span class="f-label">{t("filters.includeBatches")}</span>
     </label>
     <span id="event-batches-note" class="filter-note" role="note">{t("filters.includeBatchesNote")}</span>
+
+    {#if onEvidence}
+      <button type="button" class="copy-btn" onclick={onEvidence}>{t("evidence.action")}</button>
+    {/if}
 
     {#if hasActiveFilters}
       <button

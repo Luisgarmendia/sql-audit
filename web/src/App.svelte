@@ -29,6 +29,7 @@
   import CommandPalette from "./lib/CommandPalette.svelte";
   import DatabasesView from "./lib/DatabasesView.svelte";
   import EventsTable from "./lib/EventsTable.svelte";
+  import EvidenceDialog from "./lib/EvidenceDialog.svelte";
   import { openEditors } from "./lib/exclusionRule.js";
   import Filters from "./lib/Filters.svelte";
   import CertPanel from "./lib/CertPanel.svelte";
@@ -93,6 +94,7 @@
   let detailError = $state("");
 
   let paletteOpen = $state(false);
+  let evidenceOpen = $state(false);
   let paletteReturnFocus = null;
   let searchEl = $state();
   let paletteButtonEl = $state();
@@ -1156,6 +1158,7 @@
 
   function navigate(nextView) {
     drawerOpen = false;
+    evidenceOpen = false;
     if (view === nextView) return;
     cancelInputTimers();
     if (archiveSession && nextView !== "audit") closeArchive({ reload: false });
@@ -1524,6 +1527,7 @@
       onStatementSubmit={onStatementSubmit}
       onFilterChange={onFilterChange}
       onClearAll={clearAllFilters}
+      onEvidence={() => (evidenceOpen = true)}
     />
   {/if}
 
@@ -1533,6 +1537,10 @@
         <span>{errorState.message}</span>
         <button type="button" class="copy-btn" onclick={retryError}>{t("common.retry")}</button>
       </div>
+    {/if}
+
+    {#if view === "audit" && evidenceOpen}
+      <EvidenceDialog filters={filters} now={nowMs} onClose={() => (evidenceOpen = false)} />
     {/if}
 
     <div class="list-head">

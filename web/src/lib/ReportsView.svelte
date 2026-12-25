@@ -1,6 +1,7 @@
 <script>
   import { untrack } from "svelte";
   import ActivityChart from "./ActivityChart.svelte";
+  import ReportSchedules from "./ReportSchedules.svelte";
   import { apiDownload, apiJSON, saveReport } from "./api.js";
   import { isViewer } from "./auth.svelte.js";
   import { CATEGORIES, categoryLabel } from "./constants.js";
@@ -1119,6 +1120,8 @@
       {/if}
     {/if}
   </div>
+
+  <ReportSchedules {instances} {refreshToken} />
 </div>
 
 <style>
