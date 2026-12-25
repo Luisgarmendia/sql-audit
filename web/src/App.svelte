@@ -32,6 +32,7 @@
   import { openEditors } from "./lib/exclusionRule.js";
   import Filters from "./lib/Filters.svelte";
   import CertPanel from "./lib/CertPanel.svelte";
+  import IntegrityPanel from "./lib/IntegrityPanel.svelte";
   import InstancesTable from "./lib/InstancesTable.svelte";
   import LogsView from "./lib/LogsView.svelte";
   import NavPanel from "./lib/NavPanel.svelte";
@@ -71,6 +72,7 @@
   let selectedInstanceId = $state(null);
   let ruleFormOpen = $state(false);
   let certPanel = $state(null); // { mode: "revoke" | "certs", instance }
+  let integrityFor = $state(null); // { instance }
   let scriptsFor = $state(null); // instance whose SQL scripts panel is open
   let scriptsInitial = $state(""); // script preselected in that panel
   let alarmsTick = $state(0);
@@ -528,6 +530,13 @@
     scriptsFor = null;
     instanceNotice = "";
     certPanel = { mode, instance: row };
+  }
+
+  function openIntegrity(target) {
+    const id = target?.instance_id || target?.id;
+    if (!id) return;
+    const row = (instances || []).find((inst) => inst.id === id) || { id };
+    integrityFor = { instance: row };
   }
 
   async function openScripts(instance = selectedInstance, initial = "") {
@@ -1123,6 +1132,7 @@
     serverPanel = null;
     scriptsFor = null;
     certPanel = null;
+    integrityFor = null;
     instanceNotice = "";
     ruleFormOpen = false;
     collapseDetail();
@@ -1163,6 +1173,8 @@
     incidentId = next.incident;
     serverPanel = null;
     scriptsFor = null;
+    certPanel = null;
+    integrityFor = null;
     ruleFormOpen = false;
     collapseDetail();
     abortIfNotNeeded();
@@ -1747,6 +1759,15 @@
             />
           {/key}
         {/if}
+        {#if integrityFor}
+          {#key integrityFor.instance.id}
+            <IntegrityPanel
+              instance={integrityFor.instance}
+              now={nowMs}
+              onClose={() => (integrityFor = null)}
+            />
+          {/key}
+        {/if}
         <AgentsTable
           rows={agentRows}
           instanceFilter={agentsInstanceFilter}
@@ -1757,6 +1778,7 @@
           refreshToken={alarmsTick}
           onRevoke={(row) => openCertPanel("revoke", row)}
           onCerts={(row) => openCertPanel("certs", row)}
+          onIntegrity={openIntegrity}
         />
       </section>
     {:else if view === "settings"}

@@ -158,6 +158,45 @@ schema.
 codes above. Reconciliation, seals and verification are under `/api/integrity/*`:
 see `docs/api/http.md`.
 
+## Web console
+
+The agent health views (`web/src/lib/agentHealth.js`, `AgentsTable.svelte`,
+`HealthCard.svelte`) know `exclusions_degraded` (warn), `coverage_at_risk`
+(warn) and `coverage_exceeded` (critical). Each reason shows its localized
+title (ES/EN) followed by the Spanish server message when present, which carries
+the hours for coverage and the rule count, cause and retry time for degraded
+exclusions; without a message the descriptor title alone is shown. Every reason
+remains listed in the agent details and the most severe one is used by the
+dashboard card and badge, so a new reason never hides another.
+
+`AgentsTable.svelte` offers an `Integridad` button per instance that opens
+`IntegrityPanel.svelte` (wired from `web/src/App.svelte`). The panel loads
+`GET /api/integrity/reconciliation?instance_id=` and
+`GET /api/integrity/seals?instance_id=`:
+
+- **Reconciliación:** summary (`archivos`, `entregadas`, `guardadas`, `ok`)
+  and one row per file (`archivo`, `entregadas`, `guardadas`, `diferencia`,
+  `estado` = `ok`/`falta`/`sobra`, where negative difference is delivered but
+  not stored and positive is stored without a delivered count). A note explains
+  the counts since agent start, the 200-file cap and buffered rows; an empty
+  answer shows "Sin reconciliación aún."
+- **Sellos:** period start/end labelled with the platform zone (or `UTC` when
+  there is none), event count and short hash with the full hash on hover; empty
+  answer shows "Sin sellos aún." `Exportar JSON` downloads
+  `GET /api/integrity/seals?instance_id=&format=json` with the Bearer token
+  and asks for a save location when available. `Verificar` calls
+  `GET /api/integrity/verify` over the listed seal range (or the last 24 hours
+  when there are no seals) and shows either the valid count or each mismatch
+  period and reason (`event_count_mismatch`, `hash_mismatch`,
+  `prev_hash_mismatch`). `Sellar ahora` (`POST /api/integrity/seal` with
+  `{instance_id}`) is enabled for admins only, shows the created count and
+  reloads the seal list; viewers see it disabled and keep the read-only export
+  and verification actions.
+- Failures of either read show an alert with a retry button; sealing, exporting
+  and verification errors are reported next to their controls. The panel uses
+  the existing tokens, wraps its controls and scrolls its tables on narrow
+  widths.
+
 ## Reconciliation
 
 `GET /api/integrity/reconciliation?instance_id=` compares the latest reported

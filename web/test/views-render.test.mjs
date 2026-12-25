@@ -26,6 +26,13 @@ const SEEDS = {
   "FollowedProcedure.svelte": { summary: "procSummary", events: "procEvents" },
   "AgentActions.svelte": { data: "orders?.[agent.id]", confirming: "confirming", loadError: "loadError" },
   "RecommendedAlerts.svelte": { templates: "templates", supported: "supported" },
+  "AgentsTable.svelte": { expanded: "expanded" },
+  "IntegrityPanel.svelte": {
+    loading: "loading", recon: "recon", seals: "seals", reconError: "reconError", sealsError: "sealsError",
+    verifyResult: "verifyResult", verifyError: "verifyError", sealNotice: "sealNotice", sealError: "sealError",
+    exportNotice: "exportNotice", exportError: "exportError", verifying: "verifying", sealBusy: "sealBusy",
+    exportBusy: "exportBusy",
+  },
 };
 
 // A server render runs no handlers. For the flow tests the components hand
@@ -35,6 +42,7 @@ const EXPOSED = {
   "ExclusionBuilder.svelte": "submit, understand: () => (understood = true), preview: () => preview, confirming: () => confirming",
   "DatabasesView.svelte": "toggleGroup, collapsed: () => collapsedGroups, saveFollow, followProcedure, unfollow, unfollowProcedure, toggleRowCounts, downloadRowCountsScript, rowCountsError: () => rowCountsError, scriptError: () => scriptError",
   "DatabasesTable.svelte": "groupKeydown, activateGroup",
+  "IntegrityPanel.svelte": "verify, sealNow, exportSeals, verifyResult: () => verifyResult, sealNotice: () => sealNotice, verifyError: () => verifyError, sealError: () => sealError, exportNotice: () => exportNotice, exportError: () => exportError",
 };
 
 function seeded(file) {
@@ -497,6 +505,201 @@ test("unfollow deletes tables and procedures with the same four key fields", asy
     ["DELETE", "/api/followed-tables?instance_id=i1&database_name=ventas&schema_name=dbo&table_name=clientes"],
     ["DELETE", "/api/followed-tables?instance_id=i1&database_name=ventas&schema_name=dbo&table_name=sp_ActualizaVentas"],
   ]);
+});
+
+test("agents view renders the new resilience reasons with their server details", async () => {
+  const rows = {
+    rows: [{
+      id: "a1", instance_id: "i1", online: true, version: "0.1.0", last_seen_at: "2026-05-01T10:00:00Z",
+      health: {
+        status: "critical", reported_at: "2026-05-01T10:00:00Z", audits: [],
+        reasons: [
+          { code: "coverage_exceeded", message: "Cobertura de auditoría: ~10.0 h; el agente está atrasado 12.0 h (los archivos de auditoría pueden estar rotando y perdiéndose)" },
+          { code: "coverage_at_risk", message: "Cobertura de auditoría: ~10.0 h; el agente está atrasado 6.0 h (riesgo de perder eventos antes de leerlos)" },
+          { code: "exclusions_degraded", message: "3 reglas de exclusión aplican; SQL Server falló; reintento en 10 min" },
+          { code: "read_error", message: "error de lectura" },
+        ],
+      },
+    }],
+    loading: false, now: testNow, onIntegrity: () => {},
+  };
+  const html = await renderView("AgentsTable.svelte", { expanded: { a1: true } }, rows);
+  has(html, "cobertura de auditoría excedida", "Cobertura de auditoría: ~10.0 h; el agente está atrasado 12.0 h",
+    "cobertura de auditoría en riesgo", "6.0 h", "reglas de exclusión reducidas temporalmente",
+    "3 reglas de exclusión aplican", "error de lectura", "Integridad");
+});
+
+test("health card shows coverage and degraded reasons with their server detail", async () => {
+  const rows = [{
+    id: "a1", instance_id: "i1",
+    health: {
+      status: "critical", reported_at: "2026-05-01T10:00:00Z", audits: [],
+      reasons: [{ code: "coverage_exceeded", message: "Cobertura de auditoría: ~10.0 h; el agente está atrasado 12.0 h (los archivos de auditoría pueden estar rotando y perdiéndose)" }],
+    },
+  }];
+  const html = await renderView("HealthCard.svelte", {}, { agents: rows, instance: "", now: testNow });
+  has(html, "cobertura de auditoría excedida", "Cobertura de auditoría: ~10.0 h");
+});
+
+const sealHash = "a".repeat(32) + "b".repeat(32);
+const recData = {
+  instance_id: "i1", started_at: "2026-05-01T00:00:00Z",
+  rows: [
+    { file_name: "audit_1.sqlaudit", delivered: 10, stored: 10, difference: 0 },
+    { file_name: "audit_2.sqlaudit", delivered: 10, stored: 7, difference: -3 },
+    { file_name: "audit_3.sqlaudit", delivered: 4, stored: 6, difference: 2 },
+  ],
+  summary: { files: 3, delivered: 24, stored: 23, ok: false },
+};
+const sealData = [{
+  id: 1, instance_id: "i1", period_start: "2026-05-01T00:00:00Z", period_end: "2026-05-01T01:00:00Z",
+  event_count: 42, prev_hash: "0".repeat(64), hash: sealHash, created_at: "2026-05-01T01:00:05Z",
+}];
+
+test("integrity panel shows reconciliation, seals, export and verification for admins", async () => {
+  const html = await renderView("IntegrityPanel.svelte", { loading: false, recon: recData, seals: sealData }, {
+    instance: { id: "i1" }, now: testNow, onClose() {},
+  });
+  has(html, "Integridad", "Reconciliación", "desde que arrancó el agente", "200", "en búfer",
+    "3 archivos", "24 entregadas", "23 guardadas", "con diferencias",
+    "audit_1.sqlaudit", "audit_2.sqlaudit", "audit_3.sqlaudit", "falta", "sobra", "ok",
+    "Sellos de integridad", "periodo (UTC)", "42", "aaaaaaaa…bbbbbbbb", `title="${sealHash}"`,
+    "Exportar JSON", "Verificar", "Sellar ahora");
+  assert.ok(!/<button[^>]*disabled[^>]*>\s*Sellar ahora/.test(html), "admin can seal");
+  assert.match(html, /href="[^"]*instance_id=i1&amp;format=json"/);
+});
+
+test("integrity panel is read-only for viewers", async () => {
+  const html = await renderView("IntegrityPanel.svelte", { loading: false, recon: recData, seals: sealData }, {
+    instance: { id: "i1" }, now: testNow, onClose() {},
+  }, "viewer");
+  has(html, "Exportar JSON", "Verificar", "Sellar ahora");
+  assert.match(html, /<button[^>]*disabled[^>]*>\s*Sellar ahora/);
+});
+
+test("integrity panel shows empty states, load errors and verify results", async () => {
+  const empty = await renderView("IntegrityPanel.svelte", {
+    loading: false, recon: { instance_id: "i1", rows: [], summary: { files: 0, delivered: 0, stored: 0, ok: true } }, seals: [],
+  }, { instance: { id: "i1" }, now: testNow, onClose() {} });
+  has(empty, "Sin reconciliación aún", "Sin sellos aún");
+
+  const failed = await renderView("IntegrityPanel.svelte", {
+    loading: false, reconError: "falló rec", sealsError: "falló sellos", seals: [],
+  }, { instance: { id: "i1" }, now: testNow, onClose() {} });
+  has(failed, "falló rec", "falló sellos", "reintentar");
+
+  const valid = await renderView("IntegrityPanel.svelte", {
+    loading: false, recon: recData, seals: sealData, verifyResult: { valid: true, checked: 2, mismatches: [] },
+  }, { instance: { id: "i1" }, now: testNow, onClose() {} });
+  has(valid, "Válida", "2 periodos sellados verificados");
+
+  const invalid = await renderView("IntegrityPanel.svelte", {
+    loading: false, recon: recData, seals: sealData,
+    verifyResult: { valid: false, checked: 2, mismatches: [{ period_start: "2026-05-01T00:00:00Z", period_end: "2026-05-01T01:00:00Z", reason: "hash_mismatch" }] },
+  }, { instance: { id: "i1" }, now: testNow, onClose() {} });
+  has(invalid, "Discrepancias encontradas: 1", "hash", "modificado");
+});
+
+test("integrity panel verifies the listed range or the last 24 hours and seals on demand", async () => {
+  const calls = [];
+  globalThis.fetch = async (path, { method = "GET", body } = {}) => {
+    calls.push({ method, path, body: body && JSON.parse(body) });
+    if (method === "POST" && path === "/api/integrity/seal") return { ok: true, status: 200, json: async () => ({ created: 2 }) };
+    if (path.startsWith("/api/integrity/verify")) return { ok: true, status: 200, json: async () => ({ valid: true, checked: 1, mismatches: [] }) };
+    if (path.startsWith("/api/integrity/seals")) return { ok: true, status: 200, json: async () => sealData };
+    return { ok: true, status: 200, json: async () => recData };
+  };
+  await renderView("IntegrityPanel.svelte", { loading: false, recon: recData, seals: sealData }, {
+    instance: { id: "i1" }, now: testNow, onClose() {},
+  });
+  const view = globalThis.exposedByComponent["IntegrityPanel.svelte"];
+  await view.verify();
+  const verifyCall = calls.find((call) => call.path.startsWith("/api/integrity/verify"));
+  const params = new URL(verifyCall.path, "http://local").searchParams;
+  assert.equal(params.get("instance_id"), "i1");
+  assert.equal(params.get("from"), "2026-05-01T00:00:00Z");
+  assert.equal(params.get("to"), "2026-05-01T01:00:00Z");
+  assert.equal(view.verifyResult().valid, true);
+
+  calls.length = 0;
+  await renderView("IntegrityPanel.svelte", { loading: false, recon: recData, seals: [] }, {
+    instance: { id: "i1" }, now: testNow, onClose() {},
+  });
+  const fresh = globalThis.exposedByComponent["IntegrityPanel.svelte"];
+  await fresh.verify();
+  const noneCall = calls.find((call) => call.path.startsWith("/api/integrity/verify"));
+  const noneParams = new URL(noneCall.path, "http://local").searchParams;
+  assert.equal(noneParams.get("from"), "2026-04-30T10:05:00Z");
+  assert.equal(noneParams.get("to"), "2026-05-01T10:05:00Z");
+
+  calls.length = 0;
+  await fresh.sealNow();
+  assert.deepEqual(calls.filter((call) => call.method !== "GET"), [
+    { method: "POST", path: "/api/integrity/seal", body: { instance_id: "i1" } },
+  ]);
+  assert.match(fresh.sealNotice(), /2/);
+
+  calls.length = 0;
+  await renderView("IntegrityPanel.svelte", { loading: false, recon: recData, seals: sealData }, {
+    instance: { id: "i1" }, now: testNow, onClose() {},
+  }, "viewer");
+  const viewer = globalThis.exposedByComponent["IntegrityPanel.svelte"];
+  await viewer.sealNow();
+  assert.equal(calls.filter((call) => call.method !== "GET").length, 0);
+});
+
+test("integrity panel exports seals through the json download endpoint", async () => {
+  const calls = [];
+  const written = [];
+  const previousWindow = globalThis.window;
+  globalThis.window = {
+    showSaveFilePicker: async () => ({
+      name: "chosen.json",
+      createWritable: async () => ({
+        write: async (blob) => written.push(blob),
+        close: async () => {},
+      }),
+    }),
+  };
+  globalThis.fetch = async (path, init = {}) => {
+    calls.push({ path, method: init.method, headers: init.headers });
+    return {
+      ok: true, status: 200,
+      headers: { get: () => 'attachment; filename="integrity-seals-i1.json"' },
+      blob: async () => new Blob(["[]"]),
+    };
+  };
+  try {
+    await renderView("IntegrityPanel.svelte", { loading: false, recon: recData, seals: sealData }, {
+      instance: { id: "i1" }, now: testNow, onClose() {},
+    });
+    const view = globalThis.exposedByComponent["IntegrityPanel.svelte"];
+    await view.exportSeals();
+    assert.equal(calls[0].path, "/api/integrity/seals?instance_id=i1&format=json");
+    assert.equal(calls[0].method, "GET");
+    assert.equal(written.length, 1);
+    assert.match(view.exportNotice(), /chosen\.json/);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
+
+test("integrity and resilience strings exist in ES and EN", () => {
+  const keys = [
+    "health.reason.exclusions_degraded", "health.reason.coverage_at_risk", "health.reason.coverage_exceeded",
+    "integrity.title", "integrity.open", "integrity.reconciliation.title", "integrity.reconciliation.note",
+    "integrity.reconciliation.empty", "integrity.seals.title", "integrity.seals.empty", "integrity.sealNow",
+    "integrity.sealCreated", "integrity.exportJson", "integrity.verify", "integrity.verifyValid",
+    "integrity.verifyInvalid", "integrity.reason.hash_mismatch", "integrity.thPeriod",
+  ];
+  for (const locale of ["es", "en"]) {
+    for (const key of keys) {
+      assert.equal(typeof dictionaries[locale][key], "string", locale + " missing " + key);
+      assert.ok(dictionaries[locale][key].length > 0, locale + " empty " + key);
+    }
+  }
+  assert.equal(dictionaries.es["health.reason.coverage_exceeded"], "cobertura de auditoría excedida");
 });
 
 const order = (extra) => ({

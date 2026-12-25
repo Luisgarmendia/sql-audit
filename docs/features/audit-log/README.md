@@ -14,6 +14,7 @@ sources:
   - web/src/lib/EventDrawer.svelte
   - web/src/lib/Filters.svelte
   - web/src/lib/NoiseView.svelte
+  - web/src/lib/IntegrityPanel.svelte
   - proto/audit/v1/audit.proto
 verified: 60577a0
 status: current
@@ -46,6 +47,12 @@ Who uses it:
 - **Other console views**, which link into a filtered audit log: alarms to
   their rule's events (`openRuleEvents`, `web/src/App.svelte:509`) and the
   dashboard to its charts (`dashboardFilterAudit`, `web/src/App.svelte:706`).
+- **Integrity and reconciliation panel** (`IntegrityPanel.svelte`,
+  `web/src/lib/integrity.js`): opened from the `Integridad` button on an
+  Agents row, it compares delivered vs stored events per audit file and lists
+  the integrity seals, with JSON export, verification and (admin only)
+  on-demand sealing. Viewers keep the read-only actions. See
+  [agent audit health](../agents/README.md#web-console).
 - **Row-count results**: access events of databases with row counts enabled show
   the derived query result from the linked batch (`query_result` in the detail,
   `query_rows`/`query_ms` as a chip in event and incident rows). An unlinked
