@@ -23,11 +23,11 @@ pub(super) fn group_chips(group: &BTreeMap<String, String>, group_by: &[String])
 
 fn group_label(key: &str) -> &str {
     match key {
-        "instance_id" => "instancia",
-        "database_name" => "base de datos",
-        "object_name" => "objeto",
-        "client_host" => "host cliente",
-        "action" => "acción",
+        "instance_id" => i18n::t("incident_view.group_instance"),
+        "database_name" => i18n::t("incident_view.group_database"),
+        "object_name" => i18n::t("incident_view.group_object"),
+        "client_host" => i18n::t("incident_view.group_client_host"),
+        "action" => i18n::t("incident_view.group_action"),
         other => other,
     }
 }
@@ -35,14 +35,14 @@ fn group_label(key: &str) -> &str {
 /// Readable name of a baseline section (`GET /api/incidents/{id}` changes).
 pub(super) fn baseline_section_label(section: &str) -> &str {
     match section {
-        "server_config" => "configuración del servidor",
-        "server_permissions" => "permisos del servidor",
-        "server_roles" => "roles del servidor",
-        "logins" => "cuentas de inicio de sesión",
-        "databases" => "bases de datos",
-        "db_permissions" => "permisos de base de datos",
-        "db_roles" => "roles de base de datos",
-        "db_principals" => "usuarios de base de datos",
+        "server_config" => i18n::t("incident_view.section_server_config"),
+        "server_permissions" => i18n::t("incident_view.section_server_permissions"),
+        "server_roles" => i18n::t("incident_view.section_server_roles"),
+        "logins" => i18n::t("incident_view.section_logins"),
+        "databases" => i18n::t("incident_view.section_databases"),
+        "db_permissions" => i18n::t("incident_view.section_db_permissions"),
+        "db_roles" => i18n::t("incident_view.section_db_roles"),
+        "db_principals" => i18n::t("incident_view.section_db_principals"),
         other => other,
     }
 }
@@ -60,8 +60,14 @@ pub(super) fn change_location(change: &IncidentChange) -> String {
 
 /// `clave: antes → después`; a null before is `nuevo`, a null after `eliminado`.
 pub(super) fn change_line(change: &IncidentChange) -> String {
-    let before = change.before.as_deref().unwrap_or("nuevo");
-    let after = change.after.as_deref().unwrap_or("eliminado");
+    let before = change
+        .before
+        .as_deref()
+        .unwrap_or_else(|| i18n::t("incident_view.change_new"));
+    let after = change
+        .after
+        .as_deref()
+        .unwrap_or_else(|| i18n::t("incident_view.change_removed"));
     format!("{}: {before} → {after}", change.key)
 }
 
@@ -92,10 +98,12 @@ pub(super) fn incident_duration_seconds(incident: &Incident, now: DateTime<Utc>)
 
 /// "N eventos · M sentencias distintas" for the incident header.
 pub(super) fn incident_statements_summary(event_count: i64, distinct_statements: i64) -> String {
-    format!(
-        "{} eventos · {} sentencias distintas",
-        format::format_count(event_count),
-        format::format_count(distinct_statements)
+    i18n::t_fmt(
+        "incident_view.statements_summary",
+        &[
+            ("events", &format::format_count(event_count)),
+            ("statements", &format::format_count(distinct_statements)),
+        ],
     )
 }
 
@@ -112,8 +120,9 @@ pub(super) fn incident_since_summary(
         .iter()
         .filter(|event| format::parse_time(&event.occurred_at).is_some_and(|at| at >= since))
         .count();
-    Some(format!(
-        "desde reconocimiento: {count} (sobre los eventos cargados)"
+    Some(i18n::t_fmt(
+        "incident_view.since_summary",
+        &[("count", &count.to_string())],
     ))
 }
 
@@ -513,12 +522,12 @@ impl ControlPlane {
             return;
         };
         let done = if action == "ack" {
-            "Incidencia reconocida"
+            i18n::t("incident_view.incident_acked")
         } else {
-            "Incidencia resuelta"
+            i18n::t("incident_view.incident_resolved")
         };
         self.run_action(
-            format!("Actualizando incidencia {id}…"),
+            i18n::t_fmt("incident_view.updating_incident", &[("id", &id)]),
             move |base, token, tls| {
                 api::incident_action(base, token, tls, &id, action).map(|_| done.to_string())
             },
@@ -536,10 +545,14 @@ impl ControlPlane {
             .map(|detail| detail.rule.name.clone())
             .unwrap_or_default();
         self.run_action(
-            format!("Silenciando la regla {name}…"),
+            i18n::t_fmt("incident_view.silencing_rule", &[("name", &name)]),
             move |base, token, tls| {
-                api::set_rule_silence(base, token, tls, &rule_id, minutes)
-                    .map(|_| format!("Regla {name} silenciada {minutes} min"))
+                api::set_rule_silence(base, token, tls, &rule_id, minutes).map(|_| {
+                    i18n::t_fmt(
+                        "incident_view.rule_silenced",
+                        &[("name", &name), ("minutes", &minutes.to_string())],
+                    )
+                })
             },
             cx,
         );
@@ -589,7 +602,7 @@ impl ControlPlane {
             .and_then(|snapshot| snapshot.alarms.rules.iter().find(|rule| rule.id == rule_id))
             .cloned();
         let Some(rule) = rule else {
-            self.set_notice("La regla de esta incidencia ya no existe", theme().warn, cx);
+            self.set_notice(i18n::t("incident_view.rule_gone"), theme().warn, cx);
             return;
         };
         self.form = Some(TextForm::edit_rule(&rule));
@@ -612,7 +625,7 @@ impl ControlPlane {
             .map(|detail| incident_audit_filters(&detail.rule, &detail.group, &detail.range))
         else {
             self.set_notice(
-                "El detalle de la incidencia aún no se ha cargado",
+                i18n::t("incident_view.detail_not_loaded"),
                 theme().warn,
                 cx,
             );
@@ -628,7 +641,7 @@ impl ControlPlane {
         let Some(id) = self.incident_panel.as_ref().map(|panel| panel.id.clone()) else {
             return;
         };
-        let filename = format!("incidencia-{id}-eventos.csv");
+        let filename = i18n::t_fmt("incident_view.export_filename", &[("id", &id)]);
         self.open_save_chooser(
             filename,
             PendingSave::IncidentEvents { incident_id: id },
@@ -646,7 +659,7 @@ impl ControlPlane {
             self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
             return;
         };
-        self.set_notice("Exportando eventos relacionados…", theme().accent, cx);
+        self.set_notice(i18n::t("incident_view.exporting"), theme().accent, cx);
         let api_base = self.api_base.clone();
         let tls = self.tls.clone();
         cx.spawn(async move |this, cx| {
@@ -658,7 +671,10 @@ impl ControlPlane {
                 .await;
             let _ = this.update(cx, |this, cx| match result {
                 Ok(path) => this.set_notice(
-                    format!("Eventos exportados: {}", path.display()),
+                    i18n::t_fmt(
+                        "incident_view.exported",
+                        &[("path", &path.display().to_string())],
+                    ),
                     theme().success,
                     cx,
                 ),
@@ -803,10 +819,14 @@ impl ControlPlane {
                                 .text_size(px(10.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(theme().accent))
-                                .child("DETALLE DE LA INCIDENCIA · Enter/Esc cierra"),
+                                .child(i18n::t("incident_view.panel_title")),
                         )
                         .child(
-                            action_button("incident-close", "Cerrar (Esc)", theme().muted)
+                            action_button(
+                                "incident-close",
+                                i18n::t("incident_view.close"),
+                                theme().muted,
+                            )
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.close_incident_detail(cx)),
                                 ),
@@ -827,9 +847,12 @@ impl ControlPlane {
     fn render_incident_header(&self, panel: &IncidentPanel, now: DateTime<Utc>) -> Div {
         let detail = match &panel.detail {
             Load::Ready(detail) => detail,
-            Load::Loading => return muted_line("Cargando detalle…"),
+            Load::Loading => return muted_line(i18n::t("incident_view.loading_detail")),
             Load::Failed(message) => {
-                return error_line(&format!("Detalle no disponible: {message}"))
+                return error_line(&i18n::t_fmt(
+                    "incident_view.detail_unavailable",
+                    &[("message", message)],
+                ))
             }
         };
         let incident = &detail.incident;
@@ -858,37 +881,65 @@ impl ControlPlane {
             .map(format::format_duration)
             .unwrap_or_else(|| "—".to_string());
         let peak = match &panel.breakdown {
-            Load::Ready(breakdown) => format!(
-                "pico {}/min · {} eventos en el rango",
-                series_peak(&breakdown.series.points),
-                format::format_count(breakdown.total)
+            Load::Ready(breakdown) => i18n::t_fmt(
+                "incident_view.peak_range",
+                &[
+                    (
+                        "peak",
+                        &series_peak(&breakdown.series.points).to_string(),
+                    ),
+                    ("events", &format::format_count(breakdown.total)),
+                ],
             ),
-            _ => format!(
-                "{} eventos en la ventana",
-                format::format_count(incident.event_count)
+            _ => i18n::t_fmt(
+                "incident_view.events_window",
+                &[(
+                    "events",
+                    &format::format_count(incident.event_count),
+                )],
             ),
         };
-        let window = format!(
-            "{} · ventana {}",
-            format::format_threshold(detail.rule.threshold, detail.rule.window_seconds),
-            format::format_duration(detail.rule.window_seconds)
+        let window = i18n::t_fmt(
+            "incident_view.window_line",
+            &[
+                (
+                    "threshold",
+                    &format::format_threshold(detail.rule.threshold, detail.rule.window_seconds),
+                ),
+                (
+                    "window",
+                    &format::format_duration(detail.rule.window_seconds),
+                ),
+            ],
         );
         let silence = if detail.rule.silence_minutes > 0 {
-            format!(" · silencio {} min", detail.rule.silence_minutes)
+            i18n::t_fmt(
+                "incident_view.silence_suffix",
+                &[("minutes", &detail.rule.silence_minutes.to_string())],
+            )
         } else {
             String::new()
         };
-        let mut rule_text = vec![format!("filtro: {}", detail.rule.filter.summary())];
+        let mut rule_text = vec![i18n::t_fmt(
+            "incident_view.filter_line",
+            &[("filter", &detail.rule.filter.summary())],
+        )];
         rule_text.extend(detail.rule.conditions.texts(&format::zone_label()));
         let notified = match detail.notified_at.as_deref() {
-            Some(at) => format!(
-                "notificada por {} · {}{silence}",
-                non_empty(&detail.rule.notify_channel),
-                format::format_exact(at)
+            Some(at) => i18n::t_fmt(
+                "incident_view.notified_by",
+                &[
+                    ("channel", non_empty(&detail.rule.notify_channel)),
+                    ("at", &format::format_exact(at)),
+                    ("silence", &silence),
+                ],
             ),
-            None => format!(
-                "canal {} · sin notificar{silence}",
-                non_empty(&detail.rule.notify_channel)
+            None => i18n::t_fmt(
+                "incident_view.not_notified",
+                &[
+                    ("channel", non_empty(&detail.rule.notify_channel)),
+                    ("silence", &silence),
+                ],
             ),
         };
         let statements =
@@ -900,23 +951,29 @@ impl ControlPlane {
             }
             _ => String::new(),
         };
-        let times = format!(
-            "abierta {} · último evento {} · cerrada {} · duración {duration}",
-            incident
-                .opened_at
-                .as_deref()
-                .map(format::format_exact)
-                .unwrap_or_else(|| "—".to_string()),
-            incident
-                .last_event_at
-                .as_deref()
-                .map(format::format_exact)
-                .unwrap_or_else(|| "—".to_string()),
-            incident
-                .closed_at
-                .as_deref()
-                .map(format::format_exact)
-                .unwrap_or_else(|| "—".to_string()),
+        let opened = incident
+            .opened_at
+            .as_deref()
+            .map(format::format_exact)
+            .unwrap_or_else(|| "—".to_string());
+        let last = incident
+            .last_event_at
+            .as_deref()
+            .map(format::format_exact)
+            .unwrap_or_else(|| "—".to_string());
+        let closed = incident
+            .closed_at
+            .as_deref()
+            .map(format::format_exact)
+            .unwrap_or_else(|| "—".to_string());
+        let times = i18n::t_fmt(
+            "incident_view.times",
+            &[
+                ("opened", &opened),
+                ("last", &last),
+                ("closed", &closed),
+                ("duration", &duration),
+            ],
         );
         div()
             .flex()
@@ -959,14 +1016,19 @@ impl ControlPlane {
             .items_center()
             .gap(px(6.0))
             .child(
-                gated_button(can, "incident-detail-ack", "Reconocer (a)", theme().success)
-                    .on_click(cx.listener(|this, _, _, cx| this.panel_incident_action("ack", cx))),
+                gated_button(
+                    can,
+                    "incident-detail-ack",
+                    i18n::t("incident_view.ack"),
+                    theme().success,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.panel_incident_action("ack", cx))),
             )
             .child(
                 gated_button(
                     can,
                     "incident-detail-resolve",
-                    "Resolver (x)",
+                    i18n::t("incident_view.resolve"),
                     theme().accent,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.panel_incident_action("resolve", cx))),
@@ -976,7 +1038,10 @@ impl ControlPlane {
                 gated_button(
                     can,
                     SharedString::from(format!("incident-silence-{minutes}")),
-                    format!("Silenciar regla {minutes} min"),
+                    i18n::t_fmt(
+                        "incident_view.silence_button",
+                        &[("minutes", &minutes.to_string())],
+                    ),
                     theme().text,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -989,22 +1054,36 @@ impl ControlPlane {
         }
         if panel.detail().is_some() {
             row = row.child(
-                gated_button(can, "incident-exclude", "Excluir…", theme().warn)
-                    .on_click(cx.listener(|this, _, _, cx| this.exclude_incident(cx))),
+                gated_button(
+                    can,
+                    "incident-exclude",
+                    i18n::t("incident_view.exclude"),
+                    theme().warn,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.exclude_incident(cx))),
             );
         }
         row.child(
-            gated_button(can, "incident-edit-rule", "Editar regla (m)", theme().text)
-                .on_click(cx.listener(|this, _, _, cx| this.edit_incident_rule(cx))),
+            gated_button(
+                can,
+                "incident-edit-rule",
+                i18n::t("incident_view.edit_rule"),
+                theme().text,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.edit_incident_rule(cx))),
         )
         .child(
-            action_button("incident-export", "Exportar CSV (c)", theme().text)
-                .on_click(cx.listener(|this, _, _, cx| this.export_incident_events(cx))),
+            action_button(
+                "incident-export",
+                i18n::t("incident_view.export_csv"),
+                theme().text,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.export_incident_events(cx))),
         )
         .child(
             action_button(
                 "incident-open-audit",
-                "Abrir en Registro de auditoría (o)",
+                i18n::t("incident_view.open_in_audit"),
                 theme().accent,
             )
             .on_click(cx.listener(|this, _, _, cx| this.open_incident_in_audit(cx))),
@@ -1024,7 +1103,7 @@ impl ControlPlane {
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .child(panel_title("CAMBIOS DETECTADOS"));
+            .child(panel_title(i18n::t("incident_view.changes_title")));
         for change in &detail.changes {
             let mut row = div()
                 .flex()
@@ -1083,7 +1162,7 @@ impl ControlPlane {
                                         "incident-change-copy-{}",
                                         change.id
                                     )),
-                                    "Copiar rollback",
+                                    i18n::t("incident_view.copy_rollback"),
                                     theme().text,
                                 )
                                 .on_click(cx.listener(
@@ -1094,7 +1173,9 @@ impl ControlPlane {
                             ),
                     );
                 }
-                None => row = row.child(muted_line("sin rollback automático")),
+                None => {
+                    row = row.child(muted_line(i18n::t("incident_view.no_rollback")))
+                }
             }
             section = section.child(row);
         }
@@ -1110,11 +1191,16 @@ impl ControlPlane {
         let mut section = div()
             .flex()
             .flex_col()
-            .child(panel_title("EVENTOS RELACIONADOS"));
+            .child(panel_title(i18n::t("incident_view.events_title")));
         let page = match &panel.events {
-            Load::Loading => return section.child(muted_line("Cargando eventos…")),
+            Load::Loading => {
+                return section.child(muted_line(i18n::t("incident_view.loading_events")))
+            }
             Load::Failed(message) => {
-                return section.child(error_line(&format!("Eventos no disponibles: {message}")))
+                return section.child(error_line(&i18n::t_fmt(
+                    "incident_view.events_unavailable",
+                    &[("message", message)],
+                )))
             }
             Load::Ready(page) => page,
         };
@@ -1129,31 +1215,47 @@ impl ControlPlane {
             .pb(px(4.0))
             .child(muted_line(&range_text))
             .child(match prev {
-                Some(offset) => action_button("incident-events-prev", "‹ Anteriores", theme().text)
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.incident_events_page(offset, cx)),
-                    ),
-                None => action_button("incident-events-prev", "‹ Anteriores", theme().faint),
+                Some(offset) => action_button(
+                    "incident-events-prev",
+                    i18n::t("incident_view.prev_events"),
+                    theme().text,
+                )
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.incident_events_page(offset, cx)),
+                ),
+                None => action_button(
+                    "incident-events-prev",
+                    i18n::t("incident_view.prev_events"),
+                    theme().faint,
+                ),
             })
             .child(match next {
-                Some(offset) => action_button("incident-events-next", "Siguientes ›", theme().text)
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.incident_events_page(offset, cx)),
-                    ),
-                None => action_button("incident-events-next", "Siguientes ›", theme().faint),
+                Some(offset) => action_button(
+                    "incident-events-next",
+                    i18n::t("incident_view.next_events"),
+                    theme().text,
+                )
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.incident_events_page(offset, cx)),
+                ),
+                None => action_button(
+                    "incident-events-next",
+                    i18n::t("incident_view.next_events"),
+                    theme().faint,
+                ),
             });
         section = section.child(pager);
         if page.items.is_empty() {
-            return section.child(muted_line("Sin eventos relacionados en el rango."));
+            return section.child(muted_line(i18n::t("incident_view.no_related_events")));
         }
         section = section.child(table_head_actions(
             &[
-                ("HORA", Some(150.0)),
-                ("ACCIÓN", Some(140.0)),
-                ("FILAS", Some(88.0)),
+                (i18n::t("incident_view.col_time"), Some(150.0)),
+                (i18n::t("incident_view.col_action"), Some(140.0)),
+                (i18n::t("incident_view.col_rows"), Some(88.0)),
                 ("PRINCIPAL", None),
                 ("HOST", Some(110.0)),
-                ("OBJETO", None),
+                (i18n::t("incident_view.col_object"), None),
             ],
             &[],
         ));
@@ -1241,19 +1343,22 @@ impl ControlPlane {
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .child(panel_title("ACTIVIDAD Y NOTAS"));
+            .child(panel_title(i18n::t("incident_view.activity_title")));
         if let Some(detail) = panel.detail() {
             for step in &detail.activity {
                 let verb = match step.kind.as_str() {
-                    "opened" => "abierta",
-                    "acknowledged" => "reconocida",
-                    "resolved" => "resuelta",
+                    "opened" => i18n::t("incident_view.verb_opened"),
+                    "acknowledged" => i18n::t("incident_view.verb_acknowledged"),
+                    "resolved" => i18n::t("incident_view.verb_resolved"),
                     other => other,
                 };
-                section = section.child(muted_line(&format!(
-                    "{} · {verb} por {}",
-                    format::format_relative(&step.at, now),
-                    step.by.as_deref().unwrap_or("—"),
+                section = section.child(muted_line(&i18n::t_fmt(
+                    "incident_view.activity_line",
+                    &[
+                        ("at", &format::format_relative(&step.at, now)),
+                        ("verb", verb),
+                        ("by", step.by.as_deref().unwrap_or("—")),
+                    ],
                 )));
             }
             for note in &detail.notes {
@@ -1277,7 +1382,7 @@ impl ControlPlane {
             }
         }
         if !self.can_mutate() {
-            return section.child(muted_line("Solo los administradores pueden añadir notas."));
+            return section.child(muted_line(i18n::t("incident_view.admins_only_notes")));
         }
         let focused = panel.note_focused;
         let count = panel.note.chars().count();
@@ -1302,7 +1407,7 @@ impl ControlPlane {
                 .text_color(rgb(theme().text))
                 .child(self.text_field(
                     FieldId::IncidentNote,
-                    "Escribe una nota y pulsa Enter…",
+                    i18n::t("incident_view.note_placeholder"),
                     cx,
                 ))
                 .child(
@@ -1318,7 +1423,7 @@ impl ControlPlane {
                 })),
         );
         if panel.note_busy {
-            section = section.child(muted_line("Guardando nota…"));
+            section = section.child(muted_line(i18n::t("incident_view.saving_note")));
         }
         if let Some(error) = &panel.note_error {
             section = section.child(error_line(error));
@@ -1332,21 +1437,26 @@ fn render_incident_breakdown(panel: &IncidentPanel) -> Div {
         .flex()
         .flex_col()
         .gap(px(4.0))
-        .child(panel_title("DESGLOSE"));
+        .child(panel_title(i18n::t("incident_view.breakdown_title")));
     let breakdown = match &panel.breakdown {
-        Load::Loading => return section.child(muted_line("Cargando desglose…")),
+        Load::Loading => {
+            return section.child(muted_line(i18n::t("incident_view.loading_breakdown")))
+        }
         Load::Failed(message) => {
-            return section.child(error_line(&format!("Desglose no disponible: {message}")))
+            return section.child(error_line(&i18n::t_fmt(
+                "incident_view.breakdown_unavailable",
+                &[("message", message)],
+            )))
         }
         Load::Ready(breakdown) => breakdown,
     };
     let tops = &breakdown.tops;
     let columns = [
-        ("Acciones", &tops.actions),
-        ("Objetos", &tops.objects),
-        ("Bases de datos", &tops.databases),
-        ("Hosts cliente", &tops.client_hosts),
-        ("Principales", &tops.principals),
+        (i18n::t("incident_view.col_actions"), &tops.actions),
+        (i18n::t("incident_view.col_objects"), &tops.objects),
+        (i18n::t("incident_view.col_databases"), &tops.databases),
+        (i18n::t("incident_view.col_client_hosts"), &tops.client_hosts),
+        (i18n::t("incident_view.col_principals"), &tops.principals),
     ];
     let mut row = div().flex().flex_wrap().gap(px(16.0));
     for (title, items) in columns {
@@ -1385,7 +1495,7 @@ fn render_incident_breakdown(panel: &IncidentPanel) -> Div {
 /// Per-minute counts as divs; the threshold is a horizontal line across them.
 fn render_series_chart(series: &api::IncidentSeries) -> Div {
     if series.points.is_empty() {
-        return muted_line("Sin serie de eventos en el rango.");
+        return muted_line(i18n::t("incident_view.no_series"));
     }
     let bars = series_bars(&series.points, series.threshold);
     let mut chart = div()
@@ -1429,15 +1539,21 @@ fn render_series_chart(series: &api::IncidentSeries) -> Div {
         ),
         _ => String::new(),
     };
-    let legend = format!(
-        "{span}eventos por {} · pico {} · umbral {}",
-        format::format_duration(series.bucket_seconds),
-        series_peak(&series.points),
-        if series.threshold > 0 {
-            series.threshold.to_string()
-        } else {
-            "—".to_string()
-        }
+    let legend = i18n::t_fmt(
+        "incident_view.series_legend",
+        &[
+            ("span", &span),
+            ("bucket", &format::format_duration(series.bucket_seconds)),
+            ("peak", &series_peak(&series.points).to_string()),
+            (
+                "threshold",
+                &if series.threshold > 0 {
+                    series.threshold.to_string()
+                } else {
+                    "—".to_string()
+                },
+            ),
+        ],
     );
     div()
         .flex()

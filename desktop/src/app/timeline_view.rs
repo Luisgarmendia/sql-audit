@@ -88,7 +88,7 @@ pub(super) fn timeline_day_key(occurred_at: &str) -> String {
             let day = occurred_at.get(..10).unwrap_or("");
             (!day.is_empty()).then(|| day.to_string())
         })
-        .unwrap_or_else(|| "sin fecha".to_string())
+        .unwrap_or_else(|| i18n::t("timeline_view.no_date").to_string())
 }
 
 /// Human day heading of the timeline.
@@ -110,7 +110,10 @@ pub(super) fn timeline_event_details(event: &Event) -> String {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or("—");
-    format!("base de datos: {database} · objeto: {object}")
+    i18n::t_fmt(
+        "timeline_view.event_details",
+        &[("database", database), ("object", object)],
+    )
 }
 
 /// Groups chronological events by their local day, preserving order.
@@ -161,9 +164,7 @@ impl ControlPlane {
         if self.timeline.has_scope() {
             self.submit_timeline(cx);
         } else {
-            self.timeline.error = Some(
-                "Indique una cuenta o una IP de cliente para ver la línea de tiempo".to_string(),
-            );
+            self.timeline.error = Some(i18n::t("timeline_view.scope_required").to_string());
             cx.notify();
         }
     }
@@ -184,9 +185,7 @@ impl ControlPlane {
         if !self.timeline.has_scope() {
             self.timeline.loading = false;
             self.timeline.result = None;
-            self.timeline.error = Some(
-                "Indique una cuenta o una IP de cliente para ver la línea de tiempo".to_string(),
-            );
+            self.timeline.error = Some(i18n::t("timeline_view.scope_required").to_string());
             cx.notify();
             return;
         }
@@ -415,7 +414,17 @@ impl ControlPlane {
         let scope = if state.instance.is_some() {
             state.instance.clone().unwrap_or_default()
         } else {
-            "todas las instancias".to_string()
+            i18n::t("timeline_view.all_instances").to_string()
+        };
+        let principal = if state.principal.trim().is_empty() {
+            "—"
+        } else {
+            state.principal.trim()
+        };
+        let host = if state.client_host.trim().is_empty() {
+            "—"
+        } else {
+            state.client_host.trim()
         };
         let mut root = div()
             .flex()
@@ -423,29 +432,27 @@ impl ControlPlane {
             .flex_1()
             .min_h_0()
             .child(view_header_fitted(
-                "LÍNEA DE TIEMPO",
-                format!(
-                    "cuenta: {} · IP/host: {} · {} · {}",
-                    if state.principal.trim().is_empty() {
-                        "—"
-                    } else {
-                        state.principal.trim()
-                    },
-                    if state.client_host.trim().is_empty() {
-                        "—"
-                    } else {
-                        state.client_host.trim()
-                    },
-                    scope,
-                    state.range.label()
+                i18n::t("timeline_view.title"),
+                i18n::t_fmt(
+                    "timeline_view.subtitle",
+                    &[
+                        ("principal", principal),
+                        ("host", host),
+                        ("scope", &scope),
+                        ("range", state.range.label()),
+                    ],
                 ),
-                "cuenta o IP (al menos una) · Enter buscar · Tab campo · j/k fila · Enter detalle · i instancia · t rango · Av/RePág página · r actualizar",
+                i18n::t("timeline_view.hint"),
             ));
         let principal_box = input_box(
             "timeline-principal",
-            "Cuenta",
+            i18n::t("timeline_view.account_label"),
             state.focus == TimelineFocus::Principal,
-            self.text_field(FieldId::TimelinePrincipal, "principal (p. ej. sa)…", cx),
+            self.text_field(
+                FieldId::TimelinePrincipal,
+                i18n::t("timeline_view.account_placeholder"),
+                cx,
+            ),
         )
         .w(px(260.0))
         .on_click(cx.listener(|this, _, window, cx| {
@@ -458,7 +465,11 @@ impl ControlPlane {
             "timeline-host",
             "IP/host",
             state.focus == TimelineFocus::Host,
-            self.text_field(FieldId::TimelineHost, "IP o host cliente…", cx),
+            self.text_field(
+                FieldId::TimelineHost,
+                i18n::t("timeline_view.host_placeholder"),
+                cx,
+            ),
         )
         .w(px(250.0))
         .on_click(cx.listener(|this, _, window, cx| {
@@ -470,15 +481,19 @@ impl ControlPlane {
         let instance_label = state
             .instance
             .clone()
-            .unwrap_or_else(|| "todas".to_string());
+            .unwrap_or_else(|| i18n::t("timeline_view.all_scope_short").to_string());
         let range_button = action_button(
             "timeline-range",
-            format!("rango: {}", state.range.label()),
+            i18n::t_fmt("timeline_view.range_button", &[("range", state.range.label())]),
             theme().text,
         )
         .on_click(cx.listener(|this, _, _, cx| this.cycle_timeline_range(cx)));
-        let search_button = action_button("timeline-search", "Buscar (Enter)", theme().accent)
-            .on_click(cx.listener(|this, _, _, cx| this.submit_timeline(cx)));
+        let search_button = action_button(
+            "timeline-search",
+            i18n::t("timeline_view.search"),
+            theme().accent,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.submit_timeline(cx)));
         let controls = div()
             .flex()
             .flex_wrap()
@@ -489,7 +504,7 @@ impl ControlPlane {
             .child(host_box)
             .child(self.render_filter_control(
                 "timeline-instance",
-                "instancia",
+                i18n::t("timeline_view.instance_filter"),
                 instance_label,
                 Picker::TimelineInstance,
                 state.instance.is_some(),
@@ -505,13 +520,21 @@ impl ControlPlane {
         let next_enabled = api::next_event_offset(state.offset, total).is_some();
         let truncated = result.is_some_and(|page| page.truncated);
         let pagination = if let Some(page) = result {
-            let prev = pager_button("timeline-prev-page", "‹ Anterior", prev_enabled);
+            let prev = pager_button(
+                "timeline-prev-page",
+                i18n::t("timeline_view.prev_page"),
+                prev_enabled,
+            );
             let prev = if prev_enabled {
                 prev.on_click(cx.listener(|this, _, _, cx| this.navigate_timeline_page(-1, cx)))
             } else {
                 prev
             };
-            let next = pager_button("timeline-next-page", "Siguiente ›", next_enabled);
+            let next = pager_button(
+                "timeline-next-page",
+                i18n::t("timeline_view.next_page"),
+                next_enabled,
+            );
             let next = if next_enabled {
                 next.on_click(cx.listener(|this, _, _, cx| this.navigate_timeline_page(1, cx)))
             } else {
@@ -527,10 +550,15 @@ impl ControlPlane {
                     div()
                         .text_size(px(11.0))
                         .text_color(rgb(theme().muted))
-                        .child(format!(
-                            "{} · {} eventos",
-                            format::format_showing(page.items.len(), page.total),
-                            format::format_count(page.total)
+                        .child(i18n::t_fmt(
+                            "timeline_view.page_summary",
+                            &[
+                                (
+                                    "showing",
+                                    &format::format_showing(page.items.len(), page.total),
+                                ),
+                                ("count", &format::format_count(page.total)),
+                            ],
                         )),
                 )
                 .child(
@@ -546,9 +574,9 @@ impl ControlPlane {
                     div()
                         .text_size(px(10.5))
                         .text_color(rgb(theme().warn))
-                        .child(format!(
-                            "▲ truncado: hay {} eventos en total; use Siguiente › o acote el rango",
-                            format::format_count(page.total)
+                        .child(i18n::t_fmt(
+                            "timeline_view.truncated",
+                            &[("count", &format::format_count(page.total))],
                         )),
                 );
             }
@@ -574,19 +602,19 @@ impl ControlPlane {
                     .py(px(8.0))
                     .text_size(px(11.0))
                     .text_color(rgb(theme().muted))
-                    .child("Cargando línea de tiempo…"),
+                    .child(i18n::t("timeline_view.loading")),
             );
         }
         let Some(page) = result else {
             return root.child(empty_state(
-                "Línea de tiempo",
-                "Escriba una cuenta o una IP de cliente, elija instancia y rango, y pulse Enter o Buscar.",
+                i18n::t("timeline_view.empty_title"),
+                i18n::t("timeline_view.empty_help"),
             ));
         };
         if page.items.is_empty() {
             return root.child(empty_state(
-                "Sin eventos en este rango",
-                "Pruebe otro rango o instancia, o verifique la cuenta/IP.",
+                i18n::t("timeline_view.no_events_title"),
+                i18n::t("timeline_view.no_events_help"),
             ));
         }
 
@@ -613,7 +641,10 @@ impl ControlPlane {
                         div()
                             .text_size(px(10.0))
                             .text_color(rgb(theme().faint))
-                            .child(format!("{} eventos", indices.len())),
+                            .child(i18n::t_fmt(
+                                "timeline_view.day_events",
+                                &[("count", &indices.len().to_string())],
+                            )),
                     )
                     .into_any_element(),
             );
@@ -675,7 +706,11 @@ impl ControlPlane {
                                 11.0,
                             ))
                             .child(cell_text(
-                                if event.success { "éxito" } else { "fallido" },
+                                if event.success {
+                                    i18n::t("timeline_view.success")
+                                } else {
+                                    i18n::t("timeline_view.failed")
+                                },
                                 if event.success {
                                     theme().success
                                 } else {

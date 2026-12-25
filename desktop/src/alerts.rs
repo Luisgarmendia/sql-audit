@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Map, Value};
 
+use crate::i18n;
 use crate::inputs::{MiniField, MiniForm};
 
 /// Week days of a schedule, in the server's order, with their short label.
@@ -20,11 +21,18 @@ pub const DAYS: [(&str, &str); 7] = [
     ("sun", "dom"),
 ];
 
-pub const NO_CHANNEL_WARNING: &str =
-    "No hay canal elegido: la alarma solo aparecerá en esta consola y no se avisará a nadie.";
-pub const NEWER_CONSOLE: &str = "Esta alarma necesita una consola más nueva para activarse.";
-pub const FIRES_A_LOT: &str = "Se habría disparado muchas veces. Considere subir el número de eventos necesarios o dejar cuentas fuera.";
-pub const PREVIEW_INCOMPLETE: &str = "Complete los campos obligatorios para ver la vista previa.";
+pub fn no_channel_warning() -> &'static str {
+    i18n::t("alerts.no_channel_warning")
+}
+pub fn newer_console() -> &'static str {
+    i18n::t("alerts.newer_console")
+}
+pub fn fires_a_lot_warning() -> &'static str {
+    i18n::t("alerts.fires_a_lot")
+}
+pub fn preview_incomplete() -> &'static str {
+    i18n::t("alerts.preview_incomplete")
+}
 
 /// Server limits of the list inputs and of the conditions.
 const MAX_LIST: usize = 20;
@@ -32,10 +40,17 @@ const MAX_AFTER_FAILURES_MINUTES: f64 = 1440.0;
 const MAX_LEARNING_DAYS: i64 = 365;
 const MAX_ROWS_OVER: i64 = 1_000_000_000;
 
-fn day_label(day: &str) -> &str {
-    DAYS.iter()
-        .find(|(key, _)| *key == day)
-        .map_or(day, |(_, label)| label)
+pub fn day_label(day: &str) -> &str {
+    match day {
+        "mon" => i18n::t("alerts.day_mon"),
+        "tue" => i18n::t("alerts.day_tue"),
+        "wed" => i18n::t("alerts.day_wed"),
+        "thu" => i18n::t("alerts.day_thu"),
+        "fri" => i18n::t("alerts.day_fri"),
+        "sat" => i18n::t("alerts.day_sat"),
+        "sun" => i18n::t("alerts.day_sun"),
+        other => other,
+    }
 }
 
 /// Conditions a rule (or a template) has on top of its filter, kept as the
@@ -78,8 +93,12 @@ impl RuleConditions {
             .into_iter()
             .filter_map(|(name, value)| Some((name, value.as_ref()?)))
             .map(|(name, value)| {
-                condition_text(name, value, zone)
-                    .unwrap_or_else(|| format!("condición {name}: {value}"))
+                condition_text(name, value, zone).unwrap_or_else(|| {
+                    i18n::t_fmt(
+                        "alerts.condition_fallback",
+                        &[("name", name), ("value", &value.to_string())],
+                    )
+                })
             })
             .collect()
     }
@@ -100,11 +119,14 @@ impl RuleConditions {
 /// `None` when the value does not have the expected shape.
 fn condition_text(name: &str, value: &Value, zone: &str) -> Option<String> {
     Some(match name {
-        "after_failures" => format!(
-            "solo un inicio de sesión correcto tras {} o más fallidos en {} min",
-            value.get("count")?.as_i64()?,
-            value.get("window_seconds")?.as_f64()? / 60.0
-        ),
+        "after_failures" => {
+            let count = value.get("count")?.as_i64()?.to_string();
+            let minutes = (value.get("window_seconds")?.as_f64()? / 60.0).to_string();
+            i18n::t_fmt(
+                "alerts.cond_after_failures",
+                &[("count", &count), ("minutes", &minutes)],
+            )
+        }
         "outside_schedule" => {
             let days: Vec<&str> = value
                 .get("days")?
@@ -118,22 +140,28 @@ fn condition_text(name: &str, value: &Value, zone: &str) -> Option<String> {
             } else {
                 format!(" ({zone})")
             };
-            format!(
-                "solo fuera de {}, de {} a {}{zone}",
-                days.join(", "),
-                value.get("from")?.as_str()?,
-                value.get("to")?.as_str()?
+            i18n::t_fmt(
+                "alerts.cond_outside_schedule",
+                &[
+                    ("days", &days.join(", ")),
+                    ("from", value.get("from")?.as_str()?),
+                    ("to", value.get("to")?.as_str()?),
+                    ("zone", &zone),
+                ],
             )
         }
-        "first_seen" => format!(
-            "solo el primer acceso de una cuenta desde un equipo (aprendizaje: {} días)",
-            value.get("learning_days")?.as_i64()?
-        ),
+        "first_seen" => {
+            let days = value.get("learning_days")?.as_i64()?.to_string();
+            i18n::t_fmt("alerts.cond_first_seen", &[("days", &days)])
+        }
         "classified" => match value.as_bool()? {
-            true => "solo acceso a datos clasificados".to_string(),
-            false => "solo acceso a datos no clasificados".to_string(),
+            true => i18n::t("alerts.cond_classified").to_string(),
+            false => i18n::t("alerts.cond_unclassified").to_string(),
         },
-        _ => format!("solo sentencias con más de {} filas", value.as_i64()?),
+        _ => {
+            let rows = value.as_i64()?.to_string();
+            i18n::t_fmt("alerts.cond_rows_over", &[("rows", &rows)])
+        }
     })
 }
 
@@ -220,22 +248,37 @@ const KNOWN_INPUTS: [&str; 10] = [
 
 fn category_label(category: &str) -> &str {
     match category {
-        "login" => "inicios de sesión",
-        "ddl" => "cambios de estructura (DDL)",
-        "dml" => "lectura y cambio de datos (DML)",
-        "permission" => "permisos y cuentas",
-        "admin" => "administración del servidor",
+        "login" => i18n::t("alerts.category_login"),
+        "ddl" => i18n::t("alerts.category_ddl"),
+        "dml" => i18n::t("alerts.category_dml"),
+        "permission" => i18n::t("alerts.category_permission"),
+        "admin" => i18n::t("alerts.category_admin"),
         other => other,
+    }
+}
+
+impl Localized {
+    fn pick(&self) -> &str {
+        if i18n::current() == i18n::Lang::En && !self.en.is_empty() {
+            &self.en
+        } else {
+            &self.es
+        }
     }
 }
 
 impl AlarmTemplate {
     pub fn title(&self) -> &str {
-        if self.name.es.is_empty() {
+        let name = self.name.pick();
+        if name.is_empty() {
             &self.key
         } else {
-            &self.name.es
+            name
         }
+    }
+
+    pub fn explanation(&self) -> &str {
+        self.explanation.pick()
     }
 
     fn input(&self, name: &str) -> Option<&TemplateInput> {
@@ -255,9 +298,9 @@ impl AlarmTemplate {
 
     pub fn severity_label(&self) -> &str {
         match self.severity.as_str() {
-            "critical" => "crítica",
-            "high" => "alta",
-            "medium" => "media",
+            "critical" => i18n::t("alerts.severity_critical"),
+            "high" => i18n::t("alerts.severity_high"),
+            "medium" => i18n::t("alerts.severity_medium"),
             other => other,
         }
     }
@@ -265,16 +308,16 @@ impl AlarmTemplate {
     pub fn state_label(&self) -> Option<&'static str> {
         match (self.active, self.rule_enabled) {
             (false, _) => None,
-            (true, Some(false)) => Some("activada pero apagada"),
-            (true, _) => Some("activa"),
+            (true, Some(false)) => Some(i18n::t("alerts.state_active_but_disabled")),
+            (true, _) => Some(i18n::t("alerts.state_active")),
         }
     }
 
     pub fn accounts_label(&self) -> &'static str {
         match self.key.as_str() {
-            "restore" => "cuentas autorizadas a respaldar y restaurar *",
-            "ssms" => "cuentas de aplicación a vigilar *",
-            _ => "cuentas *",
+            "restore" => i18n::t("alerts.accounts_restore"),
+            "ssms" => i18n::t("alerts.accounts_ssms"),
+            _ => i18n::t("alerts.accounts_default"),
         }
     }
 
@@ -289,26 +332,35 @@ impl AlarmTemplate {
                     .iter()
                     .map(|category| category_label(category))
                     .collect();
-                out.push(format!(
-                    "{instance} no audita {}: allí esta alarma no vería esos eventos.",
-                    categories.join(", ")
+                out.push(i18n::t_fmt(
+                    "alerts.gap_categories",
+                    &[
+                        ("instance", instance.as_str()),
+                        ("categories", &categories.join(", ")),
+                    ],
                 ));
             }
             let message = gap.message.trim();
             if !message.is_empty() {
-                out.push(format!("{instance}: {message}"));
+                out.push(i18n::t_fmt(
+                    "alerts.gap_message",
+                    &[("instance", instance.as_str()), ("message", message)],
+                ));
             }
             for data in &gap.missing_data {
                 out.push(if data == "row_counts" {
-                    format!("{instance} todavía no ha enviado ningún conteo de filas: allí esta alarma puede no dispararse nunca.")
+                    i18n::t_fmt("alerts.gap_row_counts", &[("instance", instance.as_str())])
                 } else if data == "baseline" {
                     if message.is_empty() {
-                        format!("{instance}: sin línea base")
+                        i18n::t_fmt("alerts.gap_no_baseline", &[("instance", instance.as_str())])
                     } else {
                         continue;
                     }
                 } else {
-                    format!("{instance} no ha enviado datos que esta alarma necesita ({data}).")
+                    i18n::t_fmt(
+                        "alerts.gap_missing_data",
+                        &[("instance", instance.as_str()), ("data", data.as_str())],
+                    )
                 });
             }
         }
@@ -329,9 +381,9 @@ impl StateFilter {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::All => "todas",
-            Self::Inactive => "sin activar",
-            Self::Active => "activas",
+            Self::All => i18n::t("alerts.filter_all"),
+            Self::Inactive => i18n::t("alerts.filter_inactive"),
+            Self::Active => i18n::t("alerts.filter_active"),
         }
     }
 
@@ -354,15 +406,15 @@ impl StateFilter {
 
 const GROUPS: [(&str, &[&str]); 4] = [
     (
-        "Inicios de sesión y acceso",
+        "alerts.group_login",
         &["brute", "spray", "sa", "bfok", "newhost", "ssms", "denied"],
     ),
     (
-        "Permisos y cuentas",
+        "alerts.group_permissions",
         &["sysadmin", "login", "offhours", "ownership", "serverrole"],
     ),
     (
-        "Datos y estructura",
+        "alerts.group_data",
         &[
             "drop",
             "ddl",
@@ -373,7 +425,7 @@ const GROUPS: [(&str, &[&str]); 4] = [
         ],
     ),
     (
-        "Servidor y auditoría",
+        "alerts.group_server",
         &["xp", "audit", "config", "linked", "clr", "baseline"],
     ),
 ];
@@ -398,7 +450,7 @@ pub fn group_templates(
     GROUPS
         .iter()
         .map(|(title, _)| *title)
-        .chain(["Otras"])
+        .chain(["alerts.group_other"])
         .enumerate()
         .filter_map(|(group, title)| {
             let mut items: Vec<&AlarmTemplate> = list
@@ -406,7 +458,7 @@ pub fn group_templates(
                 .filter(|t| filter.admits(t.active) && group_of(&t.key) == group)
                 .collect();
             items.sort_by_key(rank);
-            (!items.is_empty()).then_some((title, items))
+            (!items.is_empty()).then_some((i18n::t(title), items))
         })
         .collect()
 }
@@ -445,16 +497,16 @@ impl FieldKey {
     pub fn label(self, template: &AlarmTemplate) -> &'static str {
         match self {
             Self::Accounts => template.accounts_label(),
-            Self::Threshold => "eventos necesarios para avisar",
-            Self::Window => "dentro de (minutos)",
-            Self::FailCount => "inicios fallidos antes del correcto",
-            Self::FailWindow => "fallidos dentro de (minutos)",
-            Self::LearningDays => "periodo de aprendizaje (días)",
-            Self::RowsOver => "avisar por encima de (filas en una sentencia)",
-            Self::Silence => "Silencio (minutos)",
-            Self::From => "desde (HH:MM)",
-            Self::To => "hasta (HH:MM, máximo 24:00)",
-            Self::Exclude => "cuentas que se dejan fuera",
+            Self::Threshold => i18n::t("alerts.field_threshold"),
+            Self::Window => i18n::t("alerts.field_window"),
+            Self::FailCount => i18n::t("alerts.field_fail_count"),
+            Self::FailWindow => i18n::t("alerts.field_fail_window"),
+            Self::LearningDays => i18n::t("alerts.field_learning_days"),
+            Self::RowsOver => i18n::t("alerts.field_rows_over"),
+            Self::Silence => i18n::t("alerts.field_silence"),
+            Self::From => i18n::t("alerts.field_from"),
+            Self::To => i18n::t("alerts.field_to"),
+            Self::Exclude => i18n::t("alerts.field_exclude"),
         }
     }
 
@@ -641,17 +693,17 @@ impl TemplateForm {
             match name {
                 "threshold" => {
                     if whole_in(self.value(FieldKey::Threshold), 1, i64::MAX).is_none() {
-                        fail(name, "El umbral debe ser un número entero >= 1");
+                        fail(name, i18n::t("alerts.err_threshold"));
                     }
                 }
                 "window_seconds" => {
                     if positive_minutes(self.value(FieldKey::Window)).is_none() {
-                        fail(name, "La ventana (minutos) debe ser mayor que 0");
+                        fail(name, i18n::t("alerts.err_window"));
                     }
                 }
                 "silence_minutes" => {
                     if whole_in(self.value(FieldKey::Silence), 0, i64::MAX).is_none() {
-                        fail(name, "El silencio (minutos) debe ser un número entero >= 0");
+                        fail(name, i18n::t("alerts.err_silence"));
                     }
                 }
                 "accounts" | "exclude_principals" => {
@@ -663,9 +715,9 @@ impl TemplateForm {
                     };
                     let count = list_values(self.value(key)).len();
                     if accounts && count == 0 {
-                        fail(name, "indique al menos una cuenta");
+                        fail(name, i18n::t("alerts.err_accounts_empty"));
                     } else if count > MAX_LIST {
-                        fail(name, "20 valores como máximo");
+                        fail(name, i18n::t("alerts.err_list_max"));
                     }
                 }
                 "after_failures" => {
@@ -673,7 +725,7 @@ impl TemplateForm {
                         && positive_minutes(self.value(FieldKey::FailWindow))
                             .is_some_and(|m| m <= MAX_AFTER_FAILURES_MINUTES);
                     if !self.blank(name) && !valid {
-                        fail(name, "los fallidos deben ser un número entero ≥ 1 y los minutos estar entre 0 y 1440");
+                        fail(name, i18n::t("alerts.err_after_failures"));
                     }
                 }
                 "outside_schedule" => {
@@ -683,21 +735,21 @@ impl TemplateForm {
                         && (time_of_day(to) || to == "24:00")
                         && from != to;
                     if !self.blank(name) && !valid {
-                        fail(name, "elija al menos un día y dos horas HH:MM distintas");
+                        fail(name, i18n::t("alerts.err_schedule"));
                     }
                 }
                 "first_seen" => {
                     let (min, max) = limits(1, MAX_LEARNING_DAYS);
                     let value = self.value(FieldKey::LearningDays);
                     if !self.blank(name) && whole_in(value, min, max).is_none() {
-                        fail(name, "el aprendizaje debe ser un número entero de días, de 1 a 365 salvo que el servidor diga otra cosa");
+                        fail(name, i18n::t("alerts.err_learning"));
                     }
                 }
                 "rows_over" => {
                     let (min, max) = limits(1, MAX_ROWS_OVER);
                     let value = self.value(FieldKey::RowsOver);
                     if !self.blank(name) && whole_in(value, min, max).is_none() {
-                        fail(name, "las filas deben ser un número entero ≥ 1");
+                        fail(name, i18n::t("alerts.err_rows_over"));
                     }
                 }
                 _ => {}
@@ -801,13 +853,10 @@ pub fn activation_error(template: &AlarmTemplate, message: &str) -> ActivationEr
         reload,
     };
     if message.contains("HTTP 409 ") {
-        return plain(
-            "Esta alarma ya está activa. Use «ver regla» para cambiarla.".to_string(),
-            true,
-        );
+        return plain(i18n::t("alerts.err_already_active").to_string(), true);
     }
     if message.contains("HTTP 404 ") {
-        return plain("El servidor ya no ofrece esta alarma.".to_string(), true);
+        return plain(i18n::t("alerts.err_gone").to_string(), true);
     }
     // The conditions come first: their messages also mention "window_seconds".
     let field = [
@@ -828,10 +877,13 @@ pub fn activation_error(template: &AlarmTemplate, message: &str) -> ActivationEr
     match field {
         Some(field) => ActivationError {
             field: Some(field),
-            text: format!("El servidor rechazó este valor: {message}"),
+            text: i18n::t_fmt("alerts.err_rejected", &[("message", message)]),
             reload: false,
         },
-        None => plain(format!("No se pudo activar la alarma: {message}"), false),
+        None => plain(
+            i18n::t_fmt("alerts.err_activate_failed", &[("message", message)]),
+            false,
+        ),
     }
 }
 
@@ -941,8 +993,12 @@ pub fn panel_key(
 }
 
 pub fn parse_templates(bytes: &[u8]) -> Result<Vec<AlarmTemplate>, String> {
-    serde_json::from_slice(bytes)
-        .map_err(|err| format!("Respuesta de alarmas recomendadas no válida: {err}"))
+    serde_json::from_slice(bytes).map_err(|err| {
+        i18n::t_fmt(
+            "alerts.err_parse_templates",
+            &[("error", &err.to_string())],
+        )
+    })
 }
 
 #[cfg(test)]

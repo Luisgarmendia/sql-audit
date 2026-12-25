@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 
 use crate::api::{self, encode_query_value, DashRange, Event, TlsConfig};
 use crate::format;
+use crate::i18n;
 use crate::inputs::{MiniField, MiniForm};
 
 /// Longest pattern the control plane accepts (characters).
@@ -28,11 +29,16 @@ pub const FIELDS: [(&str, &str); 7] = [
 ];
 
 pub fn field_label(field: &str) -> &str {
-    FIELDS
-        .iter()
-        .find(|(key, _)| *key == field)
-        .map(|(_, label)| *label)
-        .unwrap_or(field)
+    match field {
+        "principal" => i18n::t("noise.field_principal"),
+        "action" => i18n::t("noise.field_action"),
+        "application" => i18n::t("noise.field_application"),
+        "database" => i18n::t("noise.field_database"),
+        "host_name" => i18n::t("noise.field_host_name"),
+        "client_host" => i18n::t("noise.field_client_host"),
+        "object" => i18n::t("noise.field_object"),
+        other => other,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -110,8 +116,12 @@ impl Suggestions {
 
 /// Parses suggestions and ranks every field by count (descending, then value).
 pub fn parse_suggestions(body: &[u8]) -> Result<Suggestions, String> {
-    let mut parsed: Suggestions = serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de sugerencias no válida: {err}"))?;
+    let mut parsed: Suggestions = serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt(
+            "noise.err_parse_suggestions",
+            &[("error", &err.to_string())],
+        )
+    })?;
     for rows in parsed.fields.values_mut() {
         rows.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value)));
     }
@@ -157,15 +167,16 @@ impl ExclusionRule {
     pub fn scope_label(&self) -> String {
         match (self.scope.as_str(), &self.instance_id) {
             ("instance", Some(id)) => id.clone(),
-            ("instance", None) => "instancia".to_string(),
-            _ => "todas las instancias".to_string(),
+            ("instance", None) => i18n::t("noise.scope_instance").to_string(),
+            _ => i18n::t("noise.all_instances").to_string(),
         }
     }
 }
 
 pub fn parse_rules(body: &[u8]) -> Result<Vec<ExclusionRule>, String> {
-    serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de reglas de exclusión no válida: {err}"))
+    serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt("noise.err_parse_rules", &[("error", &err.to_string())])
+    })
 }
 
 /// KPI summary of enabled exclusion rules in scope (`GET /api/exclusions/overview`).
@@ -186,8 +197,9 @@ pub struct ExclusionOverview {
 }
 
 pub fn parse_overview(body: &[u8]) -> Result<ExclusionOverview, String> {
-    serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de resumen de exclusiones no válida: {err}"))
+    serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt("noise.err_parse_overview", &[("error", &err.to_string())])
+    })
 }
 
 pub fn overview_path(instance: Option<&str>, range: DashRange) -> String {
@@ -256,13 +268,16 @@ impl Preview {
     /// Names the range only when all of it was counted.
     pub fn line(&self) -> String {
         let over = match self.unchecked_before() {
-            Some(from) => format!("desde el {from}"),
-            None => format!("en {}", self.range),
+            Some(from) => i18n::t_fmt("noise.line_since", &[("date", &from)]),
+            None => i18n::t_fmt("noise.line_in_range", &[("range", &self.range)]),
         };
-        format!(
-            "coincide con {} de {} {over}",
-            format::format_count(self.matched),
-            format::format_count(self.total),
+        i18n::t_fmt(
+            "noise.line",
+            &[
+                ("matched", &format::format_count(self.matched)),
+                ("total", &format::format_count(self.total)),
+                ("over", &over),
+            ],
         )
     }
 
@@ -283,13 +298,14 @@ impl Preview {
             .take(limit)
             .map(|sample| format!("{} ({})", sample.value, format::format_count(sample.count)))
             .collect();
-        format!("p. ej. {}", items.join(", "))
+        i18n::t_fmt("noise.samples_line", &[("items", &items.join(", "))])
     }
 }
 
 pub fn parse_preview(body: &[u8]) -> Result<Preview, String> {
-    serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de vista previa no válida: {err}"))
+    serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt("noise.err_parse_preview", &[("error", &err.to_string())])
+    })
 }
 
 /// Pattern for a rule that matches exactly `value`.
@@ -314,15 +330,16 @@ pub fn exact_pattern(value: &str) -> String {
 /// Validates a pattern the way the control plane does.
 pub fn validate_pattern(pattern: &str) -> Result<(), String> {
     if pattern.trim().is_empty() {
-        return Err("El patrón no puede estar vacío".to_string());
+        return Err(i18n::t("noise.err_pattern_empty").to_string());
     }
     if pattern.chars().count() > MAX_PATTERN_LEN {
-        return Err(format!(
-            "El patrón no puede superar {MAX_PATTERN_LEN} caracteres"
+        return Err(i18n::t_fmt(
+            "noise.err_pattern_long",
+            &[("max", &MAX_PATTERN_LEN.to_string())],
         ));
     }
     if pattern.chars().any(char::is_control) {
-        return Err("El patrón no puede contener caracteres de control".to_string());
+        return Err(i18n::t("noise.err_pattern_control").to_string());
     }
     Ok(())
 }
@@ -331,7 +348,10 @@ fn validate_field(field: &str) -> Result<(), String> {
     if FIELDS.iter().any(|(key, _)| *key == field) {
         Ok(())
     } else {
-        Err(format!("Campo desconocido {field:?}"))
+        Err(i18n::t_fmt(
+            "noise.err_unknown_field",
+            &[("field", &format!("{field:?}"))],
+        ))
     }
 }
 
@@ -393,13 +413,13 @@ pub struct AlarmLoss {
 /// The word a condition on `field` is read with.
 pub fn condition_word(field: &str) -> &str {
     match field {
-        "principal" => "Usuario",
-        "database" => "Base",
-        "host_name" => "Máquina",
-        "client_host" => "Dirección IP",
-        "application" => "Aplicación",
-        "action" => "Acción",
-        "object" => "Objeto",
+        "principal" => i18n::t("noise.word_principal"),
+        "database" => i18n::t("noise.word_database"),
+        "host_name" => i18n::t("noise.word_host_name"),
+        "client_host" => i18n::t("noise.word_client_host"),
+        "application" => i18n::t("noise.word_application"),
+        "action" => i18n::t("noise.word_action"),
+        "object" => i18n::t("noise.word_object"),
         other => other,
     }
 }
@@ -441,8 +461,14 @@ fn literal_value(pattern: &str) -> Option<String> {
 pub fn condition_text(condition: &Condition) -> String {
     let word = condition_word(&condition.field);
     match literal_value(&condition.pattern) {
-        Some(value) => format!("{word} es {value}"),
-        None => format!("{word} coincide con {}", condition.pattern),
+        Some(value) => i18n::t_fmt(
+            "noise.condition_is",
+            &[("word", word), ("value", &value)],
+        ),
+        None => i18n::t_fmt(
+            "noise.condition_matches",
+            &[("word", word), ("pattern", &condition.pattern)],
+        ),
     }
 }
 
@@ -452,7 +478,7 @@ pub fn read_back(conditions: &[Condition]) -> String {
         .iter()
         .map(condition_text)
         .collect::<Vec<_>>()
-        .join(" y ")
+        .join(i18n::t("noise.read_back_join"))
 }
 
 impl ExclusionRule {
@@ -472,16 +498,31 @@ impl ExclusionRule {
             let who = if who.is_empty() {
                 String::new()
             } else {
-                format!(" por {who}")
+                i18n::t_fmt("noise.history_by", &[("who", who)])
             };
-            format!("{verb}{who} el {}", format::format_exact(at))
+            i18n::t_fmt(
+                "noise.history_entry",
+                &[
+                    ("verb", verb),
+                    ("who", &who),
+                    ("date", &format::format_exact(at)),
+                ],
+            )
         };
         let mut parts = Vec::new();
         if !self.created_at.is_empty() {
-            parts.push(entry("Creada", &self.created_by, &self.created_at));
+            parts.push(entry(
+                i18n::t("noise.history_created"),
+                &self.created_by,
+                &self.created_at,
+            ));
         }
         if !self.updated_at.is_empty() && self.updated_at != self.created_at {
-            parts.push(entry("modificada", &self.updated_by, &self.updated_at));
+            parts.push(entry(
+                i18n::t("noise.history_updated"),
+                &self.updated_by,
+                &self.updated_at,
+            ));
         }
         parts.join(" · ")
     }
@@ -491,22 +532,34 @@ impl Warning {
     pub fn text(&self) -> String {
         let count = format::format_count(self.count);
         match self.code.as_str() {
-            "failed_logins" => format!("Ocultaría {count} inicios de sesión fallidos."),
-            "permission_changes" => format!("Ocultaría {count} cambios de permisos."),
-            "audit_changes" => format!("Ocultaría {count} cambios de la configuración de auditoría."),
-            "admin_account" => format!(
-                "Ocultaría todo lo que hace la cuenta administradora {} ({count} eventos de esa cuenta).",
-                self.accounts.join(", ")
+            "failed_logins" => i18n::t_fmt("noise.warn_failed_logins", &[("count", &count)]),
+            "permission_changes" => {
+                i18n::t_fmt("noise.warn_permission_changes", &[("count", &count)])
+            }
+            "audit_changes" => i18n::t_fmt("noise.warn_audit_changes", &[("count", &count)]),
+            "admin_account" => i18n::t_fmt(
+                "noise.warn_admin_account",
+                &[
+                    ("accounts", &self.accounts.join(", ")),
+                    ("count", &count),
+                ],
             ),
-            "matches_any_value" => format!(
-                "El criterio sobre {} coincide con cualquier valor ({count} eventos).",
-                self.fields
+            "matches_any_value" => {
+                let fields = self
+                    .fields
                     .iter()
                     .map(|field| condition_word(field))
                     .collect::<Vec<_>>()
-                    .join(", ")
+                    .join(", ");
+                i18n::t_fmt(
+                    "noise.warn_matches_any",
+                    &[("fields", &fields), ("count", &count)],
+                )
+            }
+            code => i18n::t_fmt(
+                "noise.warn_fallback",
+                &[("code", code), ("count", &count)],
             ),
-            code => format!("Advertencia {code} ({count} eventos)."),
         }
     }
 }
@@ -517,17 +570,17 @@ impl PreviewEvent {
             format::format_exact(&self.occurred_at),
             self.principal.clone(),
             if self.success == Some(false) {
-                format!("{} (fallido)", self.action)
+                i18n::t_fmt("noise.event_failed", &[("action", &self.action)])
             } else {
                 self.action.clone()
             },
         ];
         for (label, value) in [
-            ("base", &self.database_name),
-            ("objeto", &self.object_name),
-            ("IP", &self.client_host),
-            ("máquina", &self.host_name),
-            ("app", &self.application_name),
+            (i18n::t("noise.event_label_database"), &self.database_name),
+            (i18n::t("noise.event_label_object"), &self.object_name),
+            (i18n::t("noise.event_label_ip"), &self.client_host),
+            (i18n::t("noise.event_label_host"), &self.host_name),
+            (i18n::t("noise.event_label_app"), &self.application_name),
         ] {
             if let Some(value) = value.as_deref().filter(|v| !v.is_empty()) {
                 parts.push(format!("{label} {value}"));
@@ -541,9 +594,7 @@ impl Preview {
     /// Says so when the counts do not reach back over the whole range.
     pub fn partial_line(&self) -> Option<String> {
         let from = self.unchecked_before()?;
-        Some(format!(
-            "Contado con los eventos desde {from}; puede haber más."
-        ))
+        Some(i18n::t_fmt("noise.partial_line", &[("date", &from)]))
     }
 
     /// Everything that needs a second confirmation, in plain words.
@@ -552,10 +603,12 @@ impl Preview {
             .iter()
             .map(Warning::text)
             .chain(self.alarm_rules.iter().map(|alarm| {
-                format!(
-                    "La alarma «{}» perdería {} eventos.",
-                    alarm.name,
-                    format::format_count(alarm.events)
+                i18n::t_fmt(
+                    "noise.alarm_notice",
+                    &[
+                        ("name", &alarm.name),
+                        ("events", &format::format_count(alarm.events)),
+                    ],
                 )
             }))
             .collect()
@@ -572,10 +625,16 @@ pub fn plain_error(message: String) -> String {
         .filter(|part| !part.is_empty())
         .collect();
     match numbers[..] {
-        [used, max, free, needs] => format!(
-            "No hay sitio para esta regla: las reglas activas ya usan {used} de {max} criterios, quedan {free} y esta regla necesita {needs}."
+        [used, max, free, needs] => i18n::t_fmt(
+            "noise.plain_error_room",
+            &[
+                ("used", used),
+                ("max", max),
+                ("free", free),
+                ("needs", needs),
+            ],
         ),
-        _ => "No hay sitio para esta regla: las reglas activas ya usan todos los criterios disponibles.".to_string(),
+        _ => i18n::t("noise.plain_error_full").to_string(),
     }
 }
 
@@ -602,32 +661,35 @@ pub fn event_values(event: &Event) -> Vec<(&'static str, String)> {
 }
 
 /// Said when the preview failed.
-pub const UNKNOWN_EFFECT: &str =
-    "No se conoce el efecto de esta regla: la vista previa falló o aún no ha respondido.";
-pub const UNDERSTAND_UNKNOWN: &str = "Entiendo que no se conoce el efecto";
-pub const UNDERSTAND_WARNINGS: &str = "He leído las advertencias";
+pub fn unknown_effect() -> &'static str {
+    i18n::t("noise.unknown_effect")
+}
+pub fn understand_unknown() -> &'static str {
+    i18n::t("noise.understand_unknown")
+}
+pub fn understand_warnings() -> &'static str {
+    i18n::t("noise.understand_warnings")
+}
 
 /// The box to tick, as a step apart from saving, for what `preview` shows.
 /// One box covers warnings and unchecked events, and says both.
 fn acknowledgement_for(preview: &PreviewState) -> Option<String> {
     let preview = match preview {
         PreviewState::Loading => return None,
-        PreviewState::Failed(_) => return Some(UNDERSTAND_UNKNOWN.to_string()),
+        PreviewState::Failed(_) => return Some(understand_unknown().to_string()),
         PreviewState::Ready(preview) => preview,
     };
     let warned = !preview.notices().is_empty();
     match preview.unchecked_before() {
         Some(from) => {
-            let lead = if warned {
-                "He leído las advertencias y entiendo"
+            let key = if warned {
+                "noise.ack_unchecked_with_warnings"
             } else {
-                "Entiendo"
+                "noise.ack_unchecked"
             };
-            Some(format!(
-                "{lead} que no se revisaron los eventos anteriores al {from}"
-            ))
+            Some(i18n::t_fmt(key, &[("date", &from)]))
         }
-        None => warned.then(|| UNDERSTAND_WARNINGS.to_string()),
+        None => warned.then(|| understand_warnings().to_string()),
     }
 }
 
@@ -791,7 +853,9 @@ pub struct Draft {
     pub unscoped_incident: bool,
 }
 
-pub const ALL_INSTANCES: &str = "todas las instancias";
+pub fn all_instances() -> &'static str {
+    i18n::t("noise.all_instances")
+}
 
 fn condition_fields(field: &str, pattern: &str) -> [MiniField; 2] {
     let choices = CONDITION_FIELDS
@@ -799,8 +863,9 @@ fn condition_fields(field: &str, pattern: &str) -> [MiniField; 2] {
         .map(|key| condition_word(key).to_string())
         .collect();
     [
-        MiniField::choice("Campo", condition_word(field), choices),
-        MiniField::text("Patrón", pattern).with_hint("valor exacto · * y ? como comodines"),
+        MiniField::choice(i18n::t("noise.form_field"), condition_word(field), choices),
+        MiniField::text(i18n::t("noise.form_pattern"), pattern)
+            .with_hint(i18n::t("noise.form_pattern_hint")),
     ]
 }
 
@@ -820,8 +885,8 @@ impl Draft {
                 original: pattern,
             });
         }
-        fields.push(MiniField::choice("Ámbito", scope, scopes));
-        fields.push(MiniField::text("Nota", note).with_hint("opcional"));
+        fields.push(MiniField::choice(i18n::t("noise.form_scope"), scope, scopes));
+        fields.push(MiniField::text(i18n::t("noise.form_note"), note).with_hint(i18n::t("noise.form_note_hint")));
         Self {
             form: MiniForm::new(fields),
             rows: meta,
@@ -844,7 +909,7 @@ impl Draft {
         if rows.is_empty() {
             rows.push(("principal", String::new(), None));
         }
-        let mut draft = Self::build(rows, scopes, scope.unwrap_or(ALL_INSTANCES), "");
+        let mut draft = Self::build(rows, scopes, scope.unwrap_or(all_instances()), "");
         draft.form.set_active(1);
         draft
     }
@@ -875,7 +940,7 @@ impl Draft {
             .iter()
             .map(|(field, value, ticked)| (*field, exact_pattern(value), Some(*ticked)))
             .collect();
-        let mut draft = Self::build(rows, scopes, scope.unwrap_or(ALL_INSTANCES), "");
+        let mut draft = Self::build(rows, scopes, scope.unwrap_or(all_instances()), "");
         // Each value belongs to its field: only the tick can change.
         for field in draft.form.fields.iter_mut().step_by(2).take(choices.len()) {
             field.choices = vec![field.value.clone()];
@@ -893,7 +958,7 @@ impl Draft {
             .collect();
         let scope = match (rule.scope.as_str(), &rule.instance_id) {
             ("instance", Some(id)) => id.clone(),
-            _ => ALL_INSTANCES.to_string(),
+            _ => all_instances().to_string(),
         };
         let mut draft = Self::build(rows, vec![scope.clone()], &scope, &rule.note);
         draft.editing = Some(rule.id.clone());
@@ -954,7 +1019,7 @@ impl Draft {
 
     pub fn instance(&self) -> Option<String> {
         let value = self.form.value(self.rows.len() * 2);
-        (value != ALL_INSTANCES).then(|| value.to_string())
+        (value != all_instances()).then(|| value.to_string())
     }
 
     pub fn note(&self) -> &str {
@@ -981,15 +1046,22 @@ impl Draft {
                 field: field.to_string(),
                 pattern: pattern.to_string(),
             };
-            validate_condition(&condition)
-                .map_err(|err| format!("Criterio {}: {err}", index + 1))?;
+            validate_condition(&condition).map_err(|err| {
+                i18n::t_fmt(
+                    "noise.condition_error",
+                    &[("index", &(index + 1).to_string()), ("error", &err)],
+                )
+            })?;
             if out.contains(&condition) {
-                return Err(format!("Criterio {}: está repetido", index + 1));
+                return Err(i18n::t_fmt(
+                    "noise.condition_duplicate",
+                    &[("index", &(index + 1).to_string())],
+                ));
             }
             out.push(condition);
         }
         if out.is_empty() {
-            return Err("Marca al menos un criterio".to_string());
+            return Err(i18n::t("noise.err_no_conditions").to_string());
         }
         Ok(out)
     }
@@ -1069,7 +1141,7 @@ fn validate_condition(condition: &Condition) -> Result<(), String> {
 
 fn validate_conditions(conditions: &[Condition]) -> Result<(), String> {
     if conditions.is_empty() {
-        return Err("La regla necesita al menos un criterio".to_string());
+        return Err(i18n::t("noise.err_conditions_empty").to_string());
     }
     conditions.iter().try_for_each(validate_condition)
 }
@@ -1135,31 +1207,40 @@ pub fn percent(count: i64, total: i64) -> f64 {
 
 /// Compact count and percentage shown on one value row.
 pub fn value_stats_label(count: i64, total: i64) -> String {
-    format!(
-        "{} · {:.1} %",
-        format::format_count(count),
-        percent(count, total)
+    i18n::t_fmt(
+        "noise.value_stats",
+        &[
+            ("count", &format::format_count(count)),
+            ("percent", &format!("{:.1}", percent(count, total))),
+        ],
     )
 }
 
 /// Foot summary of the exclusions KPI block.
 pub fn overview_summary(overview: &ExclusionOverview) -> String {
-    let mut line = format!(
-        "{} reglas activas · {} eventos ocultos en {} · {} alarmas afectadas",
-        format::format_count(overview.active_rules),
-        format::format_count(overview.hidden_events),
-        if overview.range.is_empty() {
-            "el rango"
-        } else {
-            &overview.range
-        },
-        format::format_count(overview.affected_alarms),
+    let fallback_range = i18n::t("noise.overview_range_fallback");
+    let range = if overview.range.is_empty() {
+        fallback_range
+    } else {
+        overview.range.as_str()
+    };
+    let mut line = i18n::t_fmt(
+        "noise.overview_summary",
+        &[
+            ("rules", &format::format_count(overview.active_rules)),
+            ("events", &format::format_count(overview.hidden_events)),
+            ("range", range),
+            ("alarms", &format::format_count(overview.affected_alarms)),
+        ],
     );
     if overview.partial {
         if let Some(from) = &overview.covered_from {
-            line.push_str(&format!(" · parcial desde {}", format::format_exact(from)));
+            line.push_str(&i18n::t_fmt(
+                "noise.overview_partial_since",
+                &[("date", &format::format_exact(from))],
+            ));
         } else {
-            line.push_str(" · parcial");
+            line.push_str(i18n::t("noise.overview_partial"));
         }
     }
     line
@@ -1497,7 +1578,7 @@ mod combined_tests {
     }
 
     fn scopes() -> Vec<String> {
-        vec![ALL_INSTANCES.into(), "sql-01".into()]
+        vec![all_instances().into(), "sql-01".into()]
     }
 
     fn ready(json: &str) -> PreviewState {
@@ -1734,7 +1815,7 @@ mod combined_tests {
         // Pressing save again and again accepts nothing.
         assert_eq!(draft.save().unwrap(), None);
         assert_eq!(draft.save().unwrap(), None);
-        assert_eq!(draft.acknowledgement().as_deref(), Some(UNDERSTAND_UNKNOWN));
+        assert_eq!(draft.acknowledgement().as_deref(), Some(understand_unknown()));
         draft.toggle_understood();
         assert!(draft.save().unwrap().is_some());
         // A new answer or a change of criteria or scope clears it.
@@ -1778,7 +1859,7 @@ mod combined_tests {
         assert_eq!(draft.save().unwrap(), None);
         assert_eq!(
             draft.acknowledgement().as_deref(),
-            Some(UNDERSTAND_WARNINGS)
+            Some(understand_warnings())
         );
         draft.toggle_understood();
         assert!(draft.save().unwrap().is_some());

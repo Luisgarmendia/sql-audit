@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use super::channels_model;
 use super::*;
 use crate::alerts::{
-    activation_error, fires_a_lot, focus_order, group_templates, panel_key, AlarmTemplate, Focus,
-    PanelAction, StateFilter, TemplateForm, DAYS, FIRES_A_LOT, NEWER_CONSOLE, NO_CHANNEL_WARNING,
-    PREVIEW_INCOMPLETE,
+    activation_error, day_label, fires_a_lot, fires_a_lot_warning, focus_order, group_templates,
+    newer_console, no_channel_warning, panel_key, preview_incomplete, AlarmTemplate, Focus,
+    PanelAction, StateFilter, TemplateForm, DAYS,
 };
 
 const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(400);
@@ -57,12 +57,15 @@ impl RecommendedState {
 
     fn tab_label(&self) -> String {
         match &self.templates {
-            Some(list) => format!(
-                "Recomendadas {}/{} (Tab)",
-                list.iter().filter(|t| t.active).count(),
-                list.len()
-            ),
-            None => "Recomendadas (Tab)".to_string(),
+            Some(list) => {
+                let active = list.iter().filter(|t| t.active).count().to_string();
+                let total = list.len().to_string();
+                i18n::t_fmt(
+                    "recommended_view.tab_count",
+                    &[("active", &active), ("total", &total)],
+                )
+            }
+            None => i18n::t("recommended_view.tab").to_string(),
         }
     }
 }
@@ -200,7 +203,7 @@ impl ControlPlane {
             return;
         }
         if template.needs_newer_console() {
-            self.transient_notice(NEWER_CONSOLE, theme().warn, cx);
+            self.transient_notice(newer_console(), theme().warn, cx);
             return;
         }
         if self.deny_viewer(cx) {
@@ -238,7 +241,7 @@ impl ControlPlane {
         });
         let Some(index) = index else {
             self.transient_notice(
-                "La lista de reglas aún no incluye esta regla; actualice (r)",
+                i18n::t("recommended_view.rule_not_loaded"),
                 theme().warn,
                 cx,
             );
@@ -263,7 +266,7 @@ impl ControlPlane {
         });
         let Some(index) = index else {
             self.transient_notice(
-                "La lista de reglas aún no incluye esta regla; actualice (r)",
+                i18n::t("recommended_view.rule_not_loaded"),
                 theme().warn,
                 cx,
             );
@@ -541,7 +544,10 @@ impl ControlPlane {
                     Ok(()) => {
                         this.recommended.panel = None;
                         this.set_notice(
-                            format!("Alarma «{title}» activada. Ya es una regla normal."),
+                            i18n::t_fmt(
+                                "recommended_view.activated",
+                                &[("title", &title)],
+                            ),
                             theme().success,
                             cx,
                         );
@@ -580,7 +586,7 @@ impl ControlPlane {
             div()
                 .text_size(px(10.5))
                 .text_color(rgb(theme().muted))
-                .child("ver (f):"),
+                .child(i18n::t("recommended_view.filter_label")),
         );
         for filter in StateFilter::ALL {
             let button = action_button(
@@ -597,26 +603,29 @@ impl ControlPlane {
             .flex_1()
             .min_h_0()
             .child(note_line(
-                "Alarmas ya preparadas. Ninguna se enciende hasta que usted la active. j/k elegir · Enter activar o ver regla",
+                i18n::t("recommended_view.hint"),
                 theme().faint,
             ))
             .child(filters);
         if let Some(error) = &state.error {
             column = column.child(note_line(
-                format!("No se pudieron cargar las alarmas recomendadas: {error} (r reintenta)"),
+                i18n::t_fmt("recommended_view.load_error", &[("error", error)]),
                 theme().danger,
             ));
         }
         let Some(templates) = &state.templates else {
             if state.error.is_none() {
-                column = column.child(note_line("Cargando…", theme().muted));
+                column = column.child(note_line(
+                    i18n::t("recommended_view.loading"),
+                    theme().muted,
+                ));
             }
             return column;
         };
         let groups = group_templates(templates, state.filter);
         if groups.is_empty() {
             return column.child(note_line(
-                "No hay alarmas recomendadas con este filtro.",
+                i18n::t("recommended_view.empty_filter"),
                 theme().muted,
             ));
         }
@@ -711,19 +720,19 @@ impl ControlPlane {
             .flex_1()
             .min_w_0()
             .child(heading)
-            .child(note_line(template.explanation.es.clone(), theme().muted));
+            .child(note_line(template.explanation().to_string(), theme().muted));
         for gap in template.coverage_texts(instance_name) {
             text = text.child(note_line(format!("▲ {gap}"), theme().warn));
         }
         let newer = !template.active && template.needs_newer_console();
         if newer {
-            text = text.child(note_line(NEWER_CONSOLE, theme().warn));
+            text = text.child(note_line(newer_console(), theme().warn));
         }
         let button = (!newer).then(|| {
             let (label, allowed) = if template.active {
-                ("ver regla", true)
+                (i18n::t("recommended_view.view_rule"), true)
             } else {
-                ("activar…", self.can_mutate())
+                (i18n::t("recommended_view.activate"), self.can_mutate())
             };
             let key = template.key.clone();
             gated_button(
@@ -742,7 +751,7 @@ impl ControlPlane {
                 gated_button(
                     self.can_mutate(),
                     format!("rec-edit-{}", template.key),
-                    "Editar",
+                    i18n::t("recommended_view.edit"),
                     theme().text,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -805,12 +814,13 @@ impl ControlPlane {
         let form = &panel.form;
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut focused_child = 0;
-        rows.push(note_line(template.explanation.es.clone(), theme().muted).into_any_element());
+        rows.push(note_line(template.explanation().to_string(), theme().muted).into_any_element());
 
         for (index, key) in form.keys.iter().enumerate() {
             if *key == alerts::FieldKey::From {
                 let mut days = div().flex().flex_wrap().gap(px(4.0));
-                for (day, (value, label)) in DAYS.iter().enumerate() {
+                for (day, (value, _)) in DAYS.iter().enumerate() {
+                    let label = day_label(value);
                     let focused = panel.focus == Focus::Day(day);
                     if focused {
                         focused_child = rows.len();
@@ -830,13 +840,19 @@ impl ControlPlane {
                 }
                 let days_focused = matches!(panel.focus, Focus::Day(_));
                 rows.push(
-                    labelled("horario permitido (avisa fuera de él)", days_focused)
-                        .child(days)
-                        .into_any_element(),
+                    labelled(
+                        i18n::t("recommended_view.schedule_label"),
+                        days_focused,
+                    )
+                    .child(days)
+                    .into_any_element(),
                 );
                 rows.push(
                     note_line(
-                        format!("Las horas se leen en {}.", format::zone_label()),
+                        i18n::t_fmt(
+                            "recommended_view.schedule_zone",
+                            &[("zone", &format::zone_label())],
+                        ),
                         theme().faint,
                     )
                     .into_any_element(),
@@ -859,7 +875,10 @@ impl ControlPlane {
                 }));
             let mut value = div().flex().flex_col().child(input);
             if matches!(key.input(), "accounts" | "exclude_principals") {
-                value = value.child(note_line("separadas por comas; hasta 20", theme().faint));
+                value = value.child(note_line(
+                    i18n::t("recommended_view.accounts_hint"),
+                    theme().faint,
+                ));
             }
             // A two-field input shows its error once, under its last field.
             let last = form.keys.get(index + 1).map(|k| k.input()) != Some(key.input());
@@ -879,9 +898,11 @@ impl ControlPlane {
             let channels = self.channels.channels();
             if channels.is_empty() {
                 let text = match &self.channels.load_error {
-                    Some(_) => "No se pudo cargar la lista de canales",
-                    None if self.channels.items.is_none() => "Cargando canales…",
-                    None => "Aún no hay canales",
+                    Some(_) => i18n::t("recommended_view.channels_load_error"),
+                    None if self.channels.items.is_none() => {
+                        i18n::t("recommended_view.channels_loading")
+                    }
+                    None => i18n::t("recommended_view.channels_empty"),
                 };
                 chips = chips.child(note_line(text, theme().faint));
             }
@@ -894,7 +915,7 @@ impl ControlPlane {
                 let suffix = if channel.enabled {
                     ""
                 } else {
-                    " · deshabilitado"
+                    i18n::t("recommended_view.channel_disabled_suffix")
                 };
                 let label = format!(
                     "{} ({}){suffix}",
@@ -920,13 +941,21 @@ impl ControlPlane {
                 focused_child = rows.len();
             }
             chips = chips.child(focus_ring(
-                action_button("rec-channel-create", "+ Crear canal", theme().accent).on_click(
+                action_button(
+                    "rec-channel-create",
+                    i18n::t("recommended_view.create_channel"),
+                    theme().accent,
+                )
+                .on_click(
                     cx.listener(|this, _, _, cx| this.create_channel_from_activation(cx)),
                 ),
                 create_focused,
             ));
             rows.push(
-                labelled("Canales", matches!(panel.focus, Focus::Channel(_)))
+                labelled(
+                    i18n::t("recommended_view.channels_label"),
+                    matches!(panel.focus, Focus::Channel(_)),
+                )
                     .py(px(2.0))
                     .child(chips)
                     .into_any_element(),
@@ -961,7 +990,7 @@ impl ControlPlane {
         if let Some(found) = &panel.preview.preview {
             let threshold = form.value(alerts::FieldKey::Threshold);
             if fires_a_lot(found.matched, found.breaching_groups, threshold) {
-                preview = preview.child(note_line(FIRES_A_LOT, theme().warn));
+                preview = preview.child(note_line(fires_a_lot_warning(), theme().warn));
             }
         }
         rows.push(preview.into_any_element());
@@ -974,13 +1003,13 @@ impl ControlPlane {
         }
 
         let submit_label = if panel.submitting {
-            "activando…"
+            i18n::t("recommended_view.activating")
         } else {
-            "activar alarma (Enter)"
+            i18n::t("recommended_view.submit")
         };
         let submit = action_button("rec-submit", submit_label, theme().success)
             .on_click(cx.listener(|this, _, _, cx| this.submit_activation(cx)));
-        let cancel = action_button("rec-cancel", "Cancelar (Esc)", theme().muted)
+        let cancel = action_button("rec-cancel", i18n::t("recommended_view.cancel"), theme().muted)
             .on_click(cx.listener(|this, _, _, cx| this.close_activation(cx)));
         let mut column = div()
             .flex()
@@ -992,7 +1021,10 @@ impl ControlPlane {
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(theme().text))
-                    .child(format!("activar · {}", template.title())),
+                    .child(i18n::t_fmt(
+                        "recommended_view.panel_title",
+                        &[("title", template.title())],
+                    )),
             )
             .child(
                 div()
@@ -1007,10 +1039,10 @@ impl ControlPlane {
             );
         // Kept out of the scroll area so they are seen before activating.
         if template.has("channel_ids") && form.channel_ids.is_empty() {
-            column = column.child(note_line(NO_CHANNEL_WARNING, theme().warn));
+            column = column.child(note_line(no_channel_warning(), theme().warn));
         }
         if panel.preview.body.is_none() {
-            column = column.child(note_line(PREVIEW_INCOMPLETE, theme().faint));
+            column = column.child(note_line(preview_incomplete(), theme().faint));
         }
         if let Some(error) = &panel.error {
             column = column.child(note_line(error.clone(), theme().danger));
@@ -1027,7 +1059,7 @@ impl ControlPlane {
                     div()
                         .text_size(px(10.5))
                         .text_color(rgb(theme().faint))
-                        .child("Tab/↑↓ campo · Espacio marca · ←/→ rango"),
+                        .child(i18n::t("recommended_view.footer_hint")),
                 ),
         )
     }
