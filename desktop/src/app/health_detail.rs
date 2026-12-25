@@ -4,6 +4,7 @@
 
 use super::health_view::HealthStatus;
 use crate::api::{Agent, FollowedCoverage};
+use crate::i18n;
 
 /// Severity of one reason code. The control plane sorts reasons worst first
 /// and sends only the overall status, so the detail colours each line itself.
@@ -28,7 +29,7 @@ pub fn reason_severity(code: &str) -> HealthStatus {
 /// carries hours and rule counts) and fall back to a descriptor when absent.
 pub fn reason_label<'a>(code: &str, message: &'a str) -> &'a str {
     if code == "audit_script_outdated" {
-        "Informativo · El script de auditoría está desactualizado: los cambios de contraseña y desbloqueos de cuentas todavía no se auditan. Vuelva a generar el script server-spec y ejecútelo en ese SQL Server."
+        i18n::t("health_detail.outdated_script")
     } else if message.trim().is_empty() {
         crate::api::health_reason_fallback(code)
     } else {
@@ -61,12 +62,17 @@ pub fn coverage_summary(coverage: &[FollowedCoverage]) -> Option<String> {
     let covered = coverage.iter().filter(|item| item.covered_by_spec).count();
     let uncovered = coverage.len() - covered;
     let noun = if covered == 1 {
-        "cubierta"
+        i18n::t("health_detail.covered_one")
     } else {
-        "cubiertas"
+        i18n::t("health_detail.covered_many")
     };
-    Some(format!(
-        "Tablas seguidas: {covered} {noun} por especificación · {uncovered} sin cubrir"
+    Some(i18n::t_fmt(
+        "health_detail.coverage_summary",
+        &[
+            ("covered", &covered.to_string()),
+            ("noun", noun),
+            ("uncovered", &uncovered.to_string()),
+        ],
     ))
 }
 
@@ -82,9 +88,9 @@ pub fn coverage_rows(coverage: &[FollowedCoverage], uncovered_only: bool) -> Vec
                 .filter(|part| !part.is_empty())
                 .collect();
             let state = if item.covered_by_spec {
-                "cubierta por especificación"
+                i18n::t("health_detail.row_covered")
             } else {
-                "sin cubrir por especificación"
+                i18n::t("health_detail.row_uncovered")
             };
             (
                 format!("{} — {state}", name.join(".")),

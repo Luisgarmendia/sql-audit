@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 
 use crate::api::{self, TlsConfig};
 use crate::format;
+use crate::i18n;
 
 /// Page size of the archived-day list.
 pub const DAYS_PAGE: usize = 50;
@@ -56,15 +57,18 @@ pub struct IndexStatus {
 pub fn index_status(state: &str, percent: i64) -> IndexStatus {
     let (text, level) = match state {
         "building" => (
-            format!("construyendo {}%", percent.clamp(0, 100)),
+            i18n::t_fmt(
+                "archive_model.index_building",
+                &[("percent", &percent.clamp(0, 100).to_string())],
+            ),
             Level::Warn,
         ),
-        "ready" => ("listo".to_string(), Level::Ok),
+        "ready" => (i18n::t("archive_model.index_ready").to_string(), Level::Ok),
         "unavailable" => (
-            "no disponible (búsqueda por subcadena)".to_string(),
+            i18n::t("archive_model.index_unavailable").to_string(),
             Level::Muted,
         ),
-        "" => ("sin datos".to_string(), Level::Muted),
+        "" => (i18n::t("archive_model.index_no_data").to_string(), Level::Muted),
         other => (other.to_string(), Level::Muted),
     };
     IndexStatus { text, level }
@@ -74,10 +78,10 @@ pub fn index_status(state: &str, percent: i64) -> IndexStatus {
 pub fn late_rows_text(rows: i64) -> Option<String> {
     match rows {
         i64::MIN..=0 => None,
-        1 => Some("1 evento de días ya archivados pendiente de segmento tardío".to_string()),
-        n => Some(format!(
-            "{} eventos de días ya archivados pendientes de segmento tardío",
-            format::format_count(n)
+        1 => Some(i18n::t("archive_model.late_rows_one").to_string()),
+        n => Some(i18n::t_fmt(
+            "archive_model.late_rows_many",
+            &[("count", &format::format_count(n))],
         )),
     }
 }
@@ -98,8 +102,14 @@ pub struct ArchiveSettings {
 impl ArchiveSettings {
     pub fn key_status(&self) -> (String, Level) {
         match self.key_error.as_deref().filter(|error| !error.is_empty()) {
-            Some(error) => (format!("Clave de firma no disponible: {error}"), Level::Bad),
-            None => ("Clave de firma: disponible".to_string(), Level::Ok),
+            Some(error) => (
+                i18n::t_fmt("archive_model.key_unavailable", &[("error", error)]),
+                Level::Bad,
+            ),
+            None => (
+                i18n::t("archive_model.key_available").to_string(),
+                Level::Ok,
+            ),
         }
     }
 }
@@ -109,7 +119,7 @@ impl ArchiveSettings {
 pub fn settings_body(enabled: bool, destination: &str) -> Result<Value, String> {
     let destination = destination.trim();
     if enabled && destination.is_empty() {
-        return Err("Indica la carpeta de destino para activar el archivado".to_string());
+        return Err(i18n::t("archive_model.destination_required").to_string());
     }
     Ok(json!({ "enabled": enabled, "destination": destination }))
 }
@@ -155,17 +165,23 @@ pub struct DayRow {
 
 fn unit_label(segment: i64) -> String {
     if segment > 0 {
-        format!("segmento tardío {segment}")
+        i18n::t_fmt(
+            "archive_model.unit_late_segment",
+            &[("segment", &segment.to_string())],
+        )
     } else {
-        "día completo".to_string()
+        i18n::t("archive_model.unit_full_day").to_string()
     }
 }
 
 fn rows_text(rows: i64) -> String {
     if rows == 1 {
-        "1 fila".to_string()
+        i18n::t("archive_model.rows_one").to_string()
     } else {
-        format!("{} filas", format::format_count(rows))
+        i18n::t_fmt(
+            "archive_model.rows_many",
+            &[("count", &format::format_count(rows))],
+        )
     }
 }
 
@@ -177,10 +193,21 @@ pub fn day_row(item: &ArchiveItem) -> DayRow {
         item.day.clone()
     };
     let (status, level) = match item.status.as_str() {
-        "verified" => ("verificado".to_string(), Level::Ok),
-        "archived" => ("archivado (sin verificar)".to_string(), Level::Warn),
-        "failed" if item.reason.is_empty() => ("fallido".to_string(), Level::Bad),
-        "failed" => (format!("fallido: {}", item.reason), Level::Bad),
+        "verified" => (i18n::t("archive_model.status_verified").to_string(), Level::Ok),
+        "archived" => (
+            i18n::t("archive_model.status_archived").to_string(),
+            Level::Warn,
+        ),
+        "failed" if item.reason.is_empty() => {
+            (i18n::t("archive_model.status_failed").to_string(), Level::Bad)
+        }
+        "failed" => (
+            i18n::t_fmt(
+                "archive_model.status_failed_reason",
+                &[("reason", &item.reason)],
+            ),
+            Level::Bad,
+        ),
         other => (other.to_string(), Level::Muted),
     };
     DayRow {
@@ -231,14 +258,29 @@ pub fn verify_summary(result: &VerifyResult) -> String {
     let total = result.files.iter().filter(|f| f.skipped.is_empty()).count();
     let failed = result.failed();
     if failed == 0 && (result.ok || result.files.iter().any(|f| !f.skipped.is_empty())) {
-        let noun = if total == 1 { "archivo" } else { "archivos" };
-        format!("{}: verificación correcta ({total} {noun})", result.day)
+        let noun = if total == 1 {
+            i18n::t("archive_model.verify_file_one")
+        } else {
+            i18n::t("archive_model.verify_file_many")
+        };
+        i18n::t_fmt(
+            "archive_model.verify_ok",
+            &[
+                ("day", &result.day),
+                ("total", &total.to_string()),
+                ("noun", noun),
+            ],
+        )
     } else if failed == 0 {
-        format!("{}: la verificación falló", result.day)
+        i18n::t_fmt("archive_model.verify_failed", &[("day", &result.day)])
     } else {
-        format!(
-            "{}: {failed} de {total} archivos fallaron la verificación",
-            result.day
+        i18n::t_fmt(
+            "archive_model.verify_partial",
+            &[
+                ("day", &result.day),
+                ("failed", &failed.to_string()),
+                ("total", &total.to_string()),
+            ],
         )
     }
 }
@@ -252,17 +294,23 @@ pub fn verify_file_lines(result: &VerifyResult) -> Vec<(String, Level)> {
             let unit = unit_label(file.item.segment);
             if !file.skipped.is_empty() {
                 (
-                    format!("– {unit} · no exportado, nada que verificar"),
+                    i18n::t_fmt("archive_model.file_skipped", &[("unit", &unit)]),
                     Level::Muted,
                 )
             } else if file.ok {
                 (
-                    format!("✓ {unit} · {} · verificado", rows_text(file.item.rows)),
+                    i18n::t_fmt(
+                        "archive_model.file_ok",
+                        &[
+                            ("unit", &unit),
+                            ("rows", &rows_text(file.item.rows)),
+                        ],
+                    ),
                     Level::Ok,
                 )
             } else {
                 let error = if file.error.is_empty() {
-                    "falló la verificación"
+                    i18n::t("archive_model.verify_failed_short")
                 } else {
                     file.error.as_str()
                 };
@@ -279,17 +327,20 @@ pub fn verify_file_lines(result: &VerifyResult) -> Vec<(String, Level)> {
 pub fn validate_range(from: &str, to: &str) -> Result<(String, String), String> {
     let (from, to) = (from.trim(), to.trim());
     if from.is_empty() || to.is_empty() {
-        return Err("Indica los días «Desde» y «Hasta» (AAAA-MM-DD)".to_string());
+        return Err(i18n::t("archive_model.range_missing_days").to_string());
     }
     let parse = |value: &str| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok();
     let (Some(first), Some(last)) = (parse(from), parse(to)) else {
-        return Err("Los días deben tener el formato AAAA-MM-DD".to_string());
+        return Err(i18n::t("archive_model.range_bad_format").to_string());
     };
     if first > last {
-        return Err("«Desde» no puede ser posterior a «Hasta»".to_string());
+        return Err(i18n::t("archive_model.range_order").to_string());
     }
     if (last - first).num_days() + 1 > MAX_CONSULT_DAYS {
-        return Err(format!("El rango no puede superar {MAX_CONSULT_DAYS} días"));
+        return Err(i18n::t_fmt(
+            "archive_model.range_max_days",
+            &[("max", &MAX_CONSULT_DAYS.to_string())],
+        ));
     }
     Ok((first.to_string(), last.to_string()))
 }
@@ -313,12 +364,19 @@ pub struct ConsultSession {
 impl ConsultSession {
     /// Banner of the audit log in archived mode.
     pub fn banner(&self) -> String {
-        let events = if self.rows == 1 { "evento" } else { "eventos" };
-        format!(
-            "DATOS ARCHIVADOS (solo lectura) · {} → {} · {} {events}",
-            self.from_day,
-            self.to_day,
-            format::format_count(self.rows)
+        let events = if self.rows == 1 {
+            i18n::t("archive_model.event_one")
+        } else {
+            i18n::t("archive_model.event_many")
+        };
+        i18n::t_fmt(
+            "archive_model.banner",
+            &[
+                ("from", &self.from_day),
+                ("to", &self.to_day),
+                ("rows", &format::format_count(self.rows)),
+                ("events", events),
+            ],
         )
     }
 }
@@ -386,13 +444,17 @@ pub fn delete_path(session: &str) -> String {
 }
 
 fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, String> {
-    serde_json::from_slice(bytes)
-        .map_err(|err| format!("Respuesta de {what} no válida del plano de control: {err}"))
+    serde_json::from_slice(bytes).map_err(|err| {
+        i18n::t_fmt(
+            "archive_model.parse_error",
+            &[("what", what), ("error", &err.to_string())],
+        )
+    })
 }
 
 pub fn fetch_settings(base: &str, token: &str, tls: &TlsConfig) -> Result<ArchiveSettings, String> {
     let bytes = api::send_request(base, token, tls, "GET", SETTINGS_PATH, None, TIMEOUT)?;
-    parse(&bytes, "archivado")
+    parse(&bytes, i18n::t("archive_model.what_archive"))
 }
 
 pub fn update_settings(
@@ -426,7 +488,7 @@ pub fn fetch_days(
 ) -> Result<ArchiveDays, String> {
     let path = days_path(DAYS_PAGE, offset);
     let bytes = api::send_request(base, token, tls, "GET", &path, None, TIMEOUT)?;
-    parse(&bytes, "días archivados")
+    parse(&bytes, i18n::t("archive_model.what_days"))
 }
 
 pub fn verify_day(
@@ -444,7 +506,7 @@ pub fn verify_day(
         None,
         SLOW_TIMEOUT,
     )?;
-    parse(&bytes, "verificación")
+    parse(&bytes, i18n::t("archive_model.what_verify"))
 }
 
 pub fn create_consult(
@@ -464,7 +526,7 @@ pub fn create_consult(
         Some(&body),
         SLOW_TIMEOUT,
     )?;
-    parse(&bytes, "consulta de archivo")
+    parse(&bytes, i18n::t("archive_model.what_consult"))
 }
 
 pub fn delete_consult(

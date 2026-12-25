@@ -16,8 +16,6 @@ const AUTO_REFRESH: Duration = Duration::from_secs(15);
 const PAGE_STEP: usize = 10;
 /// Longest search `GET /api/logs` accepts.
 pub(super) const MAX_SEARCH_CHARS: usize = 200;
-const UNSUPPORTED_SEARCH: &str =
-    "Este servidor no admite la búsqueda de registros; actualiza el plano de control.";
 
 const W_LOG_TIME: f32 = 100.0;
 const W_LOG_LEVEL: f32 = 66.0;
@@ -48,7 +46,7 @@ impl LogLevelFilter {
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            LogLevelFilter::All => "todos",
+            LogLevelFilter::All => i18n::t("logs_view.level_all"),
             LogLevelFilter::Error => "error",
             LogLevelFilter::Warn => "warn",
             LogLevelFilter::Info => "info",
@@ -289,18 +287,18 @@ fn highlighted(text: String, search: &str) -> StyledText {
 pub(super) fn logs_empty_state(filter: &LogsFilter) -> (&'static str, &'static str) {
     if !filter.search.is_empty() {
         (
-            "Ningún registro coincide con la búsqueda",
-            "Pulsa Esc para limpiarla, o cambia la instancia o el nivel.",
+            i18n::t("logs_view.empty_no_search_title"),
+            i18n::t("logs_view.empty_no_search_detail"),
         )
     } else if filter.is_active() {
         (
-            "Ningún registro coincide con los filtros",
-            "Cambia la instancia o el nivel, o limpia los filtros con Esc.",
+            i18n::t("logs_view.empty_no_match_title"),
+            i18n::t("logs_view.empty_no_match_detail"),
         )
     } else {
         (
-            "Aún no hay registros de agentes",
-            "Los agentes envían sus líneas de registro al plano de control; aparecerán aquí.",
+            i18n::t("logs_view.empty_no_data_title"),
+            i18n::t("logs_view.empty_no_data_detail"),
         )
     }
 }
@@ -438,7 +436,7 @@ impl LogsState {
         // An older server ignores `q` and would answer with every line.
         if !self.filter.search.is_empty() && page.q.is_none() {
             self.reset_page();
-            self.error = Some(UNSUPPORTED_SEARCH.to_string());
+            self.error = Some(i18n::t("logs_view.unsupported_search").to_string());
             return 0;
         }
         let mut selected = selected;
@@ -475,13 +473,20 @@ impl LogsState {
     }
 
     pub(super) fn status_line(&self) -> String {
-        let instance = self.filter.instance.as_deref().unwrap_or("todas");
-        format!(
-            "vista: registros de agentes · {} de {} · nivel: {} · instancia: {instance} · página: {}",
-            self.items.len(),
-            format::format_count(self.total),
-            self.filter.level.label(),
-            self.filter.limit
+        let instance = self
+            .filter
+            .instance
+            .as_deref()
+            .unwrap_or_else(|| i18n::t("logs_view.instance_all"));
+        i18n::t_fmt(
+            "logs_view.status_line",
+            &[
+                ("loaded", &self.items.len().to_string()),
+                ("total", &format::format_count(self.total)),
+                ("level", self.filter.level.label()),
+                ("instance", instance),
+                ("limit", &self.filter.limit.to_string()),
+            ],
         )
     }
 }
@@ -680,19 +685,24 @@ impl ControlPlane {
             .filter
             .instance
             .as_deref()
-            .unwrap_or("todas las instancias")
+            .unwrap_or_else(|| i18n::t("logs_view.instance_all_plural"))
             .to_string();
         let header = view_header(
-            "REGISTROS DE AGENTES",
-            format!(
-                "{} cargados de {} · actualización automática cada 15 s",
-                items.len(),
-                format::format_count(self.logs.total())
+            i18n::t("logs_view.title"),
+            i18n::t_fmt(
+                "logs_view.subtitle",
+                &[
+                    ("loaded", &items.len().to_string()),
+                    ("total", &format::format_count(self.logs.total())),
+                ],
             ),
-            "j/k fila · g/G inicio/fin · RePág/AvPág página · r actualizar · / buscar (Enter aplica) · Esc limpia filtros · F2 tema",
+            i18n::t("logs_view.hint"),
         );
-        let search_field =
-            self.text_field(FieldId::LogSearch, "buscar en mensaje o componente…", cx);
+        let search_field = self.text_field(
+            FieldId::LogSearch,
+            i18n::t("logs_view.search_placeholder"),
+            cx,
+        );
         let search_box = input_box("logs-search", "/", self.logs.search_focused, search_field)
             .w(px(280.0))
             .on_click(cx.listener(|this, _, window, cx| {
@@ -710,7 +720,7 @@ impl ControlPlane {
             .child(search_box)
             .child(self.render_filter_control(
                 "log-instance",
-                "instancia",
+                i18n::t("logs_view.filter_instance"),
                 instance_label,
                 Picker::LogInstance,
                 self.logs.filter.instance.is_some(),
@@ -718,7 +728,7 @@ impl ControlPlane {
             ))
             .child(self.render_filter_control(
                 "log-level",
-                "nivel",
+                i18n::t("logs_view.filter_level"),
                 self.logs.filter.level.label().to_string(),
                 Picker::LogLevel,
                 self.logs.filter.level != LogLevelFilter::All,
@@ -726,7 +736,7 @@ impl ControlPlane {
             ))
             .child(self.render_filter_control(
                 "log-limit",
-                "por página",
+                i18n::t("logs_view.filter_limit"),
                 self.logs.filter.limit.to_string(),
                 Picker::LogLimit,
                 self.logs.filter.limit != DEFAULT_LIMIT,
@@ -736,11 +746,13 @@ impl ControlPlane {
             .child(self.logs_refresh_note());
 
         let selection_hint = match items.get(self.selected_index()) {
-            Some(entry) if !items.is_empty() => format!(
-                "seleccionado {}/{} · {}",
-                self.selected_index() + 1,
-                items.len(),
-                non_empty(&entry.target)
+            Some(entry) if !items.is_empty() => i18n::t_fmt(
+                "logs_view.selected",
+                &[
+                    ("pos", &(self.selected_index() + 1).to_string()),
+                    ("total", &items.len().to_string()),
+                    ("target", non_empty(&entry.target)),
+                ],
             ),
             _ => String::new(),
         };
@@ -756,7 +768,7 @@ impl ControlPlane {
                     .text_size(px(10.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(theme().faint))
-                    .child("REGISTROS"),
+                    .child(i18n::t("logs_view.list_title")),
             )
             .child(
                 div()
@@ -767,11 +779,11 @@ impl ControlPlane {
             );
 
         let table_head = table_head(&[
-            ("HORA", Some(W_LOG_TIME)),
-            ("NIVEL", Some(W_LOG_LEVEL)),
-            ("INSTANCIA", Some(W_LOG_INSTANCE)),
-            ("OBJETIVO", Some(W_LOG_TARGET)),
-            ("MENSAJE", None),
+            (i18n::t("logs_view.head_time"), Some(W_LOG_TIME)),
+            (i18n::t("logs_view.head_level"), Some(W_LOG_LEVEL)),
+            (i18n::t("logs_view.head_instance"), Some(W_LOG_INSTANCE)),
+            (i18n::t("logs_view.head_target"), Some(W_LOG_TARGET)),
+            (i18n::t("logs_view.head_message"), None),
         ]);
 
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -790,8 +802,8 @@ impl ControlPlane {
             scroll = match self.logs.error() {
                 Some(error) => scroll.child(render_error_state(error)),
                 None if self.logs.loading() => scroll.child(empty_state(
-                    "Cargando registros…",
-                    "Consultando los registros de agentes del plano de control.",
+                    i18n::t("logs_view.loading_title"),
+                    i18n::t("logs_view.loading_detail"),
                 )),
                 None => {
                     let (title, detail) = logs_empty_state(&self.logs.filter);
@@ -817,7 +829,7 @@ impl ControlPlane {
 
     fn logs_load_more_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let enabled = self.logs.can_load_more() && !self.logs.loading_more();
-        let button = pager_button("logs-load-more", "Cargar más", enabled);
+        let button = pager_button("logs-load-more", i18n::t("logs_view.load_more"), enabled);
         if enabled {
             button
                 .on_click(cx.listener(|this, _, _, cx| this.fetch_logs(LogsFetch::More, cx)))
@@ -829,13 +841,22 @@ impl ControlPlane {
 
     fn logs_refresh_note(&self) -> Div {
         let (text, color) = if self.logs.loading_more() {
-            ("cargando más…".to_string(), theme().accent)
+            (i18n::t("logs_view.loading_more").to_string(), theme().accent)
         } else if self.logs.refreshing() {
-            ("actualizando…".to_string(), theme().accent)
+            (i18n::t("logs_view.refreshing").to_string(), theme().accent)
         } else if self.logs.new_count() > 0 {
-            (format!("{} nuevos", self.logs.new_count()), theme().success)
+            (
+                i18n::t_fmt(
+                    "logs_view.new_count",
+                    &[("count", &self.logs.new_count().to_string())],
+                ),
+                theme().success,
+            )
         } else if self.logs.error().is_some() {
-            ("error de actualización".to_string(), theme().danger)
+            (
+                i18n::t("logs_view.refresh_error").to_string(),
+                theme().danger,
+            )
         } else {
             ("auto 15 s".to_string(), theme().faint)
         };
@@ -867,7 +888,7 @@ impl ControlPlane {
                         .child(message.to_string()),
                 )
                 .child(
-                    action_button("logs-retry", "Reintentar (r)", theme().text).on_click(
+                    action_button("logs-retry", i18n::t("logs_view.retry"), theme().text).on_click(
                         cx.listener(|this, _, _, cx| this.fetch_logs(LogsFetch::Latest, cx)),
                     ),
                 )

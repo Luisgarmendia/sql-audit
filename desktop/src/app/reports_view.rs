@@ -21,9 +21,15 @@ pub(super) const FIELD_SUBJECT: usize = 5;
 /// Zone of report requests with a server without the platform setting.
 pub(super) const DEFAULT_TIMEZONE: &str = "America/Tegucigalpa";
 
-pub(super) const PRINCIPAL_PLACEHOLDER: &str = "ej. User_Dev_02 o User_Dev_*";
-pub(super) const PRINCIPAL_HELP: &str = "Coincidencia exacta o con comodines * y ?";
-pub(super) const PRINCIPAL_EMPTY_TITLE: &str = "Escribí un usuario y presioná Enter";
+pub(super) fn principal_placeholder() -> &'static str {
+    i18n::t("reports_view.principal_placeholder")
+}
+pub(super) fn principal_help() -> &'static str {
+    i18n::t("reports_view.principal_help")
+}
+pub(super) fn principal_empty_title() -> &'static str {
+    i18n::t("reports_view.principal_empty_title")
+}
 
 /// Trimmed principal filter; empty input means no filter at all.
 pub(super) fn normalize_principal(text: &str) -> Option<String> {
@@ -33,7 +39,7 @@ pub(super) fn normalize_principal(text: &str) -> Option<String> {
 
 /// Text of the chip that shows the principal currently applied.
 pub(super) fn principal_chip_text(principal: &str) -> String {
-    format!("usuario: {principal}")
+    i18n::t_fmt("reports_view.principal_chip", &[("principal", principal)])
 }
 
 // ---- range bar -----------------------------------------------------------
@@ -66,10 +72,10 @@ impl ReportRange {
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            ReportRange::Today => "hoy",
-            ReportRange::Last7d => "7 d",
-            ReportRange::Last30d => "30 d",
-            ReportRange::Custom => "personalizado",
+            ReportRange::Today => i18n::t("reports_view.range_today"),
+            ReportRange::Last7d => i18n::t("reports_view.range_last7d"),
+            ReportRange::Last30d => i18n::t("reports_view.range_last30d"),
+            ReportRange::Custom => i18n::t("reports_view.range_custom"),
         }
     }
 
@@ -87,11 +93,11 @@ impl ReportRange {
 /// zone. Named ranges are resolved by the server.
 pub(super) fn custom_bounds(from: &str, to: &str) -> Result<(String, String), String> {
     let from = parse_custom_date(from)
-        .ok_or_else(|| "Rango personalizado: «desde» debe ser AAAA-MM-DD".to_string())?;
+        .ok_or_else(|| i18n::t("reports_view.custom_from_invalid").to_string())?;
     let to = parse_custom_date(to)
-        .ok_or_else(|| "Rango personalizado: «hasta» debe ser AAAA-MM-DD".to_string())?;
+        .ok_or_else(|| i18n::t("reports_view.custom_to_invalid").to_string())?;
     if to < from {
-        return Err("El rango termina antes de empezar".to_string());
+        return Err(i18n::t("reports_view.custom_order").to_string());
     }
     Ok((date_text(from), date_text(to)))
 }
@@ -127,11 +133,11 @@ impl ReportTab {
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            ReportTab::User => "Usuario",
-            ReportTab::Instance => "Instancia",
-            ReportTab::Risk => "Actividad para revisar",
-            ReportTab::Trends => "Tendencias",
-            ReportTab::Decisions => "Decisiones",
+            ReportTab::User => i18n::t("reports_view.tab_user"),
+            ReportTab::Instance => i18n::t("reports_view.tab_instance"),
+            ReportTab::Risk => i18n::t("reports_view.tab_risk"),
+            ReportTab::Trends => i18n::t("reports_view.tab_trends"),
+            ReportTab::Decisions => i18n::t("reports_view.tab_decisions"),
         }
     }
 
@@ -187,11 +193,11 @@ impl RiskPreset {
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            RiskPreset::BruteForceSuccess => "Fuerza bruta con éxito",
-            RiskPreset::OffHoursPermissionChange => "Permisos fuera de horario",
-            RiskPreset::DdlByNonDba => "DDL de no DBA",
-            RiskPreset::FirstAccessSensitive => "Primer acceso a tabla sensible",
-            RiskPreset::XpCmdshellUse => "Uso de xp_cmdshell",
+            RiskPreset::BruteForceSuccess => i18n::t("reports_view.preset_bruteforce"),
+            RiskPreset::OffHoursPermissionChange => i18n::t("reports_view.preset_offhours"),
+            RiskPreset::DdlByNonDba => i18n::t("reports_view.preset_ddl_non_dba"),
+            RiskPreset::FirstAccessSensitive => i18n::t("reports_view.preset_first_sensitive"),
+            RiskPreset::XpCmdshellUse => i18n::t("reports_view.preset_xp_cmdshell"),
         }
     }
 
@@ -230,9 +236,9 @@ impl DecisionStatus {
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            DecisionStatus::Revisado => "Revisado",
-            DecisionStatus::Justificado => "Justificado",
-            DecisionStatus::RequiereAccion => "Requiere acción",
+            DecisionStatus::Revisado => i18n::t("reports_view.status_reviewed"),
+            DecisionStatus::Justificado => i18n::t("reports_view.status_justified"),
+            DecisionStatus::RequiereAccion => i18n::t("reports_view.status_action_required"),
         }
     }
 
@@ -280,8 +286,9 @@ pub(super) fn status_tone(status: &str) -> DecisionTone {
 pub(super) fn validate_comment(text: &str) -> Result<String, String> {
     let comment = text.trim();
     if comment.chars().count() > COMMENT_MAX_CHARS {
-        return Err(format!(
-            "El comentario no puede superar los {COMMENT_MAX_CHARS} caracteres"
+        return Err(i18n::t_fmt(
+            "reports_view.comment_too_long",
+            &[("max", &COMMENT_MAX_CHARS.to_string())],
         ));
     }
     Ok(comment.to_string())
@@ -297,13 +304,13 @@ pub(super) fn decision_body(
 ) -> Result<Value, String> {
     let subject = subject.trim();
     if subject.is_empty() {
-        return Err("La decisión necesita un sujeto".to_string());
+        return Err(i18n::t("reports_view.decision_needs_subject").to_string());
     }
     if !matches!(scope, "principal" | "instance" | "risk") {
-        return Err("Ámbito de decisión no válido".to_string());
+        return Err(i18n::t("reports_view.decision_bad_scope").to_string());
     }
     if DecisionStatus::from_key(status).is_none() {
-        return Err("Estado de decisión no válido".to_string());
+        return Err(i18n::t("reports_view.decision_bad_status").to_string());
     }
     let comment = validate_comment(comment)?;
     let mut body = serde_json::json!({
@@ -405,22 +412,30 @@ pub(super) fn category_rows(
 }
 
 pub(super) fn summary_line(summary: &api::ReportSummary) -> String {
-    format!(
-        "{} eventos · {} fallidos · accesos {} ok / {} fallidos · ddl {} · permisos {} · admin {}",
-        format::format_count(summary.total),
-        format::format_count(summary.failed),
-        format::format_count(summary.successful_logins),
-        format::format_count(summary.failed_logins),
-        format::format_count(summary.ddl),
-        format::format_count(summary.permission),
-        format::format_count(summary.admin),
+    i18n::t_fmt(
+        "reports_view.summary_line",
+        &[
+            ("total", &format::format_count(summary.total)),
+            ("failed", &format::format_count(summary.failed)),
+            (
+                "ok_logins",
+                &format::format_count(summary.successful_logins),
+            ),
+            (
+                "failed_logins",
+                &format::format_count(summary.failed_logins),
+            ),
+            ("ddl", &format::format_count(summary.ddl)),
+            ("permission", &format::format_count(summary.permission)),
+            ("admin", &format::format_count(summary.admin)),
+        ],
     )
 }
 
 /// Percent change of the previous period: `None` means it had no events.
 pub(super) fn change_label(change: Option<f64>) -> String {
     match change {
-        None => "nuevo".to_string(),
+        None => i18n::t("reports_view.change_new").to_string(),
         Some(value) => format!("{value:+.1}%"),
     }
 }
@@ -451,12 +466,14 @@ pub(super) fn export_filename(
     from: &str,
     to: &str,
 ) -> String {
-    format!(
-        "informe-{}-{}-{}.{}",
-        kind.key(),
-        day_part(from),
-        day_part(to),
-        format.extension()
+    i18n::t_fmt(
+        "reports_view.export_filename",
+        &[
+            ("kind", kind.key()),
+            ("from", &day_part(from)),
+            ("to", &day_part(to)),
+            ("ext", format.extension()),
+        ],
     )
 }
 
@@ -468,7 +485,7 @@ fn day_part(value: &str) -> String {
         .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
         .collect();
     if day.is_empty() {
-        "sin-fecha".to_string()
+        i18n::t("reports_view.no_date").to_string()
     } else {
         day
     }
@@ -825,11 +842,13 @@ impl ReportsState {
                 &date_text(first),
                 &date_text(first + chrono::Duration::days(days - 1)),
             ),
-            None => format!(
-                "informe-{}-{}.{}",
-                kind.key(),
-                self.range.key(),
-                format.extension()
+            None => i18n::t_fmt(
+                "reports_view.export_filename_range",
+                &[
+                    ("kind", kind.key()),
+                    ("range", self.range.key()),
+                    ("ext", format.extension()),
+                ],
             ),
         }
     }
@@ -848,10 +867,15 @@ pub(super) fn time_text(value: &str, local: &str) -> String {
 /// Notice of a per-instance breakdown the server cut.
 pub(super) fn truncation_notice(report: &api::PrincipalReport) -> Option<String> {
     report.by_instance_truncated.then(|| {
-        format!(
-            "Se muestran {} de {} instancias.",
-            report.by_instance.len(),
-            format::format_count(report.by_instance_total)
+        i18n::t_fmt(
+            "reports_view.truncation_notice",
+            &[
+                ("shown", &report.by_instance.len().to_string()),
+                (
+                    "total",
+                    &format::format_count(report.by_instance_total),
+                ),
+            ],
         )
     })
 }
@@ -896,14 +920,24 @@ pub(super) fn reason_text(row: &api::RiskRow) -> &str {
 
 pub(super) fn risk_count_text(total: i64, shown: usize, limit: i64) -> String {
     let matches = if total == 1 {
-        "coincidencia"
+        i18n::t("reports_view.match_one")
     } else {
-        "coincidencias"
+        i18n::t("reports_view.match_many")
     };
-    let rows = if shown == 1 { "mostrada" } else { "mostradas" };
-    format!(
-        "{} {matches} · {shown} {rows} (límite {limit})",
-        format::format_count(total)
+    let rows = if shown == 1 {
+        i18n::t("reports_view.row_one")
+    } else {
+        i18n::t("reports_view.row_many")
+    };
+    i18n::t_fmt(
+        "reports_view.risk_count",
+        &[
+            ("total", &format::format_count(total)),
+            ("matches", matches),
+            ("shown", &shown.to_string()),
+            ("rows", rows),
+            ("limit", &limit.to_string()),
+        ],
     )
 }
 
@@ -954,7 +988,7 @@ fn tone_color(tone: DecisionTone) -> u32 {
 
 fn decision_chip(decision: Option<&api::ReportDecision>) -> AnyElement {
     match decision {
-        None => chip("sin decisión", theme().faint).into_any_element(),
+        None => chip(i18n::t("reports_view.no_decision"), theme().faint).into_any_element(),
         Some(decision) => {
             let mut text = format!(
                 "{} · {}",
@@ -975,9 +1009,9 @@ fn decision_chip(decision: Option<&api::ReportDecision>) -> AnyElement {
 
 fn scope_label(scope: &str) -> &str {
     match scope {
-        "principal" => "Usuario",
-        "instance" => "Instancia",
-        "risk" => "Riesgo",
+        "principal" => i18n::t("reports_view.scope_principal"),
+        "instance" => i18n::t("reports_view.scope_instance"),
+        "risk" => i18n::t("reports_view.scope_risk"),
         other => other,
     }
 }
@@ -997,13 +1031,21 @@ fn summary_block(title: &str, summary: &api::ReportSummary) -> Div {
         );
     }
     let seen = match (&summary.first_seen, &summary.last_seen) {
-        (Some(first), Some(last)) => Some(format!(
-            "primera vez {} · última {}",
-            time_text(
-                first,
-                summary.first_seen_local.as_deref().unwrap_or_default()
-            ),
-            time_text(last, summary.last_seen_local.as_deref().unwrap_or_default())
+        (Some(first), Some(last)) => Some(i18n::t_fmt(
+            "reports_view.seen_range",
+            &[
+                (
+                    "first",
+                    &time_text(
+                        first,
+                        summary.first_seen_local.as_deref().unwrap_or_default(),
+                    ),
+                ),
+                (
+                    "last",
+                    &time_text(last, summary.last_seen_local.as_deref().unwrap_or_default()),
+                ),
+            ],
         )),
         _ => None,
     };
@@ -1118,7 +1160,7 @@ fn series_chart(
                 div()
                     .text_size(px(10.5))
                     .text_color(rgb(theme().muted))
-                    .child("sin datos en el rango"),
+                    .child(i18n::t("reports_view.no_series_data")),
             );
     }
     let heights = bar_heights(points, height);
@@ -1161,7 +1203,10 @@ fn series_chart(
                 .text_size(px(10.0))
                 .text_color(rgb(theme().faint))
                 .child(title.to_string())
-                .child(format!("máx {}", format::format_count(max))),
+                .child(i18n::t_fmt(
+                    "reports_view.series_max",
+                    &[("count", &format::format_count(max))],
+                )),
         )
         .child(
             div()
@@ -1247,10 +1292,12 @@ type ReportJob<T> = Box<dyn FnOnce() -> Result<T, api::FetchError> + Send>;
 
 impl ReportsState {
     pub(super) fn status_line(&self) -> String {
-        format!(
-            "vista: informes · pestaña: {} · rango: {}",
-            self.tab.label().to_lowercase(),
-            self.range.label()
+        i18n::t_fmt(
+            "reports_view.status_line",
+            &[
+                ("tab", &self.tab.label().to_lowercase()),
+                ("range", self.range.label()),
+            ],
         )
     }
 }
@@ -1608,7 +1655,7 @@ impl ControlPlane {
         }
         if subject.trim().is_empty() {
             self.transient_notice(
-                "Elige un usuario, instancia o preset antes de decidir",
+                i18n::t("reports_view.choose_subject"),
                 theme().warn,
                 cx,
             );
@@ -1744,7 +1791,7 @@ impl ControlPlane {
                 match result {
                     Ok(_) => {
                         this.reports.decision_form = None;
-                        this.set_notice("Decisión guardada", theme().success, cx);
+                        this.set_notice(i18n::t("reports_view.decision_saved"), theme().success, cx);
                         this.refresh_reports(cx);
                     }
                     Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
@@ -1800,7 +1847,7 @@ impl ControlPlane {
                             this.reports.decision_offset =
                                 this.reports.decision_offset.saturating_sub(DECISIONS_LIMIT);
                         }
-                        this.set_notice("Decisión eliminada", theme().success, cx);
+                        this.set_notice(i18n::t("reports_view.decision_deleted"), theme().success, cx);
                         this.refresh_reports(cx);
                     }
                     Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
@@ -1822,7 +1869,11 @@ impl ControlPlane {
             return;
         };
         if kind == api::ReportKind::Principal && query.principal.is_none() {
-            self.transient_notice("Busca un usuario antes de exportar", theme().warn, cx);
+            self.transient_notice(
+                i18n::t("reports_view.search_before_export"),
+                theme().warn,
+                cx,
+            );
             return;
         }
         let filename = self.reports.export_name(kind, format);
@@ -1840,7 +1891,7 @@ impl ControlPlane {
             self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
             return;
         };
-        self.set_notice("Descargando informe…", theme().accent, cx);
+        self.set_notice(i18n::t("reports_view.downloading"), theme().accent, cx);
         let api_base = self.api_base.clone();
         let tls = self.tls.clone();
         cx.spawn(async move |this, cx| {
@@ -1854,7 +1905,10 @@ impl ControlPlane {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(path) => this.set_notice(
-                        format!("Informe guardado: {}", path.display()),
+                        i18n::t_fmt(
+                            "reports_view.report_saved",
+                            &[("path", &path.display().to_string())],
+                        ),
                         theme().success,
                         cx,
                     ),
@@ -2001,14 +2055,22 @@ impl ControlPlane {
 impl ControlPlane {
     pub(super) fn render_reports(&self, _now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
         let header = view_header(
-            "INFORMES",
-            format!(
-                "{} · instancia {} · {}",
-                self.reports.range.label(),
-                self.reports.instance.as_deref().unwrap_or("todas"),
-                self.reports.tab.label()
+            i18n::t("reports_view.title"),
+            i18n::t_fmt(
+                "reports_view.header_subtitle",
+                &[
+                    ("range", self.reports.range.label()),
+                    (
+                        "instance",
+                        self.reports
+                            .instance
+                            .as_deref()
+                            .unwrap_or_else(|| i18n::t("reports_view.all_instances_short")),
+                    ),
+                    ("tab", self.reports.tab.label()),
+                ],
             ),
-            "Tab pestaña · t rango · i instancia · j/k fila · Enter abrir · n decisión · c CSV · p PDF · r actualizar",
+            i18n::t("reports_view.hint"),
         );
         let content = match self.reports.tab {
             ReportTab::User => self.render_principal_tab(cx),
@@ -2081,19 +2143,29 @@ impl ControlPlane {
         let custom = self.reports.range == ReportRange::Custom;
         let zone = &self.reports.timezone;
         let text = if self.reports.tab == ReportTab::Decisions {
-            (!custom).then(|| format!("Horas en {zone}"))?
+            (!custom)
+                .then(|| i18n::t_fmt("reports_view.hours_in_zone", &[("zone", zone)]))?
         } else {
             match (self.reports.query(), self.reports.shown_range()) {
                 (Err(message), _) => message,
-                (Ok(_), None) => (!custom).then(|| format!("zona {zone}"))?,
+                (Ok(_), None) => (!custom)
+                    .then(|| i18n::t_fmt("reports_view.zone_short", &[("zone", zone)]))?,
                 (Ok(_), Some(range)) => {
-                    let mut text = format!(
-                        "Periodo: {} → {}",
-                        time_text(&range.from, &range.from_local),
-                        time_text(&range.to, &range.to_local)
+                    let mut text = i18n::t_fmt(
+                        "reports_view.period",
+                        &[
+                            (
+                                "from",
+                                &time_text(&range.from, &range.from_local),
+                            ),
+                            ("to", &time_text(&range.to, &range.to_local)),
+                        ],
                     );
                     if !custom {
-                        text.push_str(&format!(" · zona {zone}"));
+                        text.push_str(&i18n::t_fmt(
+                            "reports_view.zone_suffix",
+                            &[("zone", zone)],
+                        ));
                     }
                     text
                 }
@@ -2142,51 +2214,70 @@ impl ControlPlane {
                     div()
                         .text_size(px(10.5))
                         .text_color(rgb(theme().text))
-                        .child(format!("Días en {}", self.reports.timezone)),
+                        .child(i18n::t_fmt(
+                            "reports_view.days_in_zone",
+                            &[("zone", &self.reports.timezone)],
+                        )),
                 )
                 .child(
-                    self.report_field(FIELD_FROM, "report-from", "Desde", "AAAA-MM-DD", cx)
-                        .w(px(150.0)),
+                    self.report_field(
+                        FIELD_FROM,
+                        "report-from",
+                        i18n::t("reports_view.field_from"),
+                        i18n::t("reports_view.date_placeholder"),
+                        cx,
+                    )
+                    .w(px(150.0)),
                 )
                 .child(
-                    self.report_field(FIELD_TO, "report-to", "Hasta", "AAAA-MM-DD", cx)
-                        .w(px(150.0)),
+                    self.report_field(
+                        FIELD_TO,
+                        "report-to",
+                        i18n::t("reports_view.field_to"),
+                        i18n::t("reports_view.date_placeholder"),
+                        cx,
+                    )
+                    .w(px(150.0)),
                 );
         }
         row = row.child(Self::field_with_help(
             self.report_field(
                 FIELD_TIMEZONE,
                 "report-timezone",
-                "Zona horaria",
-                "ej. America/Tegucigalpa",
+                i18n::t("reports_view.field_timezone"),
+                i18n::t("reports_view.timezone_placeholder"),
                 cx,
             )
             .w(px(250.0)),
-            "Enter aplica · Esc restablece",
+            i18n::t("reports_view.timezone_help"),
         ));
         row.child(
             self.render_filter_control(
                 "report-instance",
-                "instancia",
+                i18n::t("reports_view.field_instance"),
                 self.reports
                     .instance
                     .clone()
-                    .unwrap_or_else(|| "todas las instancias".to_string()),
+                    .unwrap_or_else(|| i18n::t("reports_view.all_instances").to_string()),
                 Picker::ReportInstance,
                 self.reports.instance.is_some(),
                 cx,
             ),
         )
         .child(
-            action_button("report-refresh", "Actualizar", theme().text)
-                .on_click(cx.listener(|this, _, _, cx| this.reload_reports(cx))),
+            action_button(
+                "report-refresh",
+                i18n::t("reports_view.refresh"),
+                theme().text,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.reload_reports(cx))),
         )
         .child(
             div()
                 .text_size(px(10.0))
                 .text_color(rgb(theme().faint))
                 .child(if self.reports.loading {
-                    "cargando…"
+                    i18n::t("reports_view.loading_short")
                 } else {
                     ""
                 }),
@@ -2231,7 +2322,7 @@ impl ControlPlane {
         // Say so when the tab exports another report than its own.
         let replaced = self.reports.tab.export_kind() != Some(kind);
         let suffix = if replaced {
-            " (informe de usuario)"
+            i18n::t("reports_view.user_report_suffix")
         } else {
             ""
         };
@@ -2245,16 +2336,22 @@ impl ControlPlane {
             row = row.child(
                 action_button(
                     SharedString::from(format!("report-export-{}", format.key())),
-                    format!("Exportar {}{suffix}", format.label()),
+                    i18n::t_fmt(
+                        "reports_view.export",
+                        &[("format", format.label()), ("suffix", suffix)],
+                    ),
                     theme().text,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.export_report(format, cx))),
             );
         }
         let hint = if replaced {
-            "el informe de usuario incluye estas tendencias".to_string()
+            i18n::t("reports_view.export_user_trends").to_string()
         } else {
-            format!("exporta el informe de {}", kind.label().to_lowercase())
+            i18n::t_fmt(
+                "reports_view.export_kind",
+                &[("kind", &kind.label().to_lowercase())],
+            )
         };
         row = row.child(
             div()
@@ -2280,7 +2377,7 @@ impl ControlPlane {
             let subject = subject.to_string();
             let range = range.map(|(from, to)| (from.to_string(), to.to_string()));
             row = row.child(
-                action_button("report-decide", "Decidir (n)", theme().text).on_click(cx.listener(
+                action_button("report-decide", i18n::t("reports_view.decide"), theme().text).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.open_decision_form_for(&scope, &subject, range.clone(), cx);
                     },
@@ -2315,13 +2412,13 @@ impl ControlPlane {
                 div()
                     .text_size(px(9.5))
                     .text_color(rgb(theme().faint))
-                    .child(PRINCIPAL_HELP),
+                    .child(principal_help()),
             )
             .child(
                 div()
                     .text_size(px(9.5))
                     .text_color(rgb(theme().faint))
-                    .child("Enter aplica · Esc limpia"),
+                    .child(i18n::t("reports_view.enter_clears")),
             );
         if let Some(applied) = applied.as_deref() {
             help = help.child(chip(principal_chip_text(applied), theme().accent));
@@ -2340,30 +2437,38 @@ impl ControlPlane {
                         self.report_field(
                             FIELD_PRINCIPAL,
                             "report-principal",
-                            "Usuario",
-                            PRINCIPAL_PLACEHOLDER,
+                            i18n::t("reports_view.field_user"),
+                            principal_placeholder(),
                             cx,
                         )
                         .flex_1()
                         .min_w_0(),
                     )
                     .child(
-                        action_button("report-principal-run", "Buscar", theme().text).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        action_button(
+                            "report-principal-run",
+                            i18n::t("reports_view.search"),
+                            theme().text,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
                                 this.reports.apply_principal();
                                 this.refresh_reports(cx);
                             }),
                         ),
                     )
                     .child(
-                        action_button("report-principal-audit", "Ver en registro", theme().muted)
-                            .on_click(cx.listener(|this, _, _, cx| this.activate_report_row(cx))),
+                        action_button(
+                            "report-principal-audit",
+                            i18n::t("reports_view.view_in_log"),
+                            theme().muted,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.activate_report_row(cx))),
                     ),
             )
             .child(help);
         let mut column = div().flex().flex_col().gap(px(6.0)).child(search);
         if applied.is_none() {
-            return column.child(empty_state(PRINCIPAL_EMPTY_TITLE, PRINCIPAL_HELP));
+            return column.child(empty_state(principal_empty_title(), principal_help()));
         }
         if let Some(report) = &self.reports.principal_report {
             let range = (report.range.from.as_str(), report.range.to.as_str());
@@ -2375,39 +2480,42 @@ impl ControlPlane {
                     Some(range),
                     cx,
                 ))
-                .child(summary_block("RESUMEN DEL USUARIO", &report.summary))
+                .child(summary_block(
+                    i18n::t("reports_view.summary_user"),
+                    &report.summary,
+                ))
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
                         .gap(px(16.0))
                         .child(top_list(
-                            "ACCIONES PRINCIPALES (TOP 10)",
+                            i18n::t("reports_view.top_actions"),
                             &report.top_actions,
                             theme().login,
-                            "sin acciones",
+                            i18n::t("reports_view.no_actions"),
                         ))
                         .child(top_list(
-                            "OBJETOS PRINCIPALES (TOP 10)",
+                            i18n::t("reports_view.top_objects"),
                             &report.top_objects,
                             theme().ddl,
-                            "sin objetos",
+                            i18n::t("reports_view.no_objects"),
                         ))
                         .child(top_list(
-                            "BASES DE DATOS PRINCIPALES (TOP 10)",
+                            i18n::t("reports_view.top_databases"),
                             &report.top_databases,
                             theme().dml,
-                            "sin bases",
+                            i18n::t("reports_view.no_databases"),
                         ))
                         .child(top_list(
-                            "EQUIPOS CLIENTE PRINCIPALES (TOP 10)",
+                            i18n::t("reports_view.top_client_hosts"),
                             &report.top_client_hosts,
                             theme().permission,
-                            "sin hosts",
+                            i18n::t("reports_view.no_hosts"),
                         )),
                 )
                 .child(series_chart(
-                    "EVOLUCIÓN POR DÍA",
+                    i18n::t("reports_view.trend_by_day"),
                     &report.trends.day,
                     90.0,
                     false,
@@ -2430,11 +2538,15 @@ impl ControlPlane {
                                     .text_color(rgb(theme().text))
                                     .child(instance.instance_id.clone()),
                             )
-                            .child(div().flex_1().text_color(rgb(theme().muted)).child(format!(
-                                "{} eventos · {} fallidos",
-                                format::format_count(instance.events),
-                                format::format_count(instance.failed)
-                            ))),
+                            .child(div().flex_1().text_color(rgb(theme().muted)).child(
+                                i18n::t_fmt(
+                                    "reports_view.instance_events_line",
+                                    &[
+                                        ("events", &format::format_count(instance.events)),
+                                        ("failed", &format::format_count(instance.failed)),
+                                    ],
+                                ),
+                            )),
                     );
                 }
                 column = column.child(
@@ -2447,7 +2559,7 @@ impl ControlPlane {
                                 .text_size(px(10.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(theme().faint))
-                                .child("POR INSTANCIA"),
+                                .child(i18n::t("reports_view.by_instance")),
                         )
                         .children(truncation_notice(report).map(|notice| {
                             div()
@@ -2460,8 +2572,8 @@ impl ControlPlane {
             }
         } else if self.reports.loading {
             column = column.child(empty_state(
-                "Cargando informe…",
-                "Consultando el plano de control.",
+                i18n::t("reports_view.loading_report"),
+                i18n::t("reports_view.querying_control_plane"),
             ));
         }
         self.report_body(column)
@@ -2484,52 +2596,55 @@ impl ControlPlane {
                     Some(range),
                     cx,
                 ))
-                .child(summary_block("RESUMEN DE LA INSTANCIA", &report.summary))
+                .child(summary_block(
+                    i18n::t("reports_view.summary_instance"),
+                    &report.summary,
+                ))
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
                         .gap(px(16.0))
                         .child(top_list(
-                            "USUARIOS PRINCIPALES (TOP 10)",
+                            i18n::t("reports_view.top_users"),
                             &report.top_principals,
                             theme().login,
-                            "sin datos",
+                            i18n::t("reports_view.no_data"),
                         ))
                         .child(top_list(
-                            "OBJETOS PRINCIPALES (TOP 10)",
+                            i18n::t("reports_view.top_objects"),
                             &report.top_objects,
                             theme().ddl,
-                            "sin datos",
+                            i18n::t("reports_view.no_data"),
                         ))
                         .child(top_list(
-                            "USUARIOS CON MÁS FALLOS (TOP 10)",
+                            i18n::t("reports_view.top_failed_users"),
                             &report.top_failed_principals,
                             theme().danger,
-                            "sin fallos",
+                            i18n::t("reports_view.no_failures"),
                         ))
                         .child(top_list(
-                            "ACCIONES FALLIDAS PRINCIPALES (TOP 10)",
+                            i18n::t("reports_view.top_failed_actions"),
                             &report.top_failed_actions,
                             theme().danger,
-                            "sin fallos",
+                            i18n::t("reports_view.no_failures"),
                         )),
                 )
                 .child(series_chart(
-                    "EVOLUCIÓN POR DÍA",
+                    i18n::t("reports_view.trend_by_day"),
                     &report.trends.day,
                     90.0,
                     false,
                 ));
         } else if self.reports.loading {
             column = column.child(empty_state(
-                "Cargando informe…",
-                "Consultando el plano de control.",
+                i18n::t("reports_view.loading_report"),
+                i18n::t("reports_view.querying_control_plane"),
             ));
         } else {
             column = column.child(empty_state(
-                "Sin informe",
-                "Pulsa r o Actualizar para consultar.",
+                i18n::t("reports_view.no_report"),
+                i18n::t("reports_view.no_report_detail"),
             ));
         }
         self.report_body(column)
@@ -2556,12 +2671,12 @@ impl ControlPlane {
                 self.report_field(
                     FIELD_DBA,
                     "report-dba",
-                    "Usuarios DBA permitidos",
-                    "ej. sa, dbo",
+                    i18n::t("reports_view.field_dba_users"),
+                    i18n::t("reports_view.dba_placeholder"),
                     cx,
                 )
                 .w(px(340.0)),
-                "Separados por coma · vacío muestra todo el DDL · Enter aplica · Esc limpia",
+                i18n::t("reports_view.dba_help"),
             ));
         }
         if let Some(report) = &self.reports.risk_report {
@@ -2586,8 +2701,8 @@ impl ControlPlane {
                 );
             if report.rows.is_empty() {
                 column = column.child(empty_state(
-                    "Sin coincidencias",
-                    "Ningún evento cumple este preset en el rango.",
+                    i18n::t("reports_view.no_matches"),
+                    i18n::t("reports_view.no_matches_detail"),
                 ));
             } else {
                 let mut rows = div().flex().flex_col();
@@ -2598,8 +2713,8 @@ impl ControlPlane {
             }
         } else if self.reports.loading {
             column = column.child(empty_state(
-                "Cargando…",
-                "Ejecutando el preset en el rango.",
+                i18n::t("reports_view.loading_preset"),
+                i18n::t("reports_view.loading_preset_detail"),
             ));
         }
         self.report_body(column)
@@ -2648,17 +2763,17 @@ impl ControlPlane {
                             .text_color(rgb(theme().muted))
                             .child(time_text(&row.occurred_at, &row.occurred_at_local)),
                     )
-                    .child(field("instancia", &row.instance_id))
-                    .child(field("usuario", &row.principal))
-                    .child(field("acción", &row.action)),
+                    .child(field(i18n::t("reports_view.risk_field_instance"), &row.instance_id))
+                    .child(field(i18n::t("reports_view.risk_field_user"), &row.principal))
+                    .child(field(i18n::t("reports_view.risk_field_action"), &row.action)),
             )
             .child(
                 line()
                     .text_size(px(10.5))
                     .text_color(rgb(theme().muted))
-                    .child(field("equipo", &row.client_host))
-                    .child(field("objeto", &row.object_name))
-                    .child(field("motivo", reason_text(row))),
+                    .child(field(i18n::t("reports_view.risk_field_host"), &row.client_host))
+                    .child(field(i18n::t("reports_view.risk_field_object"), &row.object_name))
+                    .child(field(i18n::t("reports_view.risk_field_reason"), reason_text(row))),
             )
             .into_any_element()
     }
@@ -2677,8 +2792,18 @@ impl ControlPlane {
                 .flex_col()
                 .gap(px(8.0))
                 .py(px(6.0))
-                .child(series_chart("POR DÍA", &trends.day, 90.0, false))
-                .child(series_chart("POR HORA", &trends.hour, 70.0, true))
+                .child(series_chart(
+                    i18n::t("reports_view.trend_day"),
+                    &trends.day,
+                    90.0,
+                    false,
+                ))
+                .child(series_chart(
+                    i18n::t("reports_view.trend_hour"),
+                    &trends.hour,
+                    70.0,
+                    true,
+                ))
                 .child(
                     div()
                         .flex()
@@ -2689,9 +2814,12 @@ impl ControlPlane {
                                 .text_size(px(10.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(theme().faint))
-                                .child(format!(
-                                    "COMPARACIÓN CON EL PERIODO ANTERIOR · {} eventos",
-                                    format::format_count(trends.previous.total)
+                                .child(i18n::t_fmt(
+                                    "reports_view.comparison_title",
+                                    &[(
+                                        "count",
+                                        &format::format_count(trends.previous.total),
+                                    )],
                                 )),
                         )
                         .children(previous.map(|previous| {
@@ -2703,8 +2831,8 @@ impl ControlPlane {
                         .child(trend_comparison(&trends.previous)),
                 ),
             None => empty_state(
-                "Sin tendencias",
-                "Carga el informe de instancia (o busca un usuario) para ver la evolución.",
+                i18n::t("reports_view.no_trends"),
+                i18n::t("reports_view.no_trends_detail"),
             ),
         }
     }
@@ -2720,9 +2848,14 @@ impl ControlPlane {
             .reports
             .decision_scope
             .map(scope_label)
-            .unwrap_or("todos");
+            .unwrap_or_else(|| i18n::t("reports_view.decisions_all"));
         filters = filters.child(
-            action_button("decision-scope", format!("ámbito: {scope}"), theme().text).on_click(
+            action_button(
+                "decision-scope",
+                i18n::t_fmt("reports_view.decisions_scope", &[("scope", scope)]),
+                theme().text,
+            )
+            .on_click(
                 cx.listener(|this, _, _, cx| {
                     this.reports.decision_scope = match this.reports.decision_scope {
                         None => Some("principal"),
@@ -2739,9 +2872,14 @@ impl ControlPlane {
             .reports
             .decision_status
             .map(DecisionStatus::label)
-            .unwrap_or("todos");
+            .unwrap_or_else(|| i18n::t("reports_view.decisions_all"));
         filters = filters.child(
-            action_button("decision-status", format!("estado: {status}"), theme().text).on_click(
+            action_button(
+                "decision-status",
+                i18n::t_fmt("reports_view.decisions_status", &[("status", status)]),
+                theme().text,
+            )
+            .on_click(
                 cx.listener(|this, _, _, cx| {
                     this.reports.decision_status = match this.reports.decision_status {
                         None => Some(DecisionStatus::Revisado),
@@ -2760,9 +2898,9 @@ impl ControlPlane {
             action_button(
                 "decision-pending",
                 if self.reports.decision_pending {
-                    "solo pendientes"
+                    i18n::t("reports_view.decisions_pending_only")
                 } else {
-                    "todas"
+                    i18n::t("reports_view.decisions_all_pending")
                 },
                 theme().text,
             )
@@ -2775,12 +2913,20 @@ impl ControlPlane {
         );
         if self.active_admin() {
             filters = filters.child(
-                action_button("decision-new", "Nueva decisión (n)", theme().accent)
+                action_button(
+                    "decision-new",
+                    i18n::t("reports_view.new_decision"),
+                    theme().accent,
+                )
                     .on_click(cx.listener(|this, _, _, cx| this.open_decision_form(cx))),
             );
             if self.reports.selected_decision().is_some() {
                 filters = filters.child(
-                    action_button("decision-delete", "Eliminar (d)", theme().danger)
+                    action_button(
+                        "decision-delete",
+                        i18n::t("reports_view.delete_decision"),
+                        theme().danger,
+                    )
                         .on_click(cx.listener(|this, _, _, cx| this.delete_selected_decision(cx))),
                 );
             }
@@ -2789,12 +2935,12 @@ impl ControlPlane {
             self.report_field(
                 FIELD_SUBJECT,
                 "report-subject",
-                "Sujeto",
-                "usuario, instancia o preset",
+                i18n::t("reports_view.field_subject"),
+                i18n::t("reports_view.subject_placeholder"),
                 cx,
             )
             .w(px(300.0)),
-            "Enter aplica · Esc limpia",
+            i18n::t("reports_view.enter_clears"),
         );
         let mut column = div()
             .flex()
@@ -2810,16 +2956,18 @@ impl ControlPlane {
                 div()
                     .text_size(px(10.5))
                     .text_color(rgb(theme().muted))
-                    .child(format!(
-                        "{} decisiones · mostrando {}",
-                        format::format_count(page.total),
-                        page.items.len()
+                    .child(i18n::t_fmt(
+                        "reports_view.decisions_count",
+                        &[
+                            ("total", &format::format_count(page.total)),
+                            ("shown", &page.items.len().to_string()),
+                        ],
                     )),
             );
             if page.items.is_empty() {
                 column = column.child(empty_state(
-                    "Sin decisiones guardadas",
-                    "Cambia los filtros o crea una decisión desde un informe.",
+                    i18n::t("reports_view.no_decisions"),
+                    i18n::t("reports_view.no_decisions_detail"),
                 ));
             } else {
                 let mut rows = div().flex().flex_col().gap(px(1.0));
@@ -2851,15 +2999,31 @@ impl ControlPlane {
                         div()
                             .text_size(px(10.5))
                             .text_color(rgb(theme().muted))
-                            .child(format!("Página {number} de {pages}")),
+                            .child(i18n::t_fmt(
+                                "reports_view.page_number",
+                                &[
+                                    ("number", &number.to_string()),
+                                    ("pages", &pages.to_string()),
+                                ],
+                            )),
                     )
-                    .child(turn("decision-prev", "Anterior", false, number > 1))
-                    .child(turn("decision-next", "Siguiente", true, number < pages)),
+                    .child(turn(
+                        "decision-prev",
+                        i18n::t("reports_view.previous"),
+                        false,
+                        number > 1,
+                    ))
+                    .child(turn(
+                        "decision-next",
+                        i18n::t("reports_view.next"),
+                        true,
+                        number < pages,
+                    )),
             );
         } else if self.reports.loading {
             column = column.child(empty_state(
-                "Cargando decisiones…",
-                "Consultando el plano de control.",
+                i18n::t("reports_view.loading_decisions"),
+                i18n::t("reports_view.querying_control_plane"),
             ));
         }
         self.report_body(column)
@@ -2957,14 +3121,21 @@ impl ControlPlane {
                         div()
                             .text_size(px(11.0))
                             .text_color(rgb(theme().text))
-                            .child(format!(
-                                "Decisión · {} · {}",
-                                scope_label(&form.scope),
-                                form.subject
+                            .child(i18n::t_fmt(
+                                "reports_view.decision_title",
+                                &[
+                                    ("scope", scope_label(&form.scope)),
+                                    ("subject", &form.subject),
+                                ],
                             )),
                     )
                     .child(
-                        action_button("decision-cancel", "Cancelar (Esc)", theme().muted).on_click(
+                        action_button(
+                            "decision-cancel",
+                            i18n::t("reports_view.cancel"),
+                            theme().muted,
+                        )
+                        .on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.reports.decision_form = None;
                                 cx.notify();
@@ -2983,7 +3154,7 @@ impl ControlPlane {
                             .w(px(64.0))
                             .text_size(px(10.0))
                             .text_color(rgb(theme().faint))
-                            .child("estado"),
+                            .child(i18n::t("reports_view.form_status")),
                     )
                     .child(status_row),
             )
@@ -2999,12 +3170,12 @@ impl ControlPlane {
                             .pt(px(4.0))
                             .text_size(px(10.0))
                             .text_color(rgb(theme().faint))
-                            .child("comentario"),
+                            .child(i18n::t("reports_view.form_comment")),
                     )
                     .child(
                         self.text_field_lines(
                             FieldId::ReportComment,
-                            "comentario opcional (máx. 2000)…",
+                            i18n::t("reports_view.comment_placeholder"),
                             3,
                             cx,
                         )
@@ -3039,9 +3210,9 @@ impl ControlPlane {
                 action_button(
                     "decision-submit",
                     if form.submitting {
-                        "Guardando…"
+                        i18n::t("reports_view.saving")
                     } else {
-                        "Guardar (Enter)"
+                        i18n::t("reports_view.save")
                     },
                     theme().text,
                 )
@@ -3710,9 +3881,18 @@ mod tests {
     #[test]
     fn principal_chip_and_empty_state_show_the_expected_text() {
         assert_eq!(principal_chip_text("User_Dev_*"), "usuario: User_Dev_*");
-        assert_eq!(PRINCIPAL_EMPTY_TITLE, "Escribí un usuario y presioná Enter");
-        assert_eq!(PRINCIPAL_HELP, "Coincidencia exacta o con comodines * y ?");
-        assert_eq!(PRINCIPAL_PLACEHOLDER, "ej. User_Dev_02 o User_Dev_*");
+        assert_eq!(
+            principal_empty_title(),
+            "Escribí un usuario y presioná Enter"
+        );
+        assert_eq!(
+            principal_help(),
+            "Coincidencia exacta o con comodines * y ?"
+        );
+        assert_eq!(
+            principal_placeholder(),
+            "ej. User_Dev_02 o User_Dev_*"
+        );
     }
 
     #[test]

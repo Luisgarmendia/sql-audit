@@ -5,6 +5,7 @@
 use super::health_detail;
 use crate::api::{Agent, AuditHealth};
 use crate::format;
+use crate::i18n;
 
 /// Rows the Panel card lists before summarising the rest.
 pub const DASHBOARD_ROWS: usize = 6;
@@ -39,10 +40,10 @@ pub fn status_of(agent: &Agent) -> HealthStatus {
 
 pub fn chip_label(status: HealthStatus) -> &'static str {
     match status {
-        HealthStatus::Ok => "ok",
-        HealthStatus::Warn => "advertencia",
-        HealthStatus::Critical => "crítico",
-        HealthStatus::Unknown => "sin datos",
+        HealthStatus::Ok => i18n::t("health_view.chip_ok"),
+        HealthStatus::Warn => i18n::t("health_view.chip_warn"),
+        HealthStatus::Critical => i18n::t("health_view.chip_critical"),
+        HealthStatus::Unknown => i18n::t("health_view.chip_unknown"),
     }
 }
 
@@ -69,7 +70,7 @@ fn format_disk(bytes: i64) -> String {
 
 /// Short main reason of an agent, e.g. "atraso 42 min"; empty when it is ok.
 pub fn reason_text(agent: &Agent) -> String {
-    let no_data = "sin datos de salud".to_string();
+    let no_data = i18n::t("health_view.no_health_data").to_string();
     let Some(health) = &agent.health else {
         return no_data;
     };
@@ -81,16 +82,22 @@ pub fn reason_text(agent: &Agent) -> String {
         };
     };
     match reason.code.as_str() {
-        "audit_disabled" => "auditoría deshabilitada".to_string(),
-        "audit_stopped" => "auditoría detenida".to_string(),
-        "read_error" => "error de lectura".to_string(),
-        "audit_script_outdated" => "script de auditoría desactualizado".to_string(),
+        "audit_disabled" => i18n::t("health_view.audit_disabled").to_string(),
+        "audit_stopped" => i18n::t("health_view.audit_stopped").to_string(),
+        "read_error" => i18n::t("health_view.read_error").to_string(),
+        "audit_script_outdated" => i18n::t("health_view.script_outdated").to_string(),
         "lag" => match health.audits.iter().filter_map(|a| a.lag_seconds).max() {
-            Some(lag) => format!("atraso {}", format_lag(lag)),
+            Some(lag) => i18n::t_fmt(
+                "health_view.lag",
+                &[("value", &format_lag(lag))],
+            ),
             None => reason.message.clone(),
         },
         "disk_low" => match health.audits.iter().filter_map(|a| a.disk_free_bytes).min() {
-            Some(free) => format!("disco {} libres", format_disk(free)),
+            Some(free) => i18n::t_fmt(
+                "health_view.disk_low",
+                &[("value", &format_disk(free))],
+            ),
             None => reason.message.clone(),
         },
         "exclusions_degraded" | "coverage_at_risk" | "coverage_exceeded" => {
@@ -111,7 +118,13 @@ pub fn reason_text(agent: &Agent) -> String {
             if others == 0 {
                 reason.message.clone()
             } else {
-                format!("{} (+{others} más de configuración)", reason.message)
+                i18n::t_fmt(
+                    "health_view.more_drift",
+                    &[
+                        ("message", &reason.message),
+                        ("others", &others.to_string()),
+                    ],
+                )
             }
         }
         _ => reason.message.clone(),
@@ -200,22 +213,38 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 fn join_counts(critical: usize, warn: usize, unknown: usize) -> String {
     let mut parts = Vec::new();
     if critical > 0 {
-        parts.push(plural(critical, "crítico", "críticos"));
+        parts.push(plural(
+            critical,
+            i18n::t("health_view.critical_one"),
+            i18n::t("health_view.critical_many"),
+        ));
     }
     if warn > 0 {
-        parts.push(plural(warn, "advertencia", "advertencias"));
+        parts.push(plural(
+            warn,
+            i18n::t("health_view.warning_one"),
+            i18n::t("health_view.warning_many"),
+        ));
     }
     if unknown > 0 {
-        parts.push(format!("{unknown} sin datos"));
+        parts.push(i18n::t_fmt(
+            "health_view.unknown_count",
+            &[("count", &unknown.to_string())],
+        ));
     }
     parts.join(" · ")
 }
 
 pub fn card_hint(summary: &CardSummary) -> String {
     match summary {
-        CardSummary::Empty => "sin agentes registrados".to_string(),
+        CardSummary::Empty => i18n::t("health_view.no_agents").to_string(),
         CardSummary::AllOk(count) => {
-            format!("todo ok · {}", plural(*count, "instancia", "instancias"))
+            let instances = plural(
+                *count,
+                i18n::t("health_view.instance_one"),
+                i18n::t("health_view.instance_many"),
+            );
+            i18n::t_fmt("health_view.all_ok", &[("instances", &instances)])
         }
         CardSummary::Attention {
             critical,
@@ -282,28 +311,50 @@ pub fn audit_detail(audit: &AuditHealth) -> Vec<String> {
     lines.push(title);
     let enabled = audit
         .enabled
-        .map(|on| if on { "habilitada" } else { "deshabilitada" });
+        .map(|on| if on { i18n::t("health_view.audit_enabled") } else { i18n::t("health_view.audit_disabled_flag") });
     let status = audit.status_desc.as_deref().filter(|s| !s.is_empty());
     match (enabled, status) {
-        (Some(enabled), Some(status)) => lines.push(format!("estado: {enabled} · {status}")),
-        (Some(enabled), None) => lines.push(format!("estado: {enabled}")),
-        (None, Some(status)) => lines.push(format!("estado: {status}")),
+        (Some(enabled), Some(status)) => lines.push(i18n::t_fmt(
+            "health_view.status_both",
+            &[("enabled", enabled), ("status", status)],
+        )),
+        (Some(enabled), None) => lines.push(i18n::t_fmt(
+            "health_view.status_enabled",
+            &[("enabled", enabled)],
+        )),
+        (None, Some(status)) => lines.push(i18n::t_fmt(
+            "health_view.status_desc",
+            &[("status", status)],
+        )),
         (None, None) => {}
     }
     if let Some(lag) = audit.lag_seconds {
-        lines.push(format!("atraso: {}", format_lag(lag)));
+        lines.push(i18n::t_fmt(
+            "health_view.audit_lag",
+            &[("value", &format_lag(lag))],
+        ));
     }
     if let Some(free) = audit.disk_free_bytes {
-        lines.push(format!("disco: {} libres", format_disk(free)));
+        lines.push(i18n::t_fmt(
+            "health_view.audit_disk",
+            &[("value", &format_disk(free))],
+        ));
     }
     if let Some(error) = &audit.last_error {
         let message = error.message.as_deref().filter(|m| !m.is_empty());
         match (error.code, message) {
-            (Some(code), Some(message)) => {
-                lines.push(format!("último error: código {code} — {message}"))
-            }
-            (Some(code), None) => lines.push(format!("último error: código {code}")),
-            (None, Some(message)) => lines.push(format!("último error: {message}")),
+            (Some(code), Some(message)) => lines.push(i18n::t_fmt(
+                "health_view.last_error_code_msg",
+                &[("code", &code.to_string()), ("message", message)],
+            )),
+            (Some(code), None) => lines.push(i18n::t_fmt(
+                "health_view.last_error_code",
+                &[("code", &code.to_string())],
+            )),
+            (None, Some(message)) => lines.push(i18n::t_fmt(
+                "health_view.last_error_msg",
+                &[("message", message)],
+            )),
             (None, None) => {}
         }
     }
@@ -337,7 +388,7 @@ pub(super) fn health_cell(agent: &Agent, cx: &mut Context<ControlPlane>) -> Stat
     let status = status_of(agent);
     let reason = reason_text(agent);
     let tip = if reason.is_empty() {
-        "sin problemas".to_string()
+        i18n::t("health_view.no_problems").to_string()
     } else {
         reason
     };
@@ -387,17 +438,18 @@ pub(super) fn render_agent_detail(
         .filter(|_| health_detail::has_detail(agent))
     else {
         return block.child(detail_line(
-            "Sin datos de salud: el agente aún no ha informado (agente antiguo o recién conectado)."
-                .to_string(),
+            i18n::t("health_view.no_detail_data").to_string(),
             theme().faint,
             false,
         ));
     };
     block = block.child(detail_line(
-        format!(
-            "Salud: {} · último informe {}",
-            chip_label(status),
-            reported_label(health.reported_at.as_deref(), now)
+        i18n::t_fmt(
+            "health_view.health_line",
+            &[
+                ("status", chip_label(status)),
+                ("reported", &reported_label(health.reported_at.as_deref(), now)),
+            ],
         ),
         status_color(status),
         true,
@@ -423,7 +475,7 @@ pub(super) fn render_agent_detail(
     }
     if !drift.is_empty() {
         block = block.child(detail_line(
-            "Configuración de la auditoría en SQL Server:".to_string(),
+            i18n::t("health_view.sql_config_heading").to_string(),
             theme().text,
             true,
         ));
@@ -448,9 +500,9 @@ pub(super) fn render_agent_detail(
     }
     if let Some(summary) = health_detail::coverage_summary(&health.followed_coverage) {
         let label = if uncovered_only {
-            "Ver todas"
+            i18n::t("health_view.show_all")
         } else {
-            "Solo sin cubrir"
+            i18n::t("health_view.show_uncovered_only")
         };
         block = block.child(
             div()
@@ -475,7 +527,7 @@ pub(super) fn render_agent_detail(
         let rows = health_detail::coverage_rows(&health.followed_coverage, uncovered_only);
         if rows.is_empty() {
             block = block.child(detail_line(
-                "  Todas las tablas seguidas están cubiertas.".to_string(),
+                i18n::t("health_view.all_covered").to_string(),
                 theme().success,
                 false,
             ));
@@ -501,19 +553,19 @@ impl ControlPlane {
         let listed = visible_rows(&rows);
         let mut hint = card_hint(&summary);
         if focused && !listed.is_empty() {
-            hint = format!("{hint} · j/k fila · Enter abre Agentes · Tab cambia de lista");
+            hint = i18n::t_fmt("health_view.card_focused_hint", &[("hint", &hint)]);
         }
-        let mut section = dash_section_focus("SALUD DE LA AUDITORÍA", hint, focused);
+        let mut section = dash_section_focus(i18n::t("health_view.card_title"), hint, focused);
         match &summary {
             CardSummary::Empty => {
-                return section.child(dash_empty("Aún no hay agentes que informen de su salud"))
+                return section.child(dash_empty(i18n::t("health_view.card_empty")))
             }
             CardSummary::AllOk(_) => {
                 return section.child(
                     div()
                         .text_size(px(11.0))
                         .text_color(rgb(theme().success))
-                        .child("● todo ok: todas las auditorías escriben con normalidad"),
+                        .child(i18n::t("health_view.card_all_ok")),
                 )
             }
             CardSummary::Attention { .. } => {}
@@ -558,9 +610,9 @@ impl ControlPlane {
             );
         }
         if rows.len() > listed.len() {
-            section = section.child(dash_empty(&format!(
-                "y {} instancias más · abre Agentes para verlas",
-                rows.len() - listed.len()
+            section = section.child(dash_empty(&i18n::t_fmt(
+                "health_view.card_more_instances",
+                &[("count", &(rows.len() - listed.len()).to_string())],
             )));
         }
         section
@@ -596,7 +648,10 @@ impl ControlPlane {
                     div()
                         .whitespace_nowrap()
                         .text_color(rgb(color))
-                        .child(format!("salud: {}", counts.summary())),
+                        .child(i18n::t_fmt(
+                            "health_view.status_bar",
+                            &[("summary", &counts.summary())],
+                        )),
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.set_view(View::Agents, cx))),
         )

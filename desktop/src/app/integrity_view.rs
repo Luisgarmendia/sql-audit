@@ -3,13 +3,18 @@
 
 use super::*;
 
-const SEALS_LOAD_FAILED: &str = "No se pudieron cargar los sellos";
-const RECONCILIATION_LOAD_FAILED: &str = "No se pudo cargar la reconciliación";
-pub(super) const EMPTY_INSTANCES_TITLE: &str = "Sin instancias registradas";
-pub(super) const EMPTY_INSTANCES_DETAIL: &str =
-    "Agrega una instancia para listar sellos, verificar y sellar horas cerradas.";
-pub(super) const EMPTY_SEALS: &str = "Sin sellos aún.";
-pub(super) const EMPTY_RECONCILIATION: &str = "Sin reconciliación aún.";
+pub(super) fn empty_instances_title() -> &'static str {
+    i18n::t("integrity_view.empty_instances_title")
+}
+pub(super) fn empty_instances_detail() -> &'static str {
+    i18n::t("integrity_view.empty_instances_detail")
+}
+pub(super) fn empty_seals() -> &'static str {
+    i18n::t("integrity_view.empty_seals")
+}
+pub(super) fn empty_reconciliation() -> &'static str {
+    i18n::t("integrity_view.empty_reconciliation")
+}
 
 pub(super) fn known_instance_ids(snapshot: Option<&Snapshot>) -> Vec<String> {
     let mut ids = Vec::new();
@@ -120,10 +125,10 @@ pub(super) fn short_hash(hash: &str) -> String {
 
 pub(super) fn seals_summary(seals: Option<&[api::IntegritySeal]>) -> String {
     let Some(rows) = seals else {
-        return "Sellos: —".to_string();
+        return i18n::t("integrity_view.seals_none").to_string();
     };
     if rows.is_empty() {
-        return "Sellos: 0 · último sello: —".to_string();
+        return i18n::t("integrity_view.seals_zero").to_string();
     }
     let last = rows
         .iter()
@@ -133,10 +138,12 @@ pub(super) fn seals_summary(seals: Option<&[api::IntegritySeal]>) -> String {
                 .then_with(|| a.period_end.cmp(&b.period_end))
         })
         .expect("non-empty seals");
-    format!(
-        "Sellos: {} · último sello: {}",
-        format::format_count(rows.len() as i64),
-        format::format_exact(&last.period_end)
+    i18n::t_fmt(
+        "integrity_view.seals_summary",
+        &[
+            ("count", &format::format_count(rows.len() as i64)),
+            ("last", &format::format_exact(&last.period_end)),
+        ],
     )
 }
 
@@ -166,26 +173,32 @@ pub(super) fn verify_range(seals: &[api::IntegritySeal], now: DateTime<Utc>) -> 
 }
 
 pub(super) fn seal_success_text(created: i64) -> String {
-    format!("Periodos sellados: {}.", format::format_count(created))
+    i18n::t_fmt(
+        "integrity_view.seal_success",
+        &[("count", &format::format_count(created))],
+    )
 }
 
 pub(super) fn verify_valid_text(checked: i64) -> String {
-    format!(
-        "Válida: {} periodos sellados verificados.",
-        format::format_count(checked)
+    i18n::t_fmt(
+        "integrity_view.verify_valid",
+        &[("count", &format::format_count(checked))],
     )
 }
 
 pub(super) fn verify_mismatch_text(count: usize) -> String {
-    format!("Discrepancias encontradas: {count}")
+    i18n::t_fmt(
+        "integrity_view.verify_mismatch",
+        &[("count", &count.to_string())],
+    )
 }
 
 pub(super) fn mismatch_reason_label(reason: &str) -> &str {
     match reason.trim() {
-        "event_count_mismatch" => "cantidad de eventos distinta (eventos agregados o eliminados)",
-        "hash_mismatch" => "hash distinto (evento modificado)",
-        "prev_hash_mismatch" => "hash anterior distinto (cadena discontinua)",
-        "" => "motivo desconocido",
+        "event_count_mismatch" => i18n::t("integrity_view.mismatch_event_count"),
+        "hash_mismatch" => i18n::t("integrity_view.mismatch_hash"),
+        "prev_hash_mismatch" => i18n::t("integrity_view.mismatch_prev_hash"),
+        "" => i18n::t("integrity_view.mismatch_unknown"),
         other => other,
     }
 }
@@ -201,9 +214,9 @@ pub(super) fn mismatch_line(mismatch: &api::IntegrityMismatch) -> String {
 
 pub(super) fn seal_button_state(can_mutate: bool, busy: bool) -> (bool, &'static str) {
     if busy {
-        (false, "Sellando…")
+        (false, i18n::t("integrity_view.sealing"))
     } else {
-        (can_mutate, "Sellar ahora")
+        (can_mutate, i18n::t("integrity_view.seal_now"))
     }
 }
 
@@ -213,9 +226,9 @@ pub(super) fn seal_admin_hint(can_mutate: bool) -> Option<&'static str> {
 
 pub(super) fn reconciliation_state(difference: i64) -> &'static str {
     match difference {
-        0 => "ok",
-        value if value < 0 => "falta",
-        _ => "sobra",
+        0 => i18n::t("integrity_view.reconciliation_ok"),
+        value if value < 0 => i18n::t("integrity_view.reconciliation_missing"),
+        _ => i18n::t("integrity_view.reconciliation_surplus"),
     }
 }
 
@@ -229,28 +242,45 @@ pub(super) fn reconciliation_difference_text(difference: i64) -> String {
 
 pub(super) fn reconciliation_summary_text(reconciliation: &api::IntegrityReconciliation) -> String {
     let state = if reconciliation.summary.ok {
-        "ok (sin diferencias)"
+        i18n::t("integrity_view.summary_ok")
     } else {
-        "con diferencias"
+        i18n::t("integrity_view.summary_differences")
     };
-    format!(
-        "{} archivos · {} entregadas · {} guardadas · {state}",
-        format::format_count(reconciliation.summary.files),
-        format::format_count(reconciliation.summary.delivered),
-        format::format_count(reconciliation.summary.stored)
+    i18n::t_fmt(
+        "integrity_view.summary_line",
+        &[
+            (
+                "files",
+                &format::format_count(reconciliation.summary.files),
+            ),
+            (
+                "delivered",
+                &format::format_count(reconciliation.summary.delivered),
+            ),
+            (
+                "stored",
+                &format::format_count(reconciliation.summary.stored),
+            ),
+            ("state", state),
+        ],
     )
 }
 
 pub(super) fn reconciliation_started_text(started_at: Option<&str>) -> Option<String> {
-    started_at.map(|started| format!("Arranque del agente: {}", format::format_exact(started)))
+    started_at.map(|started| {
+        i18n::t_fmt(
+            "integrity_view.started",
+            &[("time", &format::format_exact(started))],
+        )
+    })
 }
 
 fn seal_error_text(message: &str) -> String {
-    format!("No se pudo sellar: {message}")
+    i18n::t_fmt("integrity_view.seal_error", &[("message", message)])
 }
 
 fn verify_error_text(message: &str) -> String {
-    format!("No se pudieron verificar los sellos: {message}")
+    i18n::t_fmt("integrity_view.verify_error", &[("message", message)])
 }
 
 #[derive(Default)]
@@ -279,10 +309,12 @@ impl IntegrityState {
     }
 
     pub(super) fn status_line(&self) -> String {
-        format!(
-            "vista: integridad · instancia: {} · sellos: {}",
-            self.instance.as_deref().unwrap_or("—"),
-            self.seals.as_ref().map_or(0, Vec::len)
+        i18n::t_fmt(
+            "integrity_view.status_line",
+            &[
+                ("instance", self.instance.as_deref().unwrap_or("—")),
+                ("seals", &self.seals.as_ref().map_or(0, Vec::len).to_string()),
+            ],
         )
     }
 
@@ -421,8 +453,10 @@ impl ControlPlane {
                         this.integrity.seals_error = None;
                     }
                     Err(message) => {
-                        this.integrity.seals_error =
-                            Some(format!("{SEALS_LOAD_FAILED}: {message}"));
+                        this.integrity.seals_error = Some(i18n::t_fmt(
+                            "integrity_view.seals_load_failed",
+                            &[("message", &message)],
+                        ));
                     }
                 }
                 match reconciliation {
@@ -431,8 +465,10 @@ impl ControlPlane {
                         this.integrity.reconciliation_error = None;
                     }
                     Err(message) => {
-                        this.integrity.reconciliation_error =
-                            Some(format!("{RECONCILIATION_LOAD_FAILED}: {message}"));
+                        this.integrity.reconciliation_error = Some(i18n::t_fmt(
+                            "integrity_view.reconciliation_load_failed",
+                            &[("message", &message)],
+                        ));
                     }
                 }
                 cx.notify();
@@ -608,13 +644,16 @@ impl ControlPlane {
     pub(super) fn render_integrity(&self, _now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
         let instance = self.integrity.instance.clone();
         let subtitle = match &instance {
-            Some(id) => format!("instancia {id} · zona {}", format::zone_label()),
-            None => "sin instancias registradas".to_string(),
+            Some(id) => i18n::t_fmt(
+                "integrity_view.subtitle_instance",
+                &[("id", id), ("zone", &format::zone_label())],
+            ),
+            None => i18n::t("integrity_view.subtitle_none").to_string(),
         };
         let header = view_header_fitted(
-            "INTEGRIDAD",
+            i18n::t("integrity_view.title"),
             subtitle,
-            "i instancia · s sellar (admin) · v verificar · r actualizar · j/k fila · F2 tema",
+            i18n::t("integrity_view.hint"),
         );
         let can_mutate = self.can_mutate();
         let (seal_enabled, seal_label) = seal_button_state(can_mutate, self.integrity.seal_busy);
@@ -627,10 +666,10 @@ impl ControlPlane {
             .child(
                 self.render_filter_control(
                     "integrity-instance",
-                    "instancia",
+                    i18n::t("integrity_view.filter_instance"),
                     instance
                         .clone()
-                        .unwrap_or_else(|| "sin instancias".to_string()),
+                        .unwrap_or_else(|| i18n::t("integrity_view.no_instances").to_string()),
                     Picker::IntegrityInstance,
                     instance.is_some(),
                     cx,
@@ -649,9 +688,9 @@ impl ControlPlane {
                 action_button(
                     "integrity-verify",
                     if self.integrity.verify_busy {
-                        "Verificando…"
+                        i18n::t("integrity_view.verifying")
                     } else {
-                        "Verificar"
+                        i18n::t("integrity_view.verify")
                     },
                     if self.integrity.verify_busy {
                         theme().muted
@@ -665,9 +704,9 @@ impl ControlPlane {
                 action_button(
                     "integrity-refresh",
                     if self.integrity.loading {
-                        "↻ Cargando…"
+                        i18n::t("integrity_view.refresh_loading")
                     } else {
-                        "↻ Actualizar (r)"
+                        i18n::t("integrity_view.refresh")
                     },
                     theme().text,
                 )
@@ -690,7 +729,10 @@ impl ControlPlane {
             .child(header)
             .child(actions);
         let Some(instance) = instance else {
-            return root.child(empty_state(EMPTY_INSTANCES_TITLE, EMPTY_INSTANCES_DETAIL));
+            return root.child(empty_state(
+                empty_instances_title(),
+                empty_instances_detail(),
+            ));
         };
         let missing = missing_hours_for_instance(self.dashboard.as_ref(), &instance);
         root = root.child(
@@ -703,9 +745,9 @@ impl ControlPlane {
                 .text_size(px(11.0))
                 .text_color(rgb(theme().muted))
                 .child(seals_summary(self.integrity.seals.as_deref()))
-                .child(format!(
-                    "Horas cerradas sin sello: {}",
-                    format::format_count(missing)
+                .child(i18n::t_fmt(
+                    "integrity_view.missing_hours",
+                    &[("count", &format::format_count(missing))],
                 )),
         );
         if let Some(notice) = &self.integrity.seal_notice {
@@ -787,8 +829,8 @@ impl ControlPlane {
 
     fn render_integrity_seals(&self, cx: &mut Context<Self>) -> Div {
         let head = table_head(&[
-            ("PERIODO", None),
-            ("EVENTOS", Some(76.0)),
+            (i18n::t("integrity_view.head_period"), None),
+            (i18n::t("integrity_view.head_events"), Some(76.0)),
             ("HASH", Some(160.0)),
         ]);
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -803,8 +845,12 @@ impl ControlPlane {
                     .text_color(rgb(theme().danger))
                     .child(error.clone())
                     .child(
-                        action_button("integrity-retry-seals", "↻ Reintentar", theme().text)
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_integrity(cx))),
+                        action_button(
+                            "integrity-retry-seals",
+                            i18n::t("integrity_view.retry"),
+                            theme().text,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh_integrity(cx))),
                     )
                     .into_any_element(),
             );
@@ -815,7 +861,7 @@ impl ControlPlane {
                         .p(px(10.0))
                         .text_size(px(11.0))
                         .text_color(rgb(theme().muted))
-                        .child(EMPTY_SEALS)
+                        .child(empty_seals())
                         .into_any_element(),
                 );
             } else {
@@ -859,7 +905,7 @@ impl ControlPlane {
                     .p(px(10.0))
                     .text_size(px(11.0))
                     .text_color(rgb(theme().muted))
-                    .child("Cargando sellos…")
+                    .child(i18n::t("integrity_view.loading_seals"))
                     .into_any_element(),
             );
         } else {
@@ -868,7 +914,7 @@ impl ControlPlane {
                     .p(px(10.0))
                     .text_size(px(11.0))
                     .text_color(rgb(theme().muted))
-                    .child(EMPTY_SEALS)
+                    .child(empty_seals())
                     .into_any_element(),
             );
         }
@@ -893,7 +939,10 @@ impl ControlPlane {
                     .text_size(px(10.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(theme().faint))
-                    .child(format!("SELLOS · periodo ({})", format::zone_label())),
+                    .child(i18n::t_fmt(
+                        "integrity_view.seals_title",
+                        &[("zone", &format::zone_label())],
+                    )),
             )
             .child(head)
             .child(scroll)
@@ -915,7 +964,7 @@ impl ControlPlane {
                     .text_size(px(10.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(theme().faint))
-                    .child("RECONCILIACIÓN"),
+                    .child(i18n::t("integrity_view.reconciliation_title")),
             );
         if let Some(error) = &self.integrity.reconciliation_error {
             return section.child(
@@ -927,16 +976,20 @@ impl ControlPlane {
                     .text_color(rgb(theme().danger))
                     .child(error.clone())
                     .child(
-                        action_button("integrity-retry-recon", "↻ Reintentar", theme().text)
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_integrity(cx))),
+                        action_button(
+                            "integrity-retry-recon",
+                            i18n::t("integrity_view.retry"),
+                            theme().text,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh_integrity(cx))),
                     ),
             );
         }
         let Some(reconciliation) = &self.integrity.reconciliation else {
             let text = if self.integrity.loading {
-                "Cargando reconciliación…"
+                i18n::t("integrity_view.loading_reconciliation")
             } else {
-                EMPTY_RECONCILIATION
+                empty_reconciliation()
             };
             return section.child(
                 div()
@@ -968,23 +1021,25 @@ impl ControlPlane {
                     .p(px(6.0))
                     .text_size(px(11.0))
                     .text_color(rgb(theme().muted))
-                    .child(EMPTY_RECONCILIATION),
+                    .child(empty_reconciliation()),
             );
         }
         let head = table_head(&[
-            ("ARCHIVO", None),
-            ("ENTREGADAS", Some(84.0)),
-            ("GUARDADAS", Some(84.0)),
-            ("DIFERENCIA", Some(84.0)),
-            ("ESTADO", Some(70.0)),
+            (i18n::t("integrity_view.head_file"), None),
+            (i18n::t("integrity_view.head_delivered"), Some(84.0)),
+            (i18n::t("integrity_view.head_stored"), Some(84.0)),
+            (i18n::t("integrity_view.head_difference"), Some(84.0)),
+            (i18n::t("integrity_view.head_status"), Some(70.0)),
         ]);
         let mut rows: Vec<AnyElement> = Vec::new();
         for row in &reconciliation.rows {
             let state = reconciliation_state(row.difference);
-            let color = match state {
-                "falta" => theme().danger,
-                "sobra" => theme().warn,
-                _ => theme().success,
+            let color = if row.difference == 0 {
+                theme().success
+            } else if row.difference < 0 {
+                theme().danger
+            } else {
+                theme().warn
             };
             rows.push(
                 div()
@@ -1077,10 +1132,10 @@ mod tests {
         assert!(known_instance_ids(None).is_empty());
         assert_eq!(resolve_instance(None, &[]), None);
         assert_eq!(seals_summary(Some(&[])), "Sellos: 0 · último sello: —");
-        assert_eq!(EMPTY_INSTANCES_TITLE, "Sin instancias registradas");
-        assert!(EMPTY_INSTANCES_DETAIL.contains("instancia"));
-        assert_eq!(EMPTY_SEALS, "Sin sellos aún.");
-        assert_eq!(EMPTY_RECONCILIATION, "Sin reconciliación aún.");
+        assert_eq!(empty_instances_title(), "Sin instancias registradas");
+        assert!(empty_instances_detail().contains("instancia"));
+        assert_eq!(empty_seals(), "Sin sellos aún.");
+        assert_eq!(empty_reconciliation(), "Sin reconciliación aún.");
     }
 
     #[test]

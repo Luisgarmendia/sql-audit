@@ -1,2 +1,735 @@
-pub static ES: &[(&str, &str)] = &[];
-pub static EN: &[(&str, &str)] = &[];
+pub static ES: &[(&str, &str)] = &[
+    (
+        "tables_view.pending_hint",
+        "Los eventos salen de la auditoría general de SQL Server: DML y EXECUTE necesitan la categoría dml; DDL necesita la categoría ddl. No hay que ejecutar ningún script en el servidor. TRUNCATE TABLE no genera una acción dedicada; los cambios de índices y estadísticas llegan sobre la tabla y una sentencia que falla antes de ejecutarse no genera evento.",
+    ),
+    ("tables_view.row_counts_toggle", "Registrar filas y duración"),
+    (
+        "tables_view.row_counts_cost_warning",
+        "Cuesta un evento de lote por cada lote SQL de esta base: incluye la sentencia completa con los valores literales, solo sesiones cuya base actual es esta, e incluye lotes de conexión y de otras aplicaciones. Añade la categoría admin automáticamente; necesita dml (si falta, el servidor lo rechaza).",
+    ),
+    (
+        "tables_view.row_counts_disable_note",
+        "Al desactivar se quita solo esta marca; el grupo SQL BATCH_COMPLETED permanece hasta que el DBA lo quite.",
+    ),
+    ("tables_view.status_disabled", "Desactivado"),
+    ("tables_view.status_pending", "Pendiente de script (DBA)"),
+    ("tables_view.status_active", "Activo"),
+    ("tables_view.last_batch", "Último lote: {time}"),
+    (
+        "tables_view.save_error",
+        "No se pudo cambiar filas y duración: {error}",
+    ),
+    ("tables_view.inventory", "inventario"),
+    ("tables_view.no_inventory", "sin inventario"),
+    ("tables_view.state_read", "leída"),
+    ("tables_view.state_no_permission", "sin permiso"),
+    ("tables_view.state_offline", "fuera de línea"),
+    ("tables_view.state_system", "de sistema"),
+    ("tables_view.state_error", "con error"),
+    ("tables_view.state_not_reported", "sin informar"),
+    (
+        "tables_view.guidance_no_permission",
+        "El agente no puede entrar en esta base. Ejecuta en el servidor el script de permisos generado (Instancias → Scripts → agent-permissions) y después pulsa «Leer bases ahora».",
+    ),
+    (
+        "tables_view.guidance_offline",
+        "La base está fuera de línea en SQL Server. Cuando vuelva a estar en línea, pulsa «Leer bases ahora».",
+    ),
+    (
+        "tables_view.guidance_system",
+        "Base de sistema de SQL Server: no se inventaría. No hay que hacer nada.",
+    ),
+    (
+        "tables_view.guidance_error",
+        "El agente no pudo leerla. Mira la causa en Registros de agentes y después pulsa «Leer bases ahora».",
+    ),
+    (
+        "tables_view.guidance_not_reported",
+        "El agente es antiguo y no informa del estado de las bases. Actualízalo en la vista Agentes.",
+    ),
+    ("tables_view.group_read", "Leídas"),
+    ("tables_view.group_not_readable", "No legibles"),
+    ("tables_view.group_system", "Sistema"),
+    ("tables_view.group_not_reported", "Sin informar"),
+    ("tables_view.group_all", "Todas"),
+    (
+        "tables_view.missing_both_categories",
+        "La instancia no tiene las categorías dml ni ddl: los eventos DML/EXECUTE y DDL pueden no llegar a la auditoría. Configúralas en Instancias → Categorías.",
+    ),
+    (
+        "tables_view.missing_dml_category",
+        "La instancia no tiene la categoría dml: los eventos DML y EXECUTE pueden no llegar a la auditoría. Configúrala en Instancias → Categorías.",
+    ),
+    (
+        "tables_view.missing_ddl_category",
+        "La instancia no tiene la categoría ddl: los eventos DDL pueden no llegar a la auditoría. Configúrala en Instancias → Categorías.",
+    ),
+    (
+        "tables_view.state_summary",
+        "{bases} bases · {read} leídas · {unreadable} no legibles · {system} de sistema",
+    ),
+    (
+        "tables_view.state_summary_unreported",
+        " · {count} sin informar",
+    ),
+    ("tables_view.coverage_not_followed", "no seguida"),
+    ("tables_view.coverage_covered", "seguida-cubierta"),
+    ("tables_view.coverage_pending", "seguida-pendiente"),
+    (
+        "tables_view.status_line_tables",
+        "vista: bases de datos · tablas de {instance} / {database} · {visible} visibles · resumen: {range}",
+    ),
+    (
+        "tables_view.status_line_databases",
+        "vista: bases de datos · {bases} bases en {instances} instancias · rango resumen: {range}",
+    ),
+    (
+        "tables_view.summary_headline",
+        "{events} eventos · último evento {last}",
+    ),
+    (
+        "tables_view.row_counts_enabling",
+        "Activando filas y duración…",
+    ),
+    (
+        "tables_view.row_counts_disabling",
+        "Desactivando filas y duración…",
+    ),
+    (
+        "tables_view.row_counts_enabled",
+        "Filas y duración activadas para {database}",
+    ),
+    (
+        "tables_view.row_counts_disabled",
+        "Filas y duración desactivadas para {database}; el grupo SQL permanece hasta que el DBA lo quite",
+    ),
+    (
+        "tables_view.generating_script",
+        "Generando script para {database}…",
+    ),
+    (
+        "tables_view.save_dialog_open",
+        "Ya hay un diálogo de guardado abierto",
+    ),
+    (
+        "tables_view.script_error",
+        "No se pudo generar el script: {message}",
+    ),
+    ("tables_view.select_table", "Selecciona una tabla"),
+    (
+        "tables_view.follow_saved",
+        "Seguimiento guardado para {object}",
+    ),
+    (
+        "tables_view.confirm_unfollow_procedure",
+        "Haz clic en Dejar de seguir otra vez para dejar de seguir {key} · Esc cancela",
+    ),
+    (
+        "tables_view.unfollowing",
+        "Dejando de seguir {object}…",
+    ),
+    ("tables_view.unfollowed", "Dejado de seguir {object}"),
+    (
+        "tables_view.table_not_followed",
+        "La tabla {key} no está seguida",
+    ),
+    (
+        "tables_view.confirm_unfollow_table",
+        "Pulsa d o Enter de nuevo, o haz clic en Dejar de seguir otra vez, para dejar de seguir {key} · cualquier otra tecla cancela",
+    ),
+    (
+        "tables_view.table_search_placeholder",
+        "filtrar esquema.tabla…",
+    ),
+    (
+        "tables_view.database_search_placeholder",
+        "buscar instancia o base de datos…",
+    ),
+    (
+        "tables_view.subtitle_loading",
+        "{with_inventory} con inventario · actualizando…",
+    ),
+    (
+        "tables_view.subtitle",
+        "{bases} bases · {with_inventory} con inventario",
+    ),
+    ("tables_view.title_databases", "BASES DE DATOS"),
+    (
+        "tables_view.hint_databases_states",
+        "j/k seleccionar · Enter/Espacio abrir o plegar instancia · / buscar · e estado · l leer bases",
+    ),
+    (
+        "tables_view.hint_databases",
+        "j/k seleccionar · Enter/Espacio abrir · / buscar · r actualizar · F2 tema",
+    ),
+    ("tables_view.head_database", "BASE DE DATOS"),
+    ("tables_view.head_state", "ESTADO"),
+    ("tables_view.head_tables", "TABLAS"),
+    ("tables_view.head_columns", "COLUMNAS"),
+    ("tables_view.head_updated", "ACTUALIZADO"),
+    ("tables_view.head_events", "EVENTOS"),
+    ("tables_view.head_last_event", "ÚLTIMO EVENTO"),
+    (
+        "tables_view.inventory_error",
+        "No se pudo cargar el inventario: {error}",
+    ),
+    (
+        "tables_view.followed_error",
+        "No se pudo cargar el seguimiento: {error}",
+    ),
+    (
+        "tables_view.empty_state_filter_title",
+        "Ninguna base de datos en ese estado",
+    ),
+    (
+        "tables_view.empty_state_filter_detail",
+        "Pulsa e para cambiar el filtro de estado.",
+    ),
+    (
+        "tables_view.empty_search_title",
+        "Ninguna base de datos coincide con la búsqueda",
+    ),
+    (
+        "tables_view.empty_search_detail",
+        "Borra el filtro o pulsa Esc.",
+    ),
+    ("tables_view.loading_databases", "Cargando bases de datos…"),
+    (
+        "tables_view.loading_databases_detail",
+        "Consultando el inventario de tablas de los agentes.",
+    ),
+    ("tables_view.no_databases", "Aún no hay bases de datos"),
+    (
+        "tables_view.no_databases_detail",
+        "Las bases aparecen cuando los agentes informan eventos o inventario de tablas.",
+    ),
+    ("tables_view.database_one", "base"),
+    ("tables_view.database_many", "bases"),
+    (
+        "tables_view.group_info",
+        "{bases} {noun} · {followed} seguidos",
+    ),
+    ("tables_view.no_agent", "sin agente"),
+    ("tables_view.as_of", "del {date}"),
+    (
+        "tables_view.reported_suffix",
+        " (informado: {time})",
+    ),
+    ("tables_view.read_now", "Leer bases ahora (l)"),
+    ("tables_view.back_databases", "← Bases de datos (Esc)"),
+    ("tables_view.title_tables", "TABLAS"),
+    (
+        "tables_view.tables_subtitle",
+        "{instance} / {database} · {count} tablas",
+    ),
+    (
+        "tables_view.procedures_followed",
+        "{count} procedimientos seguidos",
+    ),
+    (
+        "tables_view.kept_inventory",
+        "Inventario del {time}: la base está ahora {state}.",
+    ),
+    ("tables_view.follow_edit", "Seguir/Editar"),
+    ("tables_view.confirm_unfollow", "Confirmar dejar de seguir"),
+    ("tables_view.unfollow", "Dejar de seguir"),
+    ("tables_view.columns", "Columnas"),
+    (
+        "tables_view.tables_hint",
+        "p procedimiento · f seguir/editar · d dejar de seguir · t rango · v eventos",
+    ),
+    ("tables_view.head_schema_table", "ESQUEMA.TABLA"),
+    ("tables_view.head_native_classification", "CLASIFICACIÓN NATIVA"),
+    (
+        "tables_view.tables_inventory_error",
+        "No se pudo cargar el inventario de tablas: {error}",
+    ),
+    (
+        "tables_view.empty_tables_filter_title",
+        "Ninguna tabla coincide con el filtro",
+    ),
+    ("tables_view.loading_tables", "Cargando tablas…"),
+    (
+        "tables_view.loading_tables_detail",
+        "Consultando el inventario de esta base de datos.",
+    ),
+    (
+        "tables_view.no_tables",
+        "Sin tablas en esta base de datos",
+    ),
+    (
+        "tables_view.no_tables_detail",
+        "El agente aún no ha enviado inventario para esta base de datos.",
+    ),
+    ("tables_view.rows_duration", "FILAS Y DURACIÓN"),
+    ("tables_view.saving", "Guardando…"),
+    ("tables_view.download_script", "Descargar script (DBA)"),
+    (
+        "tables_view.row_counts_error",
+        "No se pudo cargar filas y duración: {error}",
+    ),
+    (
+        "tables_view.row_counts_loading",
+        "Cargando filas y duración…",
+    ),
+    ("tables_view.selected_table", "TABLA SELECCIONADA"),
+    (
+        "tables_view.select_table_summary",
+        "selecciona una tabla para ver su resumen",
+    ),
+    (
+        "tables_view.no_table_selected",
+        "Ninguna tabla seleccionada.",
+    ),
+    ("tables_view.label", "Etiqueta: {label}"),
+    ("tables_view.summary", "RESUMEN"),
+    (
+        "tables_view.summary_hint",
+        "t cambia el rango · resumen desde el seguimiento",
+    ),
+    (
+        "tables_view.summary_error",
+        "No se pudo cargar el resumen: {error}",
+    ),
+    ("tables_view.summary_loading", "Cargando resumen…"),
+    ("tables_view.by_action", "POR ACCIÓN"),
+    ("tables_view.by_principal", "POR PRINCIPAL"),
+    (
+        "tables_view.no_summary",
+        "Sin resumen para esta tabla.",
+    ),
+    ("tables_view.view_events", "Ver eventos"),
+    (
+        "tables_view.events_hint",
+        "v · filtra el registro por objeto",
+    ),
+    ("tables_view.followed_procedures", "PROCEDIMIENTOS SEGUIDOS"),
+    ("tables_view.procedure_followed_one", "seguido"),
+    ("tables_view.procedure_followed_many", "seguidos"),
+    (
+        "tables_view.procedures_count",
+        "{count} {noun}",
+    ),
+    (
+        "tables_view.no_procedures",
+        "Aún no hay procedimientos seguidos en esta base.",
+    ),
+    ("tables_view.kpi_executions", "ejecuciones 24 h"),
+    ("tables_view.kpi_last_activity", "última actividad"),
+    ("tables_view.kpi_accounts", "cuentas"),
+    (
+        "tables_view.loading_executions",
+        "Cargando ejecuciones…",
+    ),
+    (
+        "tables_view.no_executions",
+        "Sin ejecuciones en las últimas 24 h.",
+    ),
+    ("tables_view.latest_executions", "ÚLTIMAS EJECUCIONES"),
+    ("tables_view.view_all_events", "Ver todos los eventos"),
+    ("tables_view.follow_procedure", "SEGUIR UN PROCEDIMIENTO"),
+    ("tables_view.schema_short", "esq"),
+    ("tables_view.schema", "ESQUEMA"),
+    ("tables_view.procedure", "PROCEDIMIENTO"),
+    ("tables_view.follow", "Seguir"),
+    (
+        "tables_view.procedure_note",
+        "Las ejecuciones (EXECUTE) llegan de la auditoría general; no hay que ejecutar nada en el servidor.",
+    ),
+    ("tables_view.edit_follow", "EDITAR SEGUIMIENTO"),
+    ("tables_view.follow_table", "SEGUIR TABLA"),
+    (
+        "tables_view.follow_hint",
+        "Escribe etiqueta (máx. 64) · Enter guardar · Esc cancelar",
+    ),
+    ("tables_view.label_optional", "Etiqueta (opcional)"),
+    (
+        "tables_view.label_placeholder",
+        "etiqueta opcional…",
+    ),
+    ("tables_view.save", "Guardar"),
+    ("tables_view.cancel", "Cancelar"),
+    (
+        "tables_view.follow_buttons_hint",
+        "Enter guardar · Esc cancelar · etiqueta máx. 64 caracteres",
+    ),
+    ("tables_view.outcome_success", "éxito"),
+    ("tables_view.outcome_failed", "fallido"),
+    ("tables_view.yes", "sí"),
+    ("tables_view.no", "no"),
+    ("tables_view.head_column", "COLUMNA"),
+    ("tables_view.head_type", "TIPO"),
+    ("tables_view.head_nullable", "NULO"),
+    ("tables_view.head_computed", "COMPUTADA"),
+    ("tables_view.no_columns", "Sin columnas en el inventario."),
+    ("tables_view.no_events", "Sin eventos en este rango."),
+];
+
+pub static EN: &[(&str, &str)] = &[
+    (
+        "tables_view.pending_hint",
+        "Events come from the general SQL Server audit: DML and EXECUTE need the dml category; DDL needs the ddl category. Nothing has to be run on the server. TRUNCATE TABLE does not generate a dedicated action; index and statistics changes arrive on the table and a statement that fails before running generates no event.",
+    ),
+    ("tables_view.row_counts_toggle", "Record rows and duration"),
+    (
+        "tables_view.row_counts_cost_warning",
+        "Costs one batch event per SQL batch of this database: it includes the full statement with literal values, only sessions whose current database is this one, and includes connection and other-application batches. Adds the admin category automatically; it needs dml (the server rejects it if missing).",
+    ),
+    (
+        "tables_view.row_counts_disable_note",
+        "Disabling removes only this mark; the SQL BATCH_COMPLETED group remains until the DBA removes it.",
+    ),
+    ("tables_view.status_disabled", "Disabled"),
+    ("tables_view.status_pending", "Pending script (DBA)"),
+    ("tables_view.status_active", "Active"),
+    ("tables_view.last_batch", "Last batch: {time}"),
+    (
+        "tables_view.save_error",
+        "Could not change rows and duration: {error}",
+    ),
+    ("tables_view.inventory", "inventory"),
+    ("tables_view.no_inventory", "no inventory"),
+    ("tables_view.state_read", "read"),
+    ("tables_view.state_no_permission", "no permission"),
+    ("tables_view.state_offline", "offline"),
+    ("tables_view.state_system", "system"),
+    ("tables_view.state_error", "error"),
+    ("tables_view.state_not_reported", "not reported"),
+    (
+        "tables_view.guidance_no_permission",
+        "The agent cannot enter this database. Run the generated permissions script on the server (Instances → Scripts → agent-permissions) and then press «Read databases now».",
+    ),
+    (
+        "tables_view.guidance_offline",
+        "The database is offline in SQL Server. When it is online again, press «Read databases now».",
+    ),
+    (
+        "tables_view.guidance_system",
+        "SQL Server system database: it is not inventoried. Nothing to do.",
+    ),
+    (
+        "tables_view.guidance_error",
+        "The agent could not read it. Check the cause in Agent logs and then press «Read databases now».",
+    ),
+    (
+        "tables_view.guidance_not_reported",
+        "The agent is old and does not report database status. Update it in the Agents view.",
+    ),
+    ("tables_view.group_read", "Read"),
+    ("tables_view.group_not_readable", "Unreadable"),
+    ("tables_view.group_system", "System"),
+    ("tables_view.group_not_reported", "Not reported"),
+    ("tables_view.group_all", "All"),
+    (
+        "tables_view.missing_both_categories",
+        "The instance lacks both the dml and ddl categories: DML/EXECUTE and DDL events may not reach the audit. Configure them in Instances → Categories.",
+    ),
+    (
+        "tables_view.missing_dml_category",
+        "The instance lacks the dml category: DML and EXECUTE events may not reach the audit. Configure it in Instances → Categories.",
+    ),
+    (
+        "tables_view.missing_ddl_category",
+        "The instance lacks the ddl category: DDL events may not reach the audit. Configure it in Instances → Categories.",
+    ),
+    (
+        "tables_view.state_summary",
+        "{bases} databases · {read} read · {unreadable} unreadable · {system} system",
+    ),
+    (
+        "tables_view.state_summary_unreported",
+        " · {count} not reported",
+    ),
+    ("tables_view.coverage_not_followed", "not followed"),
+    ("tables_view.coverage_covered", "followed-covered"),
+    ("tables_view.coverage_pending", "followed-pending"),
+    (
+        "tables_view.status_line_tables",
+        "view: databases · tables of {instance} / {database} · {visible} visible · summary: {range}",
+    ),
+    (
+        "tables_view.status_line_databases",
+        "view: databases · {bases} databases in {instances} instances · summary range: {range}",
+    ),
+    (
+        "tables_view.summary_headline",
+        "{events} events · last event {last}",
+    ),
+    (
+        "tables_view.row_counts_enabling",
+        "Enabling rows and duration…",
+    ),
+    (
+        "tables_view.row_counts_disabling",
+        "Disabling rows and duration…",
+    ),
+    (
+        "tables_view.row_counts_enabled",
+        "Rows and duration enabled for {database}",
+    ),
+    (
+        "tables_view.row_counts_disabled",
+        "Rows and duration disabled for {database}; the SQL group remains until the DBA removes it",
+    ),
+    (
+        "tables_view.generating_script",
+        "Generating script for {database}…",
+    ),
+    (
+        "tables_view.save_dialog_open",
+        "A save dialog is already open",
+    ),
+    (
+        "tables_view.script_error",
+        "Could not generate the script: {message}",
+    ),
+    ("tables_view.select_table", "Select a table"),
+    (
+        "tables_view.follow_saved",
+        "Follow saved for {object}",
+    ),
+    (
+        "tables_view.confirm_unfollow_procedure",
+        "Click Stop following again to stop following {key} · Esc cancels",
+    ),
+    (
+        "tables_view.unfollowing",
+        "Stopping following {object}…",
+    ),
+    ("tables_view.unfollowed", "Stopped following {object}"),
+    (
+        "tables_view.table_not_followed",
+        "Table {key} is not followed",
+    ),
+    (
+        "tables_view.confirm_unfollow_table",
+        "Press d or Enter again, or click Stop following again, to stop following {key} · any other key cancels",
+    ),
+    (
+        "tables_view.table_search_placeholder",
+        "filter schema.table…",
+    ),
+    (
+        "tables_view.database_search_placeholder",
+        "search instance or database…",
+    ),
+    (
+        "tables_view.subtitle_loading",
+        "{with_inventory} with inventory · refreshing…",
+    ),
+    (
+        "tables_view.subtitle",
+        "{bases} databases · {with_inventory} with inventory",
+    ),
+    ("tables_view.title_databases", "DATABASES"),
+    (
+        "tables_view.hint_databases_states",
+        "j/k select · Enter/Space open or fold instance · / search · e state · l read databases",
+    ),
+    (
+        "tables_view.hint_databases",
+        "j/k select · Enter/Space open · / search · r refresh · F2 theme",
+    ),
+    ("tables_view.head_database", "DATABASE"),
+    ("tables_view.head_state", "STATUS"),
+    ("tables_view.head_tables", "TABLES"),
+    ("tables_view.head_columns", "COLUMNS"),
+    ("tables_view.head_updated", "UPDATED"),
+    ("tables_view.head_events", "EVENTS"),
+    ("tables_view.head_last_event", "LAST EVENT"),
+    (
+        "tables_view.inventory_error",
+        "Could not load inventory: {error}",
+    ),
+    (
+        "tables_view.followed_error",
+        "Could not load follows: {error}",
+    ),
+    (
+        "tables_view.empty_state_filter_title",
+        "No databases in that state",
+    ),
+    (
+        "tables_view.empty_state_filter_detail",
+        "Press e to change the state filter.",
+    ),
+    (
+        "tables_view.empty_search_title",
+        "No database matches the search",
+    ),
+    (
+        "tables_view.empty_search_detail",
+        "Clear the filter or press Esc.",
+    ),
+    ("tables_view.loading_databases", "Loading databases…"),
+    (
+        "tables_view.loading_databases_detail",
+        "Querying the agents' table inventory.",
+    ),
+    ("tables_view.no_databases", "No databases yet"),
+    (
+        "tables_view.no_databases_detail",
+        "Databases appear when agents report events or table inventory.",
+    ),
+    ("tables_view.database_one", "database"),
+    ("tables_view.database_many", "databases"),
+    (
+        "tables_view.group_info",
+        "{bases} {noun} · {followed} followed",
+    ),
+    ("tables_view.no_agent", "no agent"),
+    ("tables_view.as_of", "as of {date}"),
+    (
+        "tables_view.reported_suffix",
+        " (reported: {time})",
+    ),
+    ("tables_view.read_now", "Read databases now (l)"),
+    ("tables_view.back_databases", "← Databases (Esc)"),
+    ("tables_view.title_tables", "TABLES"),
+    (
+        "tables_view.tables_subtitle",
+        "{instance} / {database} · {count} tables",
+    ),
+    (
+        "tables_view.procedures_followed",
+        "{count} followed procedures",
+    ),
+    (
+        "tables_view.kept_inventory",
+        "Inventory from {time}: the database is now {state}.",
+    ),
+    ("tables_view.follow_edit", "Follow/Edit"),
+    ("tables_view.confirm_unfollow", "Confirm unfollow"),
+    ("tables_view.unfollow", "Stop following"),
+    ("tables_view.columns", "Columns"),
+    (
+        "tables_view.tables_hint",
+        "p procedure · f follow/edit · d stop following · t range · v events",
+    ),
+    ("tables_view.head_schema_table", "SCHEMA.TABLE"),
+    ("tables_view.head_native_classification", "NATIVE CLASSIFICATION"),
+    (
+        "tables_view.tables_inventory_error",
+        "Could not load table inventory: {error}",
+    ),
+    (
+        "tables_view.empty_tables_filter_title",
+        "No table matches the filter",
+    ),
+    ("tables_view.loading_tables", "Loading tables…"),
+    (
+        "tables_view.loading_tables_detail",
+        "Querying this database's inventory.",
+    ),
+    (
+        "tables_view.no_tables",
+        "No tables in this database",
+    ),
+    (
+        "tables_view.no_tables_detail",
+        "The agent has not sent inventory for this database yet.",
+    ),
+    ("tables_view.rows_duration", "ROWS AND DURATION"),
+    ("tables_view.saving", "Saving…"),
+    ("tables_view.download_script", "Download script (DBA)"),
+    (
+        "tables_view.row_counts_error",
+        "Could not load rows and duration: {error}",
+    ),
+    (
+        "tables_view.row_counts_loading",
+        "Loading rows and duration…",
+    ),
+    ("tables_view.selected_table", "SELECTED TABLE"),
+    (
+        "tables_view.select_table_summary",
+        "select a table to see its summary",
+    ),
+    (
+        "tables_view.no_table_selected",
+        "No table selected.",
+    ),
+    ("tables_view.label", "Label: {label}"),
+    ("tables_view.summary", "SUMMARY"),
+    (
+        "tables_view.summary_hint",
+        "t changes range · summary from follow",
+    ),
+    (
+        "tables_view.summary_error",
+        "Could not load summary: {error}",
+    ),
+    ("tables_view.summary_loading", "Loading summary…"),
+    ("tables_view.by_action", "BY ACTION"),
+    ("tables_view.by_principal", "BY PRINCIPAL"),
+    (
+        "tables_view.no_summary",
+        "No summary for this table.",
+    ),
+    ("tables_view.view_events", "View events"),
+    (
+        "tables_view.events_hint",
+        "v · filters the log by object",
+    ),
+    ("tables_view.followed_procedures", "FOLLOWED PROCEDURES"),
+    ("tables_view.procedure_followed_one", "followed"),
+    ("tables_view.procedure_followed_many", "followed"),
+    (
+        "tables_view.procedures_count",
+        "{count} {noun}",
+    ),
+    (
+        "tables_view.no_procedures",
+        "No followed procedures in this database yet.",
+    ),
+    ("tables_view.kpi_executions", "executions 24 h"),
+    ("tables_view.kpi_last_activity", "last activity"),
+    ("tables_view.kpi_accounts", "accounts"),
+    (
+        "tables_view.loading_executions",
+        "Loading executions…",
+    ),
+    (
+        "tables_view.no_executions",
+        "No executions in the last 24 h.",
+    ),
+    ("tables_view.latest_executions", "LATEST EXECUTIONS"),
+    ("tables_view.view_all_events", "View all events"),
+    ("tables_view.follow_procedure", "FOLLOW A PROCEDURE"),
+    ("tables_view.schema_short", "schema"),
+    ("tables_view.schema", "SCHEMA"),
+    ("tables_view.procedure", "PROCEDURE"),
+    ("tables_view.follow", "Follow"),
+    (
+        "tables_view.procedure_note",
+        "Executions (EXECUTE) come from the general audit; nothing has to be run on the server.",
+    ),
+    ("tables_view.edit_follow", "EDIT FOLLOW"),
+    ("tables_view.follow_table", "FOLLOW TABLE"),
+    (
+        "tables_view.follow_hint",
+        "Type a label (max. 64) · Enter saves · Esc cancels",
+    ),
+    ("tables_view.label_optional", "Label (optional)"),
+    (
+        "tables_view.label_placeholder",
+        "optional label…",
+    ),
+    ("tables_view.save", "Save"),
+    ("tables_view.cancel", "Cancel"),
+    (
+        "tables_view.follow_buttons_hint",
+        "Enter saves · Esc cancels · label max. 64 characters",
+    ),
+    ("tables_view.outcome_success", "success"),
+    ("tables_view.outcome_failed", "failed"),
+    ("tables_view.yes", "yes"),
+    ("tables_view.no", "no"),
+    ("tables_view.head_column", "COLUMN"),
+    ("tables_view.head_type", "TYPE"),
+    ("tables_view.head_nullable", "NULLABLE"),
+    ("tables_view.head_computed", "COMPUTED"),
+    ("tables_view.no_columns", "No columns in inventory."),
+    ("tables_view.no_events", "No events in this range."),
+];

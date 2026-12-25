@@ -45,9 +45,12 @@ impl ArchiveState {
             generation: 0,
             enabled: false,
             form: MiniForm::new(vec![
-                MiniField::text("Carpeta de destino", ""),
-                MiniField::text("Desde (AAAA-MM-DD)", ""),
-                MiniField::text("Hasta (AAAA-MM-DD)", ""),
+                MiniField::text(
+                    i18n::t("archive_view.field_destination"),
+                    "",
+                ),
+                MiniField::text(i18n::t("archive_view.field_from"), ""),
+                MiniField::text(i18n::t("archive_view.field_to"), ""),
             ]),
             focused: false,
             saving: false,
@@ -223,8 +226,10 @@ impl ControlPlane {
                         state.enabled = settings.enabled;
                         state.form.fields[DESTINATION].set_value(settings.destination.clone());
                         state.settings = Some(settings);
-                        state.message =
-                            Some((true, "Configuración del archivo guardada.".to_string()));
+                        state.message = Some((
+                            true,
+                            i18n::t("archive_view.saved").to_string(),
+                        ));
                     }
                     // The server's text says why the destination was refused.
                     Err(error) => state.message = Some((false, error)),
@@ -314,7 +319,10 @@ impl ControlPlane {
                 this.archive.key_busy = false;
                 match result {
                     Ok(path) => this.set_notice(
-                        format!("Clave pública guardada: {}", path.display()),
+                        i18n::t_fmt(
+                            "archive_view.key_saved",
+                            &[("path", &path.display().to_string())],
+                        ),
                         theme().success,
                         cx,
                     ),
@@ -403,7 +411,7 @@ impl ControlPlane {
                 if result.is_err() {
                     let _ = this.update(cx, |this, cx| {
                         this.transient_notice(
-                            "No se pudo cerrar la sesión del archivo; caduca sola a los 30 minutos.",
+                            i18n::t("archive_view.close_session_failed"),
                             theme().warn,
                             cx,
                         );
@@ -422,7 +430,7 @@ impl ControlPlane {
         }
         self.archive.consult.clear();
         self.transient_notice(
-            "La sesión del archivo caducó o se cerró. Se muestran de nuevo los datos en vivo.",
+            i18n::t("archive_view.session_expired"),
             theme().warn,
             cx,
         );
@@ -464,14 +472,18 @@ impl ControlPlane {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme().warn))
                         .whitespace_normal()
-                        .child(format!(
-                            "{} · No son eventos en vivo; los filtros aplican solo al archivo.",
-                            session.banner()
+                        .child(i18n::t_fmt(
+                            "archive_view.banner_note",
+                            &[("banner", &session.banner())],
                         )),
                 )
                 .child(
-                    action_button("archived-exit", "Salir de la vista archivada", theme().text)
-                        .on_click(cx.listener(|this, _, _, cx| this.exit_archived_mode(cx))),
+                    action_button(
+                        "archived-exit",
+                        i18n::t("archive_view.leave_archived"),
+                        theme().text,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.exit_archived_mode(cx))),
                 ),
         )
     }
@@ -479,11 +491,11 @@ impl ControlPlane {
     pub(super) fn render_archive_section(&self, cx: &mut Context<Self>) -> Div {
         let state = &self.archive;
         let hint = if state.loading {
-            "actualizando…"
+            i18n::t("archive_view.hint_loading")
         } else {
-            "días fuera de la ventana en caliente, firmados y fuera de SQLite"
+            i18n::t("archive_view.hint")
         };
-        let mut section = dash_section("ARCHIVO", hint.to_string());
+        let mut section = dash_section(i18n::t("archive_view.title"), hint.to_string());
         let note = |text: &str| {
             div()
                 .pt(px(4.0))
@@ -502,7 +514,10 @@ impl ControlPlane {
         };
         if let Some(error) = &state.load_error {
             section = section.child(status_line(
-                format!("No se pudo cargar la configuración del archivo: {error} · r reintenta"),
+                i18n::t_fmt(
+                    "archive_view.load_error",
+                    &[("error", error)],
+                ),
                 theme().danger,
             ));
         }
@@ -511,7 +526,7 @@ impl ControlPlane {
                 section
             } else {
                 section.child(status_line(
-                    "Cargando configuración del archivo…".to_string(),
+                    i18n::t("archive_view.loading").to_string(),
                     theme().muted,
                 ))
             };
@@ -528,10 +543,19 @@ impl ControlPlane {
                     .child(
                         action_button(
                             "archive-enabled",
-                            format!(
-                                "{} Archivo en frío {}",
-                                if enabled { "[x]" } else { "[ ]" },
-                                if enabled { "activado" } else { "desactivado" }
+                            i18n::t_fmt(
+                                "archive_view.toggle",
+                                &[
+                                    ("mark", if enabled { "[x]" } else { "[ ]" }),
+                                    (
+                                        "state",
+                                        if enabled {
+                                            i18n::t("archive_view.state_enabled")
+                                        } else {
+                                            i18n::t("archive_view.state_disabled")
+                                        },
+                                    ),
+                                ],
                             ),
                             if enabled {
                                 theme().success
@@ -556,18 +580,16 @@ impl ControlPlane {
                             self.can_mutate(),
                             "archive-save",
                             if state.saving {
-                                "Guardando…"
+                                i18n::t("archive_view.saving")
                             } else {
-                                "Guardar"
+                                i18n::t("archive_view.save")
                             },
                             theme().success,
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.archive_save(cx))),
                     ),
             )
-            .child(note(
-                "Ruta local absoluta o recurso UNC (D:\\Archivo o \\\\servidor\\recurso\\auditoria). controld la comprueba escribiendo, leyendo y borrando un archivo pequeño con la cuenta del servicio. Los días anteriores a los «días en caliente» se archivan antes de borrarse de SQLite.",
-            ));
+            .child(note(i18n::t("archive_view.destination_note")));
         if let Some((ok, text)) = &state.message {
             section = section.child(status_line(
                 text.clone(),
@@ -593,22 +615,18 @@ impl ControlPlane {
                         action_button(
                             "archive-download-key",
                             if state.key_busy {
-                                "Descargando…"
+                                i18n::t("archive_view.downloading")
                             } else {
-                                "Descargar clave pública"
+                                i18n::t("archive_view.download_key")
                             },
                             theme().accent,
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.archive_download_key(cx))),
                     ),
             )
-            .child(note(
-                "Los auditores verifican las firmas de los manifiestos con esta clave pública Ed25519 (PEM).",
-            ));
+            .child(note(i18n::t("archive_view.key_note")));
         if settings.key_error.as_deref().is_some_and(|e| !e.is_empty()) {
-            section = section.child(note(
-                "Restaura el archive-signing.key.enc original y la clave maestra; no se puede firmar hasta entonces.",
-            ));
+            section = section.child(note(i18n::t("archive_view.key_restore_note")));
         }
 
         section = section.child(self.render_archive_days(cx));
@@ -622,7 +640,7 @@ impl ControlPlane {
                 .text_size(px(10.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(theme().faint))
-                .child("DÍAS ARCHIVADOS (UTC)"),
+                .child(i18n::t("archive_view.days_title")),
         );
         if let Some(error) = &state.days_error {
             block = block.child(
@@ -630,8 +648,9 @@ impl ControlPlane {
                     .text_size(px(11.0))
                     .text_color(rgb(theme().danger))
                     .whitespace_normal()
-                    .child(format!(
-                        "No se pudieron cargar los días archivados: {error}"
+                    .child(i18n::t_fmt(
+                        "archive_view.days_error",
+                        &[("error", error)],
                     )),
             );
         }
@@ -639,7 +658,7 @@ impl ControlPlane {
             return block;
         };
         if days.items.is_empty() {
-            return block.child(dash_empty("Aún no hay días archivados."));
+            return block.child(dash_empty(i18n::t("archive_view.days_empty")));
         }
         let mut previous_day = "";
         for (index, item) in days.items.iter().enumerate() {
@@ -695,7 +714,11 @@ impl ControlPlane {
                     gated_button(
                         self.can_mutate(),
                         SharedString::from(format!("archive-verify-{index}")),
-                        if busy { "Verificando…" } else { "Verificar" },
+                        if busy {
+                            i18n::t("archive_view.verifying")
+                        } else {
+                            i18n::t("archive_view.verify")
+                        },
                         theme().accent,
                     )
                     .on_click(
@@ -708,7 +731,10 @@ impl ControlPlane {
                     .text_size(px(10.0))
                     .text_color(rgb(theme().faint))
                     .whitespace_normal()
-                    .child(format!("ubicación: {}", row.location)),
+                    .child(i18n::t_fmt(
+                        "archive_view.location",
+                        &[("location", &row.location)],
+                    )),
             );
             let next_day = days.items.get(index + 1).map(|next| next.day.as_str());
             if next_day != Some(item.day.as_str()) {
@@ -718,14 +744,14 @@ impl ControlPlane {
         let total = days.total.max(0) as usize;
         let from = state.days_offset + 1;
         let to = (state.days_offset + days.items.len()).min(total);
-        let prev = pager_button("archive-prev", "‹ Anterior", state.days_offset > 0);
+        let prev = pager_button("archive-prev", i18n::t("archive_view.prev"), state.days_offset > 0);
         let prev = if state.days_offset > 0 {
             prev.on_click(cx.listener(|this, _, _, cx| this.archive_page(false, cx)))
         } else {
             prev
         };
         let has_next = state.days_offset + model::DAYS_PAGE < total;
-        let next = pager_button("archive-next", "Siguiente ›", has_next);
+        let next = pager_button("archive-next", i18n::t("archive_view.next"), has_next);
         let next = if has_next {
             next.on_click(cx.listener(|this, _, _, cx| this.archive_page(true, cx)))
         } else {
@@ -741,7 +767,14 @@ impl ControlPlane {
                     div()
                         .text_size(px(11.0))
                         .text_color(rgb(theme().muted))
-                        .child(format!("{from}–{to} de {total}")),
+                        .child(i18n::t_fmt(
+                            "archive_view.range_of",
+                            &[
+                                ("from", &from.to_string()),
+                                ("to", &to.to_string()),
+                                ("total", &total.to_string()),
+                            ],
+                        )),
                 )
                 .child(prev)
                 .child(next),
@@ -758,7 +791,10 @@ impl ControlPlane {
                         .text_size(px(11.0))
                         .text_color(rgb(theme().danger))
                         .whitespace_normal()
-                        .child(format!("No se pudo verificar {day}: {error}")),
+                        .child(i18n::t_fmt(
+                            "archive_view.verify_failed",
+                            &[("day", day), ("error", error)],
+                        )),
                 );
             }
             Ok(result) => {
@@ -796,7 +832,7 @@ impl ControlPlane {
                 .text_size(px(10.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(theme().faint))
-                .child("CONSULTAR DÍAS ARCHIVADOS (UTC)"),
+                .child(i18n::t("archive_view.consult_title")),
         );
         block = block.child(
             div()
@@ -814,9 +850,9 @@ impl ControlPlane {
                         self.can_mutate(),
                         "archive-consult",
                         if state.consult.creating {
-                            "Cargando…"
+                            i18n::t("archive_view.loading_short")
                         } else {
-                            "Consultar"
+                            i18n::t("archive_view.consult")
                         },
                         theme().accent,
                     )
@@ -848,11 +884,19 @@ impl ControlPlane {
                             .child(session.banner()),
                     )
                     .child(
-                        action_button("archive-open", "Abrir registro archivado", theme().accent)
+                        action_button(
+                            "archive-open",
+                            i18n::t("archive_view.open_archived"),
+                            theme().accent,
+                        )
                             .on_click(cx.listener(|this, _, _, cx| this.open_archived_audit(cx))),
                     )
                     .child(
-                        action_button("archive-close", "Cerrar sesión", theme().text)
+                        action_button(
+                            "archive-close",
+                            i18n::t("archive_view.close_session"),
+                            theme().text,
+                        )
                             .on_click(cx.listener(|this, _, _, cx| this.exit_archived_mode(cx))),
                     ),
             );
@@ -863,7 +907,7 @@ impl ControlPlane {
                 .text_size(px(10.5))
                 .text_color(rgb(theme().faint))
                 .whitespace_normal()
-                .child("Carga los días elegidos (máximo 31) en solo lectura en una base temporal y abre el registro de auditoría sobre ellos. Los datos en vivo no cambian; la sesión caduca a los 30 minutos sin uso."),
+                .child(i18n::t("archive_view.consult_note")),
         )
     }
 
@@ -879,7 +923,7 @@ impl ControlPlane {
     fn archive_input(&self, index: usize, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let active = self.archive.focused && self.archive.form.active == index;
         let placeholder = if index == DESTINATION {
-            "D:\\ArchivoAuditoria"
+            i18n::t("archive_view.dest_placeholder")
         } else {
             "2026-01-31"
         };

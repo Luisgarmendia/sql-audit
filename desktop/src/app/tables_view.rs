@@ -9,12 +9,20 @@ use crate::api::{
 use crate::text_edit::EditState;
 use std::collections::{BTreeMap, HashSet};
 
-pub(super) const PENDING_HINT: &str = "Los eventos salen de la auditoría general de SQL Server: DML y EXECUTE necesitan la categoría dml; DDL necesita la categoría ddl. No hay que ejecutar ningún script en el servidor. TRUNCATE TABLE no genera una acción dedicada; los cambios de índices y estadísticas llegan sobre la tabla y una sentencia que falla antes de ejecutarse no genera evento.";
+pub(super) fn pending_hint() -> &'static str {
+    i18n::t("tables_view.pending_hint")
+}
 pub(super) const PROCEDURE_EVENTS_LIMIT: usize = 500;
 
-pub(super) const ROW_COUNTS_TOGGLE_LABEL: &str = "Registrar filas y duración";
-pub(super) const ROW_COUNTS_COST_WARNING: &str = "Cuesta un evento de lote por cada lote SQL de esta base: incluye la sentencia completa con los valores literales, solo sesiones cuya base actual es esta, e incluye lotes de conexión y de otras aplicaciones. Añade la categoría admin automáticamente; necesita dml (si falta, el servidor lo rechaza).";
-pub(super) const ROW_COUNTS_DISABLE_NOTE: &str = "Al desactivar se quita solo esta marca; el grupo SQL BATCH_COMPLETED permanece hasta que el DBA lo quite.";
+pub(super) fn row_counts_toggle_label() -> &'static str {
+    i18n::t("tables_view.row_counts_toggle")
+}
+pub(super) fn row_counts_cost_warning() -> &'static str {
+    i18n::t("tables_view.row_counts_cost_warning")
+}
+pub(super) fn row_counts_disable_note() -> &'static str {
+    i18n::t("tables_view.row_counts_disable_note")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RowCountsStatus {
@@ -33,9 +41,9 @@ pub(super) fn row_counts_status(item: Option<&RowCountDatabase>) -> RowCountsSta
 
 pub(super) fn row_counts_status_label(status: RowCountsStatus) -> &'static str {
     match status {
-        RowCountsStatus::Disabled => "Desactivado",
-        RowCountsStatus::Pending => "Pendiente de script (DBA)",
-        RowCountsStatus::Active => "Activo",
+        RowCountsStatus::Disabled => i18n::t("tables_view.status_disabled"),
+        RowCountsStatus::Pending => i18n::t("tables_view.status_pending"),
+        RowCountsStatus::Active => i18n::t("tables_view.status_active"),
     }
 }
 
@@ -55,11 +63,14 @@ pub(super) fn row_counts_last_batch_line(
         return None;
     }
     let at = item.last_batch_at.as_deref()?;
-    Some(format!("Último lote: {}", format::format_relative(at, now)))
+    Some(i18n::t_fmt(
+        "tables_view.last_batch",
+        &[("time", &format::format_relative(at, now))],
+    ))
 }
 
 pub(super) fn row_counts_save_error_text(error: &str) -> String {
-    format!("No se pudo cambiar filas y duración: {error}")
+    i18n::t_fmt("tables_view.save_error", &[("error", error)])
 }
 
 pub(super) fn row_count_for<'a>(
@@ -128,9 +139,9 @@ impl DatabaseRow {
             self.instance_id,
             self.database_name,
             if self.in_inventory {
-                "inventario"
+                i18n::t("tables_view.inventory")
             } else {
-                "sin inventario"
+                i18n::t("tables_view.no_inventory")
             }
         );
         matches_filter(&haystack, filter)
@@ -200,23 +211,23 @@ impl DatabaseState {
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Read => "leída",
-            Self::NoPermission => "sin permiso",
-            Self::Offline => "fuera de línea",
-            Self::System => "de sistema",
-            Self::Error => "con error",
-            Self::NotReported => "sin informar",
+            Self::Read => i18n::t("tables_view.state_read"),
+            Self::NoPermission => i18n::t("tables_view.state_no_permission"),
+            Self::Offline => i18n::t("tables_view.state_offline"),
+            Self::System => i18n::t("tables_view.state_system"),
+            Self::Error => i18n::t("tables_view.state_error"),
+            Self::NotReported => i18n::t("tables_view.state_not_reported"),
         }
     }
 
     pub(super) fn guidance(self) -> &'static str {
         match self {
             Self::Read => "",
-            Self::NoPermission => "El agente no puede entrar en esta base. Ejecuta en el servidor el script de permisos generado (Instancias → Scripts → agent-permissions) y después pulsa «Leer bases ahora».",
-            Self::Offline => "La base está fuera de línea en SQL Server. Cuando vuelva a estar en línea, pulsa «Leer bases ahora».",
-            Self::System => "Base de sistema de SQL Server: no se inventaría. No hay que hacer nada.",
-            Self::Error => "El agente no pudo leerla. Mira la causa en Registros de agentes y después pulsa «Leer bases ahora».",
-            Self::NotReported => "El agente es antiguo y no informa del estado de las bases. Actualízalo en la vista Agentes.",
+            Self::NoPermission => i18n::t("tables_view.guidance_no_permission"),
+            Self::Offline => i18n::t("tables_view.guidance_offline"),
+            Self::System => i18n::t("tables_view.guidance_system"),
+            Self::Error => i18n::t("tables_view.guidance_error"),
+            Self::NotReported => i18n::t("tables_view.guidance_not_reported"),
         }
     }
 
@@ -236,10 +247,10 @@ impl StateGroup {
 
     fn chip(self) -> &'static str {
         match self {
-            Self::Read => "Leídas",
-            Self::NotReadable => "No legibles",
-            Self::System => "Sistema",
-            Self::NotReported => "Sin informar",
+            Self::Read => i18n::t("tables_view.group_read"),
+            Self::NotReadable => i18n::t("tables_view.group_not_readable"),
+            Self::System => i18n::t("tables_view.group_system"),
+            Self::NotReported => i18n::t("tables_view.group_not_reported"),
         }
     }
 
@@ -310,13 +321,13 @@ pub(super) fn category_notice(categories: &[String]) -> Option<String> {
     match (has("dml"), has("ddl")) {
         (true, true) => None,
         (false, false) => Some(
-            "La instancia no tiene las categorías dml ni ddl: los eventos DML/EXECUTE y DDL pueden no llegar a la auditoría. Configúralas en Instancias → Categorías.".to_string(),
+            i18n::t("tables_view.missing_both_categories").to_string(),
         ),
         (false, true) => Some(
-            "La instancia no tiene la categoría dml: los eventos DML y EXECUTE pueden no llegar a la auditoría. Configúrala en Instancias → Categorías.".to_string(),
+            i18n::t("tables_view.missing_dml_category").to_string(),
         ),
         (true, false) => Some(
-            "La instancia no tiene la categoría ddl: los eventos DDL pueden no llegar a la auditoría. Configúrala en Instancias → Categorías.".to_string(),
+            i18n::t("tables_view.missing_ddl_category").to_string(),
         ),
     }
 }
@@ -325,16 +336,21 @@ pub(super) fn category_notice(categories: &[String]) -> Option<String> {
 pub(super) fn state_summary(rows: &[DatabaseRow]) -> Option<String> {
     rows.iter().find_map(DatabaseRow::state)?;
     let count = |group| rows.iter().filter(|row| row.in_group(group)).count();
-    let mut summary = format!(
-        "{} bases · {} leídas · {} no legibles · {} de sistema",
-        rows.len(),
-        count(StateGroup::Read),
-        count(StateGroup::NotReadable),
-        count(StateGroup::System),
+    let mut summary = i18n::t_fmt(
+        "tables_view.state_summary",
+        &[
+            ("bases", &rows.len().to_string()),
+            ("read", &count(StateGroup::Read).to_string()),
+            ("unreadable", &count(StateGroup::NotReadable).to_string()),
+            ("system", &count(StateGroup::System).to_string()),
+        ],
     );
     let unreported = count(StateGroup::NotReported);
     if unreported > 0 {
-        summary.push_str(&format!(" · {unreported} sin informar"));
+        summary.push_str(&i18n::t_fmt(
+            "tables_view.state_summary_unreported",
+            &[("count", &unreported.to_string())],
+        ));
     }
     Some(summary)
 }
@@ -411,9 +427,9 @@ pub(super) enum TableCoverage {
 impl TableCoverage {
     pub(super) fn label(self) -> &'static str {
         match self {
-            TableCoverage::NotFollowed => "no seguida",
-            TableCoverage::Covered => "seguida-cubierta",
-            TableCoverage::Pending => "seguida-pendiente",
+            TableCoverage::NotFollowed => i18n::t("tables_view.coverage_not_followed"),
+            TableCoverage::Covered => i18n::t("tables_view.coverage_covered"),
+            TableCoverage::Pending => i18n::t("tables_view.coverage_pending"),
         }
     }
 }
@@ -1189,21 +1205,25 @@ impl TablesState {
 
     pub(super) fn status_line(&self, event_databases: &[Database]) -> String {
         if let Some(database) = &self.open_database {
-            format!(
-                "vista: bases de datos · tablas de {} / {} · {} visibles · resumen: {}",
-                database.instance_id,
-                database.database_name,
-                self.visible_tables().len(),
-                self.summary_range.key()
+            i18n::t_fmt(
+                "tables_view.status_line_tables",
+                &[
+                    ("instance", &database.instance_id),
+                    ("database", &database.database_name),
+                    ("visible", &self.visible_tables().len().to_string()),
+                    ("range", self.summary_range.key()),
+                ],
             )
         } else {
             let groups = self.visible_database_groups(event_databases);
             let bases: usize = groups.iter().map(|group| group.rows.len()).sum();
-            format!(
-                "vista: bases de datos · {} bases en {} instancias · rango resumen: {}",
-                bases,
-                groups.len(),
-                self.summary_range.key()
+            i18n::t_fmt(
+                "tables_view.status_line_databases",
+                &[
+                    ("bases", &bases.to_string()),
+                    ("instances", &groups.len().to_string()),
+                    ("range", self.summary_range.key()),
+                ],
             )
         }
     }
@@ -1216,10 +1236,12 @@ pub(super) fn summary_headline(summary: &TableSummary, now: DateTime<Utc>) -> St
         .filter(|value| !value.is_empty())
         .map(|value| format::format_relative(value, now))
         .unwrap_or_else(|| "—".to_string());
-    format!(
-        "{} eventos · último evento {}",
-        format::format_count(summary.events),
-        last
+    i18n::t_fmt(
+        "tables_view.summary_headline",
+        &[
+            ("events", &format::format_count(summary.events)),
+            ("last", &last),
+        ],
     )
 }
 
@@ -1460,9 +1482,9 @@ impl ControlPlane {
         self.tables.row_counts_save_error = None;
         self.set_notice(
             if enabled {
-                "Activando filas y duración…"
+                i18n::t("tables_view.row_counts_enabling")
             } else {
-                "Desactivando filas y duración…"
+                i18n::t("tables_view.row_counts_disabling")
             },
             theme().accent,
             cx,
@@ -1502,18 +1524,18 @@ impl ControlPlane {
                         this.tables.row_counts_save_error = None;
                         if response.item.enabled {
                             this.set_notice(
-                                format!(
-                                    "Filas y duración activadas para {}",
-                                    response.item.database_name
+                                i18n::t_fmt(
+                                    "tables_view.row_counts_enabled",
+                                    &[("database", &response.item.database_name)],
                                 ),
                                 theme().success,
                                 cx,
                             );
                         } else {
                             this.set_notice(
-                                format!(
-                                    "Filas y duración desactivadas para {}; el grupo SQL permanece hasta que el DBA lo quite",
-                                    response.item.database_name
+                                i18n::t_fmt(
+                                    "tables_view.row_counts_disabled",
+                                    &[("database", &response.item.database_name)],
                                 ),
                                 theme().warn,
                                 cx,
@@ -1550,7 +1572,10 @@ impl ControlPlane {
         let filename =
             crate::scripts::script_filename(&instance_id, &format!("row-counts-{database_name}"));
         self.set_notice(
-            format!("Generando script para {database_name}…"),
+            i18n::t_fmt(
+                "tables_view.generating_script",
+                &[("database", &database_name)],
+            ),
             theme().accent,
             cx,
         );
@@ -1572,7 +1597,11 @@ impl ControlPlane {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(text) => {
                     if this.save_dialog_open {
-                        this.set_notice("Ya hay un diálogo de guardado abierto", theme().warn, cx);
+                        this.set_notice(
+                            i18n::t("tables_view.save_dialog_open"),
+                            theme().warn,
+                            cx,
+                        );
                     } else {
                         this.open_save_chooser(filename.clone(), PendingSave::Script { text }, cx);
                     }
@@ -1582,7 +1611,10 @@ impl ControlPlane {
                     cx.notify();
                 }
                 Err(message) => this.set_notice(
-                    format!("No se pudo generar el script: {message}"),
+                    i18n::t_fmt(
+                        "tables_view.script_error",
+                        &[("message", &message)],
+                    ),
                     theme().danger,
                     cx,
                 ),
@@ -1944,7 +1976,7 @@ impl ControlPlane {
             return;
         }
         if !self.tables.open_follow_form() {
-            self.transient_notice("Selecciona una tabla", theme().warn, cx);
+            self.transient_notice(i18n::t("tables_view.select_table"), theme().warn, cx);
             return;
         }
         self.notice = None;
@@ -2212,7 +2244,10 @@ impl ControlPlane {
                 Ok(()) => {
                     this.tables.follow_form = None;
                     this.set_notice(
-                        format!("Seguimiento guardado para {schema_name}.{table_name}"),
+                        i18n::t_fmt(
+                            "tables_view.follow_saved",
+                            &[("object", &format!("{schema_name}.{table_name}"))],
+                        ),
                         theme().success,
                         cx,
                     );
@@ -2277,7 +2312,13 @@ impl ControlPlane {
                 Ok(()) => {
                     this.tables.procedure_form.reset_after_save();
                     this.set_notice(
-                        format!("Seguimiento guardado para {schema_name}.{procedure_name}"),
+                        i18n::t_fmt(
+                            "tables_view.follow_saved",
+                            &[(
+                                "object",
+                                &format!("{schema_name}.{procedure_name}"),
+                            )],
+                        ),
                         theme().success,
                         cx,
                     );
@@ -2305,8 +2346,9 @@ impl ControlPlane {
         if self.tables.confirm_unfollow_procedure.as_deref() != Some(key.as_str()) {
             self.tables.confirm_unfollow_procedure = Some(key.clone());
             self.set_notice(
-                format!(
-                    "Haz clic en Dejar de seguir otra vez para dejar de seguir {key} · Esc cancela"
+                i18n::t_fmt(
+                    "tables_view.confirm_unfollow_procedure",
+                    &[("key", &key)],
                 ),
                 theme().warn,
                 cx,
@@ -2321,8 +2363,9 @@ impl ControlPlane {
         let database_name = database.database_name;
         let schema_name = procedure.schema_name;
         let table_name = procedure.table_name;
+        let object = format!("{schema_name}.{table_name}");
         self.run_action(
-            format!("Dejando de seguir {schema_name}.{table_name}…"),
+            i18n::t_fmt("tables_view.unfollowing", &[("object", &object)]),
             move |base, token, tls| {
                 api::delete_followed_table(
                     base,
@@ -2333,7 +2376,7 @@ impl ControlPlane {
                     &schema_name,
                     &table_name,
                 )
-                .map(|_| format!("Dejado de seguir {schema_name}.{table_name}"))
+                .map(|_| i18n::t_fmt("tables_view.unfollowed", &[("object", &object)]))
             },
             cx,
         );
@@ -2348,14 +2391,19 @@ impl ControlPlane {
         };
         let key = table_key(&table);
         if table.followed.is_none() {
-            self.transient_notice(format!("La tabla {key} no está seguida"), theme().warn, cx);
+            self.transient_notice(
+                i18n::t_fmt("tables_view.table_not_followed", &[("key", &key)]),
+                theme().warn,
+                cx,
+            );
             return;
         }
         if self.tables.confirm_unfollow.as_deref() != Some(key.as_str()) {
             self.tables.confirm_unfollow = Some(key.clone());
             self.set_notice(
-                format!(
-                    "Pulsa d o Enter de nuevo, o haz clic en Dejar de seguir otra vez, para dejar de seguir {key} · cualquier otra tecla cancela"
+                i18n::t_fmt(
+                    "tables_view.confirm_unfollow_table",
+                    &[("key", &key)],
                 ),
                 theme().warn,
                 cx,
@@ -2377,8 +2425,9 @@ impl ControlPlane {
         let table_name = table.table_name.clone();
         let instance_id = database.instance_id.clone();
         let database_name = database.database_name.clone();
+        let object = format!("{schema_name}.{table_name}");
         self.run_action(
-            format!("Dejando de seguir {schema_name}.{table_name}…"),
+            i18n::t_fmt("tables_view.unfollowing", &[("object", &object)]),
             move |base, token, tls| {
                 api::delete_followed_table(
                     base,
@@ -2389,7 +2438,7 @@ impl ControlPlane {
                     &schema_name,
                     &table_name,
                 )
-                .map(|_| format!("Dejado de seguir {schema_name}.{table_name}"))
+                .map(|_| i18n::t_fmt("tables_view.unfollowed", &[("object", &object)]))
             },
             cx,
         );
@@ -2454,9 +2503,9 @@ impl ControlPlane {
             FieldId::DatabaseSearch
         };
         let placeholder = if table_mode {
-            "filtrar esquema.tabla…"
+            i18n::t("tables_view.table_search_placeholder")
         } else {
-            "buscar instancia o base de datos…"
+            i18n::t("tables_view.database_search_placeholder")
         };
         let id = if table_mode {
             "tables-search"
@@ -2497,18 +2546,25 @@ impl ControlPlane {
         let has_states = states.is_some();
         let subtitle = match states {
             Some(summary) => summary,
-            None if self.tables.inventory_loading => {
-                format!("{with_inventory} con inventario · actualizando…")
-            }
-            None => format!("{} bases · {with_inventory} con inventario", rows.len()),
+            None if self.tables.inventory_loading => i18n::t_fmt(
+                "tables_view.subtitle_loading",
+                &[("with_inventory", &with_inventory.to_string())],
+            ),
+            None => i18n::t_fmt(
+                "tables_view.subtitle",
+                &[
+                    ("bases", &rows.len().to_string()),
+                    ("with_inventory", &with_inventory.to_string()),
+                ],
+            ),
         };
         let header = view_header(
-            "BASES DE DATOS",
+            i18n::t("tables_view.title_databases"),
             subtitle,
             if has_states {
-                "j/k seleccionar · Enter/Espacio abrir o plegar instancia · / buscar · e estado · l leer bases"
+                i18n::t("tables_view.hint_databases_states")
             } else {
-                "j/k seleccionar · Enter/Espacio abrir · / buscar · r actualizar · F2 tema"
+                i18n::t("tables_view.hint_databases")
             },
         );
         let search_row = div()
@@ -2525,16 +2581,16 @@ impl ControlPlane {
         } else {
             (120.0, 80.0, 110.0, 80.0, 110.0)
         };
-        let mut head = vec![("BASE DE DATOS", None)];
+        let mut head = vec![(i18n::t("tables_view.head_database"), None)];
         if has_states {
-            head.push(("ESTADO", Some(W_DATABASE_STATE)));
+            head.push((i18n::t("tables_view.head_state"), Some(W_DATABASE_STATE)));
         }
         head.extend([
-            ("TABLAS", Some(tables_w)),
-            ("COLUMNAS", Some(columns_w)),
-            ("ACTUALIZADO", Some(updated_w)),
-            ("EVENTOS", Some(events_w)),
-            ("ÚLTIMO EVENTO", Some(last_w)),
+            (i18n::t("tables_view.head_tables"), Some(tables_w)),
+            (i18n::t("tables_view.head_columns"), Some(columns_w)),
+            (i18n::t("tables_view.head_updated"), Some(updated_w)),
+            (i18n::t("tables_view.head_events"), Some(events_w)),
+            (i18n::t("tables_view.head_last_event"), Some(last_w)),
         ]);
         let table_head = table_head(&head);
         let selected = if entries.is_empty() {
@@ -2550,7 +2606,10 @@ impl ControlPlane {
                     .text_size(px(11.0))
                     .text_color(rgb(theme().danger))
                     .whitespace_normal()
-                    .child(format!("No se pudo cargar el inventario: {error}"))
+                    .child(i18n::t_fmt(
+                        "tables_view.inventory_error",
+                        &[("error", error)],
+                    ))
                     .into_any_element(),
             );
         }
@@ -2561,30 +2620,33 @@ impl ControlPlane {
                     .text_size(px(11.0))
                     .text_color(rgb(theme().danger))
                     .whitespace_normal()
-                    .child(format!("No se pudo cargar el seguimiento: {error}"))
+                    .child(i18n::t_fmt(
+                        "tables_view.followed_error",
+                        &[("error", error)],
+                    ))
                     .into_any_element(),
             );
         }
         if entries.is_empty() {
             let (title, detail) = if self.tables.state_filter.is_some() {
                 (
-                    "Ninguna base de datos en ese estado",
-                    "Pulsa e para cambiar el filtro de estado.",
+                    i18n::t("tables_view.empty_state_filter_title"),
+                    i18n::t("tables_view.empty_state_filter_detail"),
                 )
             } else if !self.tables.database_filter.trim().is_empty() {
                 (
-                    "Ninguna base de datos coincide con la búsqueda",
-                    "Borra el filtro o pulsa Esc.",
+                    i18n::t("tables_view.empty_search_title"),
+                    i18n::t("tables_view.empty_search_detail"),
                 )
             } else if self.tables.inventory_loading {
                 (
-                    "Cargando bases de datos…",
-                    "Consultando el inventario de tablas de los agentes.",
+                    i18n::t("tables_view.loading_databases"),
+                    i18n::t("tables_view.loading_databases_detail"),
                 )
             } else {
                 (
-                    "Aún no hay bases de datos",
-                    "Las bases aparecen cuando los agentes informan eventos o inventario de tablas.",
+                    i18n::t("tables_view.no_databases"),
+                    i18n::t("tables_view.no_databases_detail"),
                 )
             };
             children.push(empty_state(title, detail).into_any_element());
@@ -2610,9 +2672,18 @@ impl ControlPlane {
                             .filter(|name| !name.is_empty())
                             .unwrap_or_else(|| instance_id.clone());
                         let marker = if *expanded { "▾" } else { "▸" };
-                        let info = format!(
-                            "{bases} {} · {followed} seguidos",
-                            if bases == 1 { "base" } else { "bases" }
+                        let noun = if bases == 1 {
+                            i18n::t("tables_view.database_one")
+                        } else {
+                            i18n::t("tables_view.database_many")
+                        };
+                        let info = i18n::t_fmt(
+                            "tables_view.group_info",
+                            &[
+                                ("bases", &bases.to_string()),
+                                ("noun", noun),
+                                ("followed", &followed.to_string()),
+                            ],
                         );
                         let agent_cell = match instance {
                             Some(instance) => instance_agent_cell(
@@ -2621,7 +2692,11 @@ impl ControlPlane {
                                 now,
                                 Some(132.0),
                             ),
-                            None => status_cell("sin agente", theme().faint, Some(132.0)),
+                            None => status_cell(
+                                i18n::t("tables_view.no_agent"),
+                                theme().faint,
+                                Some(132.0),
+                            ),
                         };
                         let click_id = instance_id.clone();
                         children.push(
@@ -2684,7 +2759,13 @@ impl ControlPlane {
                         } else if row.state().is_some() {
                             cell_text("—", theme().faint, Some(tables_w), false, 11.0)
                         } else {
-                            cell_text("sin inventario", theme().warn, Some(tables_w), false, 10.5)
+                            cell_text(
+                                i18n::t("tables_view.no_inventory"),
+                                theme().warn,
+                                Some(tables_w),
+                                false,
+                                10.5,
+                            )
                         };
                         let columns_cell = if row.in_inventory {
                             cell_text(
@@ -2702,9 +2783,12 @@ impl ControlPlane {
                         let stale = row.state().is_some_and(DatabaseState::offers_read);
                         let updated =
                             match row.updated_at.as_deref().filter(|value| !value.is_empty()) {
-                                Some(value) if stale => format!(
-                                    "del {}",
-                                    format::format_exact(value).get(..10).unwrap_or(value)
+                                Some(value) if stale => i18n::t_fmt(
+                                    "tables_view.as_of",
+                                    &[(
+                                        "date",
+                                        format::format_exact(value).get(..10).unwrap_or(value),
+                                    )],
                                 ),
                                 value => relative_or_dash(value, now),
                             };
@@ -2810,7 +2894,13 @@ impl ControlPlane {
             if group == Some(StateGroup::NotReported) && count == 0 {
                 continue;
             }
-            let label = format!("{} {count}", group.map_or("Todas", StateGroup::chip));
+            let label = format!(
+                "{} {count}",
+                match group {
+                    Some(group) => group.chip(),
+                    None => i18n::t("tables_view.group_all"),
+                }
+            );
             let color = if self.tables.state_filter == group {
                 theme().accent
             } else {
@@ -2837,7 +2927,10 @@ impl ControlPlane {
             state.guidance()
         );
         if let Some(reported) = row.reported_at.as_deref() {
-            text.push_str(&format!(" (informado: {})", format::format_exact(reported)));
+            text.push_str(&i18n::t_fmt(
+                "tables_view.reported_suffix",
+                &[("time", &format::format_exact(reported))],
+            ));
         }
         let offer = state.offers_read() && self.can_mutate();
         let instance_id = row.instance_id.clone();
@@ -2860,7 +2953,11 @@ impl ControlPlane {
                         .child(text),
                 )
                 .children(offer.then(|| {
-                    action_button("database-read-now", "Leer bases ahora (l)", theme().text)
+                    action_button(
+                        "database-read-now",
+                        i18n::t("tables_view.read_now"),
+                        theme().text,
+                    )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_read_databases(&instance_id, cx)
                         }))
@@ -2899,7 +2996,11 @@ impl ControlPlane {
                     .gap(px(8.0))
                     .min_w_0()
                     .child(
-                        action_button("tables-back", "← Bases de datos (Esc)", theme().muted)
+                        action_button(
+                            "tables-back",
+                            i18n::t("tables_view.back_databases"),
+                            theme().muted,
+                        )
                             .on_click(cx.listener(|this, _, _, cx| this.back_to_databases(cx))),
                     )
                     .child(
@@ -2908,7 +3009,7 @@ impl ControlPlane {
                             .text_size(px(12.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(theme().text))
-                            .child("TABLAS"),
+                            .child(i18n::t("tables_view.title_tables")),
                     )
                     .child(
                         div()
@@ -2916,11 +3017,13 @@ impl ControlPlane {
                             .text_size(px(11.0))
                             .text_color(rgb(theme().muted))
                             .truncate()
-                            .child(format!(
-                                "{} / {} · {} tablas",
-                                database.instance_id,
-                                database.database_name,
-                                all_tables.len()
+                            .child(i18n::t_fmt(
+                                "tables_view.tables_subtitle",
+                                &[
+                                    ("instance", &database.instance_id),
+                                    ("database", &database.database_name),
+                                    ("count", &all_tables.len().to_string()),
+                                ],
                             )),
                     ),
             )
@@ -2929,7 +3032,10 @@ impl ControlPlane {
                     .flex_none()
                     .text_size(px(10.0))
                     .text_color(rgb(theme().faint))
-                    .child(format!("{procedure_count} procedimientos seguidos")),
+                    .child(i18n::t_fmt(
+                        "tables_view.procedures_followed",
+                        &[("count", &procedure_count.to_string())],
+                    )),
             );
         let kept = self
             .tables
@@ -2943,10 +3049,12 @@ impl ControlPlane {
             .and_then(|item| {
                 let state =
                     DatabaseState::from_status(&item.status).filter(|state| state.offers_read())?;
-                Some(format!(
-                    "Inventario del {}: la base está ahora {}.",
-                    format::format_exact(&item.updated_at),
-                    state.label()
+                Some(i18n::t_fmt(
+                    "tables_view.kept_inventory",
+                    &[
+                        ("time", &format::format_exact(&item.updated_at)),
+                        ("state", state.label()),
+                    ],
                 ))
             })
             .map(|text| {
@@ -2967,7 +3075,7 @@ impl ControlPlane {
                 gated_button(
                     self.can_mutate(),
                     "tables-follow",
-                    "Seguir/Editar",
+                    i18n::t("tables_view.follow_edit"),
                     theme().text,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.open_follow_form(cx))),
@@ -2977,9 +3085,9 @@ impl ControlPlane {
                     self.can_mutate(),
                     "tables-unfollow",
                     if pending_unfollow {
-                        "Confirmar dejar de seguir"
+                        i18n::t("tables_view.confirm_unfollow")
                     } else {
-                        "Dejar de seguir"
+                        i18n::t("tables_view.unfollow")
                     },
                     if pending_unfollow {
                         theme().warn
@@ -2990,7 +3098,11 @@ impl ControlPlane {
                 .on_click(cx.listener(|this, _, _, cx| this.request_unfollow(cx))),
             )
             .child(
-                action_button("tables-columns", "Columnas", theme().text)
+                action_button(
+                    "tables-columns",
+                    i18n::t("tables_view.columns"),
+                    theme().text,
+                )
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_expanded_table(cx))),
             )
             .child(
@@ -2998,13 +3110,16 @@ impl ControlPlane {
                     .text_size(px(10.0))
                     .text_color(rgb(theme().faint))
                     .truncate()
-                    .child("p procedimiento · f seguir/editar · d dejar de seguir · t rango · v eventos"),
+                    .child(i18n::t("tables_view.tables_hint")),
             );
         let list_head = table_head(&[
-            ("ESQUEMA.TABLA", None),
-            ("COLUMNAS", Some(80.0)),
-            ("CLASIFICACIÓN NATIVA", Some(190.0)),
-            ("ESTADO", Some(160.0)),
+            (i18n::t("tables_view.head_schema_table"), None),
+            (i18n::t("tables_view.head_columns"), Some(80.0)),
+            (
+                i18n::t("tables_view.head_native_classification"),
+                Some(190.0),
+            ),
+            (i18n::t("tables_view.head_state"), Some(160.0)),
         ]);
         let selected = if visible.is_empty() {
             0
@@ -3019,8 +3134,9 @@ impl ControlPlane {
                     .text_size(px(11.0))
                     .text_color(rgb(theme().danger))
                     .whitespace_normal()
-                    .child(format!(
-                        "No se pudo cargar el inventario de tablas: {error}"
+                    .child(i18n::t_fmt(
+                        "tables_view.tables_inventory_error",
+                        &[("error", error)],
                     ))
                     .into_any_element(),
             );
@@ -3028,18 +3144,18 @@ impl ControlPlane {
         if visible.is_empty() {
             let (title, detail) = if !self.tables.table_filter.trim().is_empty() {
                 (
-                    "Ninguna tabla coincide con el filtro",
-                    "Borra el filtro o pulsa Esc.",
+                    i18n::t("tables_view.empty_tables_filter_title"),
+                    i18n::t("tables_view.empty_search_detail"),
                 )
             } else if self.tables.tables_loading {
                 (
-                    "Cargando tablas…",
-                    "Consultando el inventario de esta base de datos.",
+                    i18n::t("tables_view.loading_tables"),
+                    i18n::t("tables_view.loading_tables_detail"),
                 )
             } else {
                 (
-                    "Sin tablas en esta base de datos",
-                    "El agente aún no ha enviado inventario para esta base de datos.",
+                    i18n::t("tables_view.no_tables"),
+                    i18n::t("tables_view.no_tables_detail"),
                 )
             };
             children.push(empty_state(title, detail).into_any_element());
@@ -3170,13 +3286,13 @@ impl ControlPlane {
                     .text_size(px(10.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(theme().accent))
-                    .child("FILAS Y DURACIÓN"),
+                    .child(i18n::t("tables_view.rows_duration")),
             )
             .child(
                 gated_button(
                     self.can_mutate(),
                     "row-counts-toggle",
-                    ROW_COUNTS_TOGGLE_LABEL,
+                    row_counts_toggle_label(),
                     if enabled {
                         theme().accent
                     } else {
@@ -3218,7 +3334,7 @@ impl ControlPlane {
                     div()
                         .text_size(px(10.0))
                         .text_color(rgb(theme().muted))
-                        .child("Guardando…"),
+                        .child(i18n::t("tables_view.saving")),
                 )
             })
             .when(enabled, |row| {
@@ -3228,7 +3344,7 @@ impl ControlPlane {
                     gated_button(
                         self.can_mutate(),
                         "row-counts-script",
-                        "Descargar script (DBA)",
+                        i18n::t("tables_view.download_script"),
                         theme().accent,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -3264,7 +3380,7 @@ impl ControlPlane {
                     .text_size(px(10.0))
                     .text_color(rgb(theme().muted))
                     .whitespace_normal()
-                    .child(ROW_COUNTS_COST_WARNING),
+                    .child(row_counts_cost_warning()),
             );
         if enabled {
             section = section.child(
@@ -3272,7 +3388,7 @@ impl ControlPlane {
                     .text_size(px(10.0))
                     .text_color(rgb(theme().faint))
                     .whitespace_normal()
-                    .child(ROW_COUNTS_DISABLE_NOTE),
+                    .child(row_counts_disable_note()),
             );
         }
         if let Some(error) = &self.tables.row_counts_save_error {
@@ -3290,14 +3406,17 @@ impl ControlPlane {
                     .text_size(px(10.5))
                     .text_color(rgb(theme().danger))
                     .whitespace_normal()
-                    .child(format!("No se pudo cargar filas y duración: {error}")),
+                    .child(i18n::t_fmt(
+                        "tables_view.row_counts_error",
+                        &[("error", error)],
+                    )),
             );
         } else if self.tables.row_counts_loading && self.tables.row_counts.is_none() {
             section = section.child(
                 div()
                     .text_size(px(10.0))
                     .text_color(rgb(theme().muted))
-                    .child("Cargando filas y duración…"),
+                    .child(i18n::t("tables_view.row_counts_loading")),
             );
         }
         section
@@ -3328,8 +3447,8 @@ impl ControlPlane {
     fn render_table_panel(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
         let Some(table) = self.tables.selected_table() else {
             return dash_section(
-                "TABLA SELECCIONADA",
-                "selecciona una tabla para ver su resumen".to_string(),
+                i18n::t("tables_view.selected_table"),
+                i18n::t("tables_view.select_table_summary").to_string(),
             )
             .child(
                 div()
@@ -3337,7 +3456,7 @@ impl ControlPlane {
                     .text_size(px(11.0))
                     .text_color(rgb(theme().faint))
                     .whitespace_normal()
-                    .child("Ninguna tabla seleccionada."),
+                    .child(i18n::t("tables_view.no_table_selected")),
             );
         };
         let key = table_key(table);
@@ -3371,7 +3490,10 @@ impl ControlPlane {
                         .text_size(px(10.5))
                         .text_color(rgb(theme().muted))
                         .whitespace_normal()
-                        .child(format!("Etiqueta: {}", followed.label)),
+                        .child(i18n::t_fmt(
+                            "tables_view.label",
+                            &[("label", &followed.label)],
+                        )),
                 );
             }
             if coverage == TableCoverage::Pending {
@@ -3380,7 +3502,7 @@ impl ControlPlane {
                         .text_size(px(10.5))
                         .text_color(rgb(theme().warn))
                         .whitespace_normal()
-                        .child(PENDING_HINT),
+                        .child(pending_hint()),
                 );
             }
         }
@@ -3434,7 +3556,7 @@ impl ControlPlane {
                         .text_size(px(10.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(theme().faint))
-                        .child("RESUMEN"),
+                        .child(i18n::t("tables_view.summary")),
                 )
                 .child(ranges),
         );
@@ -3442,7 +3564,7 @@ impl ControlPlane {
             div()
                 .text_size(px(9.5))
                 .text_color(rgb(theme().faint))
-                .child("t cambia el rango · resumen desde el seguimiento"),
+                .child(i18n::t("tables_view.summary_hint")),
         );
         if let Some(error) = &self.tables.summary_error {
             content = content.child(
@@ -3450,14 +3572,17 @@ impl ControlPlane {
                     .text_size(px(10.5))
                     .text_color(rgb(theme().danger))
                     .whitespace_normal()
-                    .child(format!("No se pudo cargar el resumen: {error}")),
+                    .child(i18n::t_fmt(
+                        "tables_view.summary_error",
+                        &[("error", error)],
+                    )),
             );
         } else if self.tables.summary_loading {
             content = content.child(
                 div()
                     .text_size(px(10.5))
                     .text_color(rgb(theme().muted))
-                    .child("Cargando resumen…"),
+                    .child(i18n::t("tables_view.summary_loading")),
             );
         } else if let Some(summary) = &self.tables.summary {
             content = content
@@ -3469,14 +3594,20 @@ impl ControlPlane {
                         .whitespace_normal()
                         .child(summary_headline(summary, now)),
                 )
-                .child(summary_list("POR ACCIÓN", action_count_rows(summary)))
-                .child(summary_list("POR PRINCIPAL", principal_count_rows(summary)));
+                .child(summary_list(
+                    i18n::t("tables_view.by_action"),
+                    action_count_rows(summary),
+                ))
+                .child(summary_list(
+                    i18n::t("tables_view.by_principal"),
+                    principal_count_rows(summary),
+                ));
         } else {
             content = content.child(
                 div()
                     .text_size(px(10.5))
                     .text_color(rgb(theme().faint))
-                    .child("Sin resumen para esta tabla."),
+                    .child(i18n::t("tables_view.no_summary")),
             );
         }
         content = content.child(
@@ -3485,18 +3616,22 @@ impl ControlPlane {
                 .items_center()
                 .gap(px(6.0))
                 .child(
-                    action_button("table-panel-events", "Ver eventos", theme().accent)
+                    action_button(
+                        "table-panel-events",
+                        i18n::t("tables_view.view_events"),
+                        theme().accent,
+                    )
                         .on_click(cx.listener(|this, _, _, cx| this.open_table_events(cx))),
                 )
                 .child(
                     div()
                         .text_size(px(9.5))
                         .text_color(rgb(theme().faint))
-                        .child("v · filtra el registro por objeto"),
+                        .child(i18n::t("tables_view.events_hint")),
                 ),
         );
         dash_section(
-            "TABLA SELECCIONADA",
+            i18n::t("tables_view.selected_table"),
             format!("{} · {}", table_key(table), coverage.label()),
         )
         .child(content)
@@ -3505,16 +3640,21 @@ impl ControlPlane {
     fn render_procedures_section(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
         let procedures = self.tables.followed_procedures_for_open_database();
         let mut section = dash_section(
-            "PROCEDIMIENTOS SEGUIDOS",
-            format!(
-                "{} {}",
-                procedures.len(),
-                if procedures.len() == 1 {
-                    "seguido"
+            i18n::t("tables_view.followed_procedures"),
+            {
+                let noun = if procedures.len() == 1 {
+                    i18n::t("tables_view.procedure_followed_one")
                 } else {
-                    "seguidos"
-                }
-            ),
+                    i18n::t("tables_view.procedure_followed_many")
+                };
+                i18n::t_fmt(
+                    "tables_view.procedures_count",
+                    &[
+                        ("count", &procedures.len().to_string()),
+                        ("noun", noun),
+                    ],
+                )
+            },
         );
         if let Some(error) = &self.tables.followed_error {
             section = section.child(
@@ -3522,13 +3662,14 @@ impl ControlPlane {
                     .text_size(px(10.5))
                     .text_color(rgb(theme().danger))
                     .whitespace_normal()
-                    .child(format!("No se pudo cargar el seguimiento: {error}")),
+                    .child(i18n::t_fmt(
+                        "tables_view.followed_error",
+                        &[("error", error)],
+                    )),
             );
         }
         if procedures.is_empty() {
-            return section.child(dash_empty(
-                "Aún no hay procedimientos seguidos en esta base.",
-            ));
+            return section.child(dash_empty(i18n::t("tables_view.no_procedures")));
         }
         for (index, procedure) in procedures.iter().enumerate() {
             let key = procedure_key(procedure);
@@ -3570,7 +3711,10 @@ impl ControlPlane {
                         .text_size(px(10.0))
                         .text_color(rgb(theme().muted))
                         .whitespace_normal()
-                        .child(format!("Etiqueta: {}", procedure.label)),
+                        .child(i18n::t_fmt(
+                            "tables_view.label",
+                            &[("label", &procedure.label)],
+                        )),
                 );
             }
             if coverage == TableCoverage::Pending {
@@ -3579,7 +3723,7 @@ impl ControlPlane {
                         .text_size(px(10.0))
                         .text_color(rgb(theme().warn))
                         .whitespace_normal()
-                        .child(PENDING_HINT),
+                        .child(pending_hint()),
                 );
             }
             let summary = panel.and_then(|panel| panel.summary.as_ref());
@@ -3601,17 +3745,17 @@ impl ControlPlane {
                         executions
                             .map(format::format_count)
                             .unwrap_or_else(|| "—".to_string()),
-                        "ejecuciones 24 h",
+                        i18n::t("tables_view.kpi_executions"),
                     ))
                     .child(procedure_kpi(
                         relative_or_dash(last, now),
-                        "última actividad",
+                        i18n::t("tables_view.kpi_last_activity"),
                     ))
                     .child(procedure_kpi(
                         accounts
                             .map(|count| format::format_count(count as i64))
                             .unwrap_or_else(|| "—".to_string()),
-                        "cuentas",
+                        i18n::t("tables_view.kpi_accounts"),
                     )),
             );
             if let Some(panel) = panel {
@@ -3621,27 +3765,30 @@ impl ControlPlane {
                             .text_size(px(10.0))
                             .text_color(rgb(theme().danger))
                             .whitespace_normal()
-                            .child(format!("No se pudo cargar el resumen: {error}")),
+                            .child(i18n::t_fmt(
+                                "tables_view.summary_error",
+                                &[("error", error)],
+                            )),
                     );
                 } else if panel.loading && panel.summary.is_none() && panel.events.is_none() {
                     card = card.child(
                         div()
                             .text_size(px(10.0))
                             .text_color(rgb(theme().muted))
-                            .child("Cargando ejecuciones…"),
+                            .child(i18n::t("tables_view.loading_executions")),
                     );
                 }
                 if let Some(events) = &panel.events {
                     let latest = latest_executions(events, 3);
                     if latest.is_empty() {
-                        card = card.child(dash_empty("Sin ejecuciones en las últimas 24 h."));
+                        card = card.child(dash_empty(i18n::t("tables_view.no_executions")));
                     } else {
                         card = card.child(
                             div()
                                 .text_size(px(9.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(theme().faint))
-                                .child("ÚLTIMAS EJECUCIONES"),
+                                .child(i18n::t("tables_view.latest_executions")),
                         );
                         for event in latest {
                             card = card.child(procedure_event_row(event, now));
@@ -3660,7 +3807,7 @@ impl ControlPlane {
                     .child(
                         action_button(
                             format!("procedure-events-{index}"),
-                            "Ver todos los eventos",
+                            i18n::t("tables_view.view_all_events"),
                             theme().accent,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -3672,9 +3819,9 @@ impl ControlPlane {
                             self.can_mutate(),
                             format!("procedure-unfollow-{index}"),
                             if pending {
-                                "Confirmar dejar de seguir"
+                                i18n::t("tables_view.confirm_unfollow")
                             } else {
-                                "Dejar de seguir"
+                                i18n::t("tables_view.unfollow")
                             },
                             if pending {
                                 theme().warn
@@ -3701,7 +3848,7 @@ impl ControlPlane {
         let name_focused = form.focused && form.active == ProcedureField::Name;
         let schema_box = input_box(
             "procedure-schema",
-            "esq",
+            i18n::t("tables_view.schema_short"),
             schema_focused,
             self.text_field(FieldId::ProcedureSchema, "dbo", cx),
         )
@@ -3720,7 +3867,7 @@ impl ControlPlane {
             this.focus_procedure_form(ProcedureField::Name, cx);
         }));
         let mut section = dash_section(
-            "SEGUIR UN PROCEDIMIENTO",
+            i18n::t("tables_view.follow_procedure"),
             format!("{} / {}", database.instance_id, database.database_name),
         );
         section = section.child(
@@ -3739,7 +3886,7 @@ impl ControlPlane {
                             div()
                                 .text_size(px(9.5))
                                 .text_color(rgb(theme().muted))
-                                .child("ESQUEMA"),
+                                .child(i18n::t("tables_view.schema")),
                         )
                         .child(schema_box),
                 )
@@ -3754,7 +3901,7 @@ impl ControlPlane {
                             div()
                                 .text_size(px(9.5))
                                 .text_color(rgb(theme().muted))
-                                .child("PROCEDIMIENTO"),
+                                .child(i18n::t("tables_view.procedure")),
                         )
                         .child(name_box),
                 )
@@ -3762,7 +3909,7 @@ impl ControlPlane {
                     gated_button(
                         self.can_mutate(),
                         "procedure-follow",
-                        "Seguir",
+                        i18n::t("tables_view.follow"),
                         theme().accent,
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.save_procedure_form(cx))),
@@ -3773,7 +3920,7 @@ impl ControlPlane {
                 div()
                     .text_size(px(10.5))
                     .text_color(rgb(theme().accent))
-                    .child("Guardando…"),
+                    .child(i18n::t("tables_view.saving")),
             );
         } else if let Some(error) = &form.error {
             section = section.child(
@@ -3789,7 +3936,7 @@ impl ControlPlane {
                 .text_size(px(9.5))
                 .text_color(rgb(theme().faint))
                 .whitespace_normal()
-                .child("Las ejecuciones (EXECUTE) llegan de la auditoría general; no hay que ejecutar nada en el servidor."),
+                .child(i18n::t("tables_view.procedure_note")),
         )
     }
 
@@ -3798,9 +3945,9 @@ impl ControlPlane {
             return div();
         };
         let title = if form.editing {
-            "EDITAR SEGUIMIENTO"
+            i18n::t("tables_view.edit_follow")
         } else {
-            "SEGUIR TABLA"
+            i18n::t("tables_view.follow_table")
         };
         let header = view_header(
             title,
@@ -3808,7 +3955,7 @@ impl ControlPlane {
                 "{} / {} · {}.{}",
                 form.instance_id, form.database_name, form.schema_name, form.table_name
             ),
-            "Escribe etiqueta (máx. 64) · Enter guardar · Esc cancelar",
+            i18n::t("tables_view.follow_hint"),
         );
         let mut rows: Vec<AnyElement> = Vec::new();
         let label_active = form.label_active();
@@ -3829,7 +3976,7 @@ impl ControlPlane {
                         } else {
                             theme().muted
                         }))
-                        .child("Etiqueta (opcional)"),
+                        .child(i18n::t("tables_view.label_optional")),
                 )
                 .child(
                     div()
@@ -3864,7 +4011,7 @@ impl ControlPlane {
                                 .text_color(rgb(theme().text))
                                 .child(self.text_field(
                                     FieldId::FollowLabel,
-                                    "etiqueta opcional…",
+                                    i18n::t("tables_view.label_placeholder"),
                                     cx,
                                 ))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -3883,7 +4030,7 @@ impl ControlPlane {
                 .into_any_element(),
         );
         let status = if form.submitting {
-            Some(("Guardando…".to_string(), theme().accent))
+            Some((i18n::t("tables_view.saving").to_string(), theme().accent))
         } else {
             form.error.clone().map(|error| (error, theme().danger))
         };
@@ -3893,18 +4040,26 @@ impl ControlPlane {
             .gap(px(8.0))
             .pt(px(10.0))
             .child(
-                action_button("follow-save", "Guardar", theme().success)
+                action_button(
+                    "follow-save",
+                    i18n::t("tables_view.save"),
+                    theme().success,
+                )
                     .on_click(cx.listener(|this, _, _, cx| this.save_follow_form(cx))),
             )
             .child(
-                action_button("follow-cancel", "Cancelar", theme().muted)
+                action_button(
+                    "follow-cancel",
+                    i18n::t("tables_view.cancel"),
+                    theme().muted,
+                )
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_follow_form(cx))),
             )
             .child(
                 div()
                     .text_size(px(10.5))
                     .text_color(rgb(theme().faint))
-                    .child("Enter guardar · Esc cancelar · etiqueta máx. 64 caracteres"),
+                    .child(i18n::t("tables_view.follow_buttons_hint")),
             );
         let mut view = div()
             .flex()
@@ -3959,9 +4114,9 @@ fn procedure_event_row(event: &Event, now: DateTime<Utc>) -> Div {
         .or(event.client_host.as_deref())
         .unwrap_or("—");
     let (outcome, color) = if event.success {
-        ("éxito", theme().success)
+        (i18n::t("tables_view.outcome_success"), theme().success)
     } else {
-        ("fallido", theme().danger)
+        (i18n::t("tables_view.outcome_failed"), theme().danger)
     };
     div()
         .flex()
@@ -4018,11 +4173,16 @@ fn render_column_expansion(table: &InventoryTable) -> Div {
             .text_size(px(9.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(theme().faint))
-            .child(div().flex_1().min_w_0().child("COLUMNA"))
-            .child(div().flex_none().w(px(130.0)).child("TIPO"))
-            .child(div().flex_none().w(px(56.0)).child("NULO"))
-            .child(div().flex_none().w(px(76.0)).child("COMPUTADA"))
-            .child(div().flex_1().min_w_0().child("CLASIFICACIÓN NATIVA"))
+            .child(div().flex_1().min_w_0().child(i18n::t("tables_view.head_column")))
+            .child(div().flex_none().w(px(130.0)).child(i18n::t("tables_view.head_type")))
+            .child(div().flex_none().w(px(56.0)).child(i18n::t("tables_view.head_nullable")))
+            .child(div().flex_none().w(px(76.0)).child(i18n::t("tables_view.head_computed")))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(i18n::t("tables_view.head_native_classification")),
+            )
             .into_any_element(),
     );
     if table.columns.is_empty() {
@@ -4032,7 +4192,7 @@ fn render_column_expansion(table: &InventoryTable) -> Div {
                 .py(px(8.0))
                 .text_size(px(11.0))
                 .text_color(rgb(theme().faint))
-                .child("Sin columnas en el inventario.")
+                .child(i18n::t("tables_view.no_columns"))
                 .into_any_element(),
         );
     } else {
@@ -4070,7 +4230,11 @@ fn render_column_expansion(table: &InventoryTable) -> Div {
                             .w(px(56.0))
                             .text_size(px(10.5))
                             .text_color(rgb(theme().muted))
-                            .child(if column.nullable { "sí" } else { "no" }),
+                            .child(if column.nullable {
+                                i18n::t("tables_view.yes")
+                            } else {
+                                i18n::t("tables_view.no")
+                            }),
                     )
                     .child(
                         div()
@@ -4078,7 +4242,11 @@ fn render_column_expansion(table: &InventoryTable) -> Div {
                             .w(px(76.0))
                             .text_size(px(10.5))
                             .text_color(rgb(theme().muted))
-                            .child(if column.is_computed { "sí" } else { "no" }),
+                            .child(if column.is_computed {
+                                i18n::t("tables_view.yes")
+                            } else {
+                                i18n::t("tables_view.no")
+                            }),
                     )
                     .child(
                         div()
@@ -4119,7 +4287,7 @@ fn summary_list(title: &str, rows: Vec<(String, i64)>) -> Div {
             div()
                 .text_size(px(10.5))
                 .text_color(rgb(theme().faint))
-                .child("Sin eventos en este rango."),
+                .child(i18n::t("tables_view.no_events")),
         );
     } else {
         for (name, count) in rows {
@@ -4816,14 +4984,15 @@ mod tests {
         assert_eq!(summary_headline(&empty, now), "0 eventos · último evento —");
         assert!(action_count_rows(&empty).is_empty());
         assert!(principal_count_rows(&empty).is_empty());
-        assert!(PENDING_HINT.contains("auditoría general"), "{PENDING_HINT}");
-        assert!(PENDING_HINT.contains("dml") && PENDING_HINT.contains("ddl"));
-        assert!(!PENDING_HINT.contains("script para el DBA"));
-        assert!(!PENDING_HINT.contains("otro objeto"), "{PENDING_HINT}");
-        assert!(PENDING_HINT.contains("sobre la tabla"), "{PENDING_HINT}");
+        assert!(pending_hint().contains("auditoría general"), "{}", pending_hint());
+        assert!(pending_hint().contains("dml") && pending_hint().contains("ddl"));
+        assert!(!pending_hint().contains("script para el DBA"));
+        assert!(!pending_hint().contains("otro objeto"), "{}", pending_hint());
+        assert!(pending_hint().contains("sobre la tabla"), "{}", pending_hint());
         assert!(
-            PENDING_HINT.contains("falla antes de ejecutarse"),
-            "{PENDING_HINT}"
+            pending_hint().contains("falla antes de ejecutarse"),
+            "{}",
+            pending_hint()
         );
     }
 
@@ -4845,8 +5014,8 @@ mod tests {
 
     #[test]
     fn row_counts_copy_names_the_cost_admin_dml_and_disable_note() {
-        assert_eq!(ROW_COUNTS_TOGGLE_LABEL, "Registrar filas y duración");
-        let warning = ROW_COUNTS_COST_WARNING.to_lowercase();
+        assert_eq!(row_counts_toggle_label(), "Registrar filas y duración");
+        let warning = row_counts_cost_warning().to_lowercase();
         for needle in [
             "un evento",
             "lote",
@@ -4863,8 +5032,8 @@ mod tests {
                 "warning lacks {needle}: {warning}"
             );
         }
-        assert!(ROW_COUNTS_DISABLE_NOTE.contains("grupo SQL"));
-        assert!(ROW_COUNTS_DISABLE_NOTE.contains("DBA"));
+        assert!(row_counts_disable_note().contains("grupo SQL"));
+        assert!(row_counts_disable_note().contains("DBA"));
         let pending = row_counts_save_error_text("dml category is required");
         assert!(pending.contains("dml category is required"), "{pending}");
     }
