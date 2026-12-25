@@ -3958,6 +3958,10 @@ impl ControlPlane {
                 self.follow_form_key(event, cx);
                 return;
             }
+            if self.tables.procedure_form_focused() {
+                self.procedure_form_key(event, cx);
+                return;
+            }
             if self.tables.search_is_focused() {
                 self.tables_search_key(event, cx);
                 return;
@@ -7983,12 +7987,15 @@ impl ControlPlane {
         }
         if self.view == View::Databases {
             if self.tables.follow_form.is_some() {
-                return "Espacio/clic alterna acciones · Tab/↑↓ campo · escribe etiqueta (máx. 64) · Enter guardar · Esc cancelar · F2 tema";
+                return "escribe etiqueta (máx. 64) · Enter guardar · Esc cancelar · F2 tema";
+            }
+            if self.tables.procedure_form_focused() {
+                return "escribe esquema y procedimiento · Tab cambia campo · Enter seguir · Esc salir del campo · F2 tema";
             }
             if self.tables.open_database.is_some() {
-                return "j/k seleccionar · Enter columnas · f seguir/editar · d dejar de seguir · t rango · v eventos · s script · / buscar · Esc volver · F2 tema";
+                return "j/k tabla · Enter columnas · p procedimiento · f seguir/editar · d dejar de seguir · t rango · v eventos · / buscar · Esc volver · F2 tema";
             }
-            return "j/k seleccionar · Enter abrir tablas · / buscar · e estado · l leer bases · r actualizar · F2 tema · 1-9 vistas · Ctrl+B panel · q salir";
+            return "j/k seleccionar · Enter/Espacio abrir o plegar instancia · / buscar · e estado · l leer bases · r actualizar · F2 tema · 1-9 vistas · Ctrl+B panel · q salir";
         }
         match self.view {
             View::Dashboard => {

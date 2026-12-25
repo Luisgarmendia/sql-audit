@@ -3,19 +3,18 @@
 
 use super::*;
 use crate::api::{
-    Database, FollowedSummary, InventoryColumn, InventoryDatabase, InventoryTable, TableRange,
-    TableSummary,
+    Database, FollowedObject, FollowedSummary, InventoryColumn, InventoryDatabase, InventoryTable,
+    TableRange, TableSummary,
 };
 use crate::text_edit::EditState;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
-pub(super) const FOLLOW_ACTIONS: [&str; 4] = api::FOLLOW_ACTION_NAMES;
-pub(super) const FOLLOW_LABEL_FIELD: usize = 4;
-pub(super) const PENDING_HINT: &str = "Aplique el script para el DBA y espere eventos";
+pub(super) const PENDING_HINT: &str = "Los eventos salen de la auditoría general de SQL Server: DML y EXECUTE necesitan la categoría dml; DDL necesita la categoría ddl. No hay que ejecutar ningún script en el servidor. TRUNCATE TABLE no genera una acción dedicada y el DDL de índices o estadísticas puede informarse sobre otro objeto.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TablesKeyScope {
     FollowForm,
+    ProcedureForm,
     DatabaseSearch,
     TableSearch,
     DatabaseList,
@@ -59,6 +58,23 @@ impl DatabaseRow {
         );
         matches_filter(&haystack, filter)
     }
+}
+
+/// One entry of the grouped Bases de datos list: an instance group header or
+/// one of its database rows (only visible while the group is expanded).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum DatabaseEntry {
+    Group { instance_id: String, expanded: bool },
+    Database(DatabaseRow),
+}
+
+/// Rows of one instance in the grouped list, expanded unless the operator
+/// collapsed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DatabaseGroup {
+    pub instance_id: String,
+    pub expanded: bool,
+    pub rows: Vec<DatabaseRow>,
 }
 
 /// State of a listed database as the server reports it.
@@ -181,6 +197,53 @@ impl DatabaseRow {
     }
 }
 
+/// Groups merged database rows by instance; expanded by default.
+pub(super) fn group_database_rows(
+    rows: Vec<DatabaseRow>,
+    collapsed: &HashSet<String>,
+) -> Vec<DatabaseGroup> {
+    let mut grouped: BTreeMap<String, Vec<DatabaseRow>> = BTreeMap::new();
+    for row in rows {
+        grouped
+            .entry(row.instance_id.clone())
+            .or_default()
+            .push(row);
+    }
+    grouped
+        .into_iter()
+        .map(|(instance_id, rows)| {
+            let expanded = !collapsed.contains(&instance_id);
+            DatabaseGroup {
+                instance_id,
+                expanded,
+                rows,
+            }
+        })
+        .collect()
+}
+
+/// Notice naming the categories the instance lacks, because DML/EXECUTE come
+/// from `dml` and DDL from `ddl` in the general audit.
+pub(super) fn category_notice(categories: &[String]) -> Option<String> {
+    let has = |name: &str| {
+        categories
+            .iter()
+            .any(|category| category.eq_ignore_ascii_case(name))
+    };
+    match (has("dml"), has("ddl")) {
+        (true, true) => None,
+        (false, false) => Some(
+            "La instancia no tiene las categorías dml ni ddl: los eventos DML/EXECUTE y DDL pueden no llegar a la auditoría. Configúralas en Instancias → Categorías.".to_string(),
+        ),
+        (false, true) => Some(
+            "La instancia no tiene la categoría dml: los eventos DML y EXECUTE pueden no llegar a la auditoría. Configúrala en Instancias → Categorías.".to_string(),
+        ),
+        (true, false) => Some(
+            "La instancia no tiene la categoría ddl: los eventos DDL pueden no llegar a la auditoría. Configúrala en Instancias → Categorías.".to_string(),
+        ),
+    }
+}
+
 /// Header counts by state; `None` when no row carries one (older server).
 pub(super) fn state_summary(rows: &[DatabaseRow]) -> Option<String> {
     rows.iter().find_map(DatabaseRow::state)?;
@@ -278,11 +341,18 @@ impl TableCoverage {
     }
 }
 
+pub(super) fn coverage_from_status(status: &str) -> TableCoverage {
+    if status.eq_ignore_ascii_case("covered") {
+        TableCoverage::Covered
+    } else {
+        TableCoverage::Pending
+    }
+}
+
 pub(super) fn table_coverage(followed: Option<&FollowedSummary>) -> TableCoverage {
     match followed {
         None => TableCoverage::NotFollowed,
-        Some(followed) if followed.status.eq_ignore_ascii_case("covered") => TableCoverage::Covered,
-        Some(_) => TableCoverage::Pending,
+        Some(followed) => coverage_from_status(&followed.status),
     }
 }
 
@@ -296,6 +366,64 @@ fn coverage_color(coverage: TableCoverage) -> u32 {
 
 pub(super) fn table_key(table: &InventoryTable) -> String {
     format!("{}.{}", table.schema_name, table.table_name)
+}
+
+pub(super) fn procedure_key(procedure: &FollowedObject) -> String {
+    procedure.object_key()
+}
+
+/// Followed stored procedures of one database, ordered by schema and name.
+pub(super) fn followed_procedures_for(
+    followed: &[FollowedObject],
+    instance_id: &str,
+    database_name: &str,
+) -> Vec<FollowedObject> {
+    let mut procedures: Vec<FollowedObject> = followed
+        .iter()
+        .filter(|object| {
+            object.is_procedure()
+                && object.instance_id == instance_id
+                && object.database_name == database_name
+        })
+        .cloned()
+        .collect();
+    procedures.sort_by(|a, b| {
+        a.schema_name
+            .to_lowercase()
+            .cmp(&b.schema_name.to_lowercase())
+            .then_with(|| {
+                a.table_name
+                    .to_lowercase()
+                    .cmp(&b.table_name.to_lowercase())
+            })
+    });
+    procedures
+}
+
+/// Executions (`EXECUTE`) of a procedure summary in its range.
+pub(super) fn procedure_execute_count(summary: &TableSummary) -> i64 {
+    summary
+        .by_action
+        .iter()
+        .find(|row| row.action.eq_ignore_ascii_case("EXECUTE"))
+        .map_or(0, |row| row.count)
+}
+
+/// Distinct accounts (`by_principal`) of a procedure summary.
+pub(super) fn procedure_account_count(summary: &TableSummary) -> usize {
+    summary
+        .by_principal
+        .iter()
+        .filter(|row| !row.principal.trim().is_empty())
+        .count()
+}
+
+/// Latest executions of a procedure, newest first, capped to `limit`.
+pub(super) fn latest_executions(events: &[Event], limit: usize) -> Vec<&Event> {
+    let mut rows: Vec<&Event> = events.iter().collect();
+    rows.sort_by(|a, b| b.occurred_at.cmp(&a.occurred_at));
+    rows.truncate(limit);
+    rows
 }
 
 /// Unique native sensitivity labels present on the table's columns.
@@ -334,7 +462,6 @@ pub(super) fn native_classification_detail(column: &InventoryColumn) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FollowKey {
     Ignored,
-    Changed,
     Submit,
     Cancel,
 }
@@ -345,10 +472,8 @@ pub(super) struct FollowForm {
     pub database_name: String,
     pub schema_name: String,
     pub table_name: String,
-    pub toggles: [bool; 4],
     pub label: String,
     pub label_edit: EditState,
-    pub active: usize,
     pub editing: bool,
     pub submitting: bool,
     pub error: Option<String>,
@@ -362,25 +487,13 @@ impl FollowForm {
         table_name: &str,
         followed: Option<&FollowedSummary>,
     ) -> Self {
-        let toggles = match followed {
-            Some(followed) => std::array::from_fn(|index| {
-                let action = FOLLOW_ACTIONS[index];
-                followed
-                    .actions
-                    .iter()
-                    .any(|candidate| candidate.eq_ignore_ascii_case(action))
-            }),
-            None => [true; 4],
-        };
         Self {
             instance_id: instance_id.to_string(),
             database_name: database_name.to_string(),
             schema_name: schema_name.to_string(),
             table_name: table_name.to_string(),
-            toggles,
             label: followed.map(|row| row.label.clone()).unwrap_or_default(),
             label_edit: EditState::default(),
-            active: 0,
             editing: followed.is_some(),
             submitting: false,
             error: None,
@@ -388,7 +501,7 @@ impl FollowForm {
     }
 
     pub(super) fn label_active(&self) -> bool {
-        self.active == FOLLOW_LABEL_FIELD
+        !self.submitting
     }
 
     pub(super) fn label_counter(&self) -> String {
@@ -399,37 +512,14 @@ impl FollowForm {
         )
     }
 
-    pub(super) fn toggle(&mut self, index: usize) {
-        if let Some(toggle) = self.toggles.get_mut(index) {
-            *toggle = !*toggle;
-            self.error = None;
-        }
-    }
-
-    pub(super) fn selected_actions(&self) -> Vec<&'static str> {
-        FOLLOW_ACTIONS
-            .iter()
-            .zip(self.toggles)
-            .filter_map(|(action, on)| on.then_some(*action))
-            .collect()
-    }
-
     pub(super) fn body(&self) -> Result<Value, String> {
-        let actions = self.selected_actions();
         api::followed_table_body(
             &self.instance_id,
             &self.database_name,
             &self.schema_name,
             &self.table_name,
-            &actions,
             &self.label,
         )
-    }
-
-    fn move_active(&mut self, delta: isize) {
-        let len = FOLLOW_ACTIONS.len() + 1;
-        let current = self.active.min(len - 1) as isize;
-        self.active = (((current + delta) % len as isize + len as isize) % len as isize) as usize;
     }
 
     /// Keys that are not text editing of the label field. Printable characters
@@ -438,9 +528,9 @@ impl FollowForm {
     pub(super) fn handle_key(
         &mut self,
         key: &str,
-        shift: bool,
-        primary: bool,
-        alt: bool,
+        _shift: bool,
+        _primary: bool,
+        _alt: bool,
         held: bool,
     ) -> FollowKey {
         if self.submitting {
@@ -452,21 +542,115 @@ impl FollowForm {
         match key {
             "escape" => FollowKey::Cancel,
             "enter" => FollowKey::Submit,
-            "tab" => {
-                self.move_active(if shift { -1 } else { 1 });
-                FollowKey::Changed
-            }
-            "up" | "down" if !primary && !alt => {
-                self.move_active(if key == "up" { -1 } else { 1 });
-                FollowKey::Changed
-            }
-            "space" if !primary && !alt && self.active < FOLLOW_ACTIONS.len() => {
-                self.toggle(self.active);
-                FollowKey::Changed
-            }
             _ => FollowKey::Ignored,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProcedureField {
+    Schema,
+    Name,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProcedureKey {
+    Ignored,
+    Changed,
+    Submit,
+    Blur,
+}
+
+/// Non-modal form of the open database pane: follow a stored procedure by
+/// schema and name (default schema `dbo`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ProcedureForm {
+    pub schema_name: String,
+    pub schema_edit: EditState,
+    pub procedure_name: String,
+    pub name_edit: EditState,
+    pub active: ProcedureField,
+    pub focused: bool,
+    pub submitting: bool,
+    pub error: Option<String>,
+}
+
+impl Default for ProcedureForm {
+    fn default() -> Self {
+        Self {
+            schema_name: "dbo".to_string(),
+            schema_edit: EditState::default(),
+            procedure_name: String::new(),
+            name_edit: EditState::default(),
+            active: ProcedureField::Name,
+            focused: false,
+            submitting: false,
+            error: None,
+        }
+    }
+}
+
+impl ProcedureForm {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(super) fn body(&self, instance_id: &str, database_name: &str) -> Result<Value, String> {
+        api::followed_procedure_body(
+            instance_id,
+            database_name,
+            &self.schema_name,
+            &self.procedure_name,
+        )
+    }
+
+    pub(super) fn reset_after_save(&mut self) {
+        *self = Self::default();
+    }
+
+    fn move_active(&mut self, _delta: isize) {
+        self.active = match self.active {
+            ProcedureField::Schema => ProcedureField::Name,
+            ProcedureField::Name => ProcedureField::Schema,
+        };
+    }
+
+    pub(super) fn handle_key(
+        &mut self,
+        key: &str,
+        shift: bool,
+        primary: bool,
+        alt: bool,
+        held: bool,
+    ) -> ProcedureKey {
+        if self.submitting {
+            return ProcedureKey::Ignored;
+        }
+        if held && matches!(key, "enter" | "escape") {
+            return ProcedureKey::Ignored;
+        }
+        match key {
+            "escape" => ProcedureKey::Blur,
+            "enter" => ProcedureKey::Submit,
+            "tab" => {
+                self.move_active(if shift { -1 } else { 1 });
+                ProcedureKey::Changed
+            }
+            "up" | "down" if !primary && !alt => {
+                self.move_active(if key == "up" { -1 } else { 1 });
+                ProcedureKey::Changed
+            }
+            _ => ProcedureKey::Ignored,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct ProcedurePanelState {
+    pub summary: Option<TableSummary>,
+    pub events: Option<Vec<Event>>,
+    pub loading: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -488,8 +672,14 @@ pub(super) struct TablesState {
     pub database_filter: String,
     pub database_filter_edit: EditState,
     pub database_search_focused: bool,
-    pub selected_database: usize,
+    pub selected_row: usize,
+    pub collapsed_instances: HashSet<String>,
     pub state_filter: Option<StateGroup>,
+
+    pub followed_objects: Option<Vec<FollowedObject>>,
+    pub followed_loading: bool,
+    pub followed_error: Option<String>,
+    pub followed_generation: u64,
 
     pub open_database: Option<OpenDatabase>,
     pub tables: Option<Vec<InventoryTable>>,
@@ -504,6 +694,11 @@ pub(super) struct TablesState {
     pub confirm_unfollow: Option<String>,
 
     pub follow_form: Option<FollowForm>,
+
+    pub procedure_form: ProcedureForm,
+    pub procedure_panels: BTreeMap<String, ProcedurePanelState>,
+    pub procedure_generation: u64,
+    pub confirm_unfollow_procedure: Option<String>,
 
     pub summary_range: TableRange,
     pub summary: Option<TableSummary>,
@@ -531,6 +726,10 @@ impl TablesState {
         self.database_search_focused || self.table_search_focused
     }
 
+    pub(super) fn procedure_form_focused(&self) -> bool {
+        self.open_database.is_some() && self.procedure_form.focused
+    }
+
     pub(super) fn key_scope(&self) -> TablesKeyScope {
         if self.follow_form.is_some() {
             return TablesKeyScope::FollowForm;
@@ -541,6 +740,8 @@ impl TablesState {
             } else {
                 TablesKeyScope::DatabaseList
             }
+        } else if self.procedure_form.focused {
+            TablesKeyScope::ProcedureForm
         } else if self.table_search_focused {
             TablesKeyScope::TableSearch
         } else {
@@ -565,6 +766,7 @@ impl TablesState {
         self.expanded_table = None;
         self.confirm_unfollow = None;
         self.follow_form = None;
+        self.reset_procedure_state();
         self.invalidate_summary();
     }
 
@@ -581,7 +783,15 @@ impl TablesState {
         self.expanded_table = None;
         self.confirm_unfollow = None;
         self.follow_form = None;
+        self.reset_procedure_state();
         self.invalidate_summary();
+    }
+
+    pub(super) fn reset_procedure_state(&mut self) {
+        self.procedure_form = ProcedureForm::new();
+        self.procedure_panels.clear();
+        self.procedure_generation = self.procedure_generation.wrapping_add(1);
+        self.confirm_unfollow_procedure = None;
     }
 
     pub(super) fn invalidate_summary(&mut self) {
@@ -616,15 +826,78 @@ impl TablesState {
         }
     }
 
+    pub(super) fn visible_database_groups(
+        &self,
+        event_databases: &[Database],
+    ) -> Vec<DatabaseGroup> {
+        group_database_rows(
+            self.visible_database_rows(event_databases),
+            &self.collapsed_instances,
+        )
+    }
+
+    pub(super) fn visible_database_entries(
+        &self,
+        event_databases: &[Database],
+    ) -> Vec<DatabaseEntry> {
+        let mut entries = Vec::new();
+        for group in self.visible_database_groups(event_databases) {
+            entries.push(DatabaseEntry::Group {
+                instance_id: group.instance_id,
+                expanded: group.expanded,
+            });
+            if group.expanded {
+                entries.extend(group.rows.into_iter().map(DatabaseEntry::Database));
+            }
+        }
+        entries
+    }
+
+    pub(super) fn toggle_instance_group(&mut self, instance_id: &str) -> bool {
+        if self.collapsed_instances.remove(instance_id) {
+            true
+        } else {
+            self.collapsed_instances.insert(instance_id.to_string());
+            false
+        }
+    }
+
+    pub(super) fn followed_procedures_for_open_database(&self) -> Vec<FollowedObject> {
+        let Some(database) = &self.open_database else {
+            return Vec::new();
+        };
+        followed_procedures_for(
+            self.followed_objects.as_deref().unwrap_or(&[]),
+            &database.instance_id,
+            &database.database_name,
+        )
+    }
+
+    pub(super) fn followed_count_for_instance(&self, instance_id: &str) -> usize {
+        self.followed_objects
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .filter(|object| object.instance_id == instance_id)
+            .count()
+    }
+
+    pub(super) fn selected_entry(&self, event_databases: &[Database]) -> Option<DatabaseEntry> {
+        let entries = self.visible_database_entries(event_databases);
+        if entries.is_empty() {
+            None
+        } else {
+            Some(entries[self.selected_row.min(entries.len() - 1)].clone())
+        }
+    }
+
     pub(super) fn selected_database_row(
         &self,
         event_databases: &[Database],
     ) -> Option<DatabaseRow> {
-        let rows = self.visible_database_rows(event_databases);
-        if rows.is_empty() {
-            None
-        } else {
-            Some(rows[self.selected_database.min(rows.len() - 1)].clone())
+        match self.selected_entry(event_databases)? {
+            DatabaseEntry::Database(row) => Some(row),
+            DatabaseEntry::Group { .. } => None,
         }
     }
 
@@ -756,7 +1029,7 @@ impl TablesState {
     }
 
     pub(super) fn on_database_filter_edited(&mut self) {
-        self.selected_database = 0;
+        self.selected_row = 0;
     }
 
     pub(super) fn on_table_filter_edited(&mut self) {
@@ -787,7 +1060,7 @@ impl TablesState {
         if self.open_database.is_some() {
             self.visible_tables().len()
         } else {
-            self.visible_database_rows(event_databases).len()
+            self.visible_database_entries(event_databases).len()
         }
     }
 
@@ -800,11 +1073,11 @@ impl TablesState {
                 self.selected_table.min(len - 1)
             }
         } else {
-            let len = self.visible_database_rows(event_databases).len();
+            let len = self.visible_database_entries(event_databases).len();
             if len == 0 {
                 0
             } else {
-                self.selected_database.min(len - 1)
+                self.selected_row.min(len - 1)
             }
         }
     }
@@ -819,9 +1092,12 @@ impl TablesState {
                 self.summary_range.key()
             )
         } else {
+            let groups = self.visible_database_groups(event_databases);
+            let bases: usize = groups.iter().map(|group| group.rows.len()).sum();
             format!(
-                "vista: bases de datos · {} bases · rango resumen: {}",
-                self.visible_database_rows(event_databases).len(),
+                "vista: bases de datos · {} bases en {} instancias · rango resumen: {}",
+                bases,
+                groups.len(),
                 self.summary_range.key()
             )
         }
@@ -864,10 +1140,156 @@ impl ControlPlane {
             return;
         }
         self.fetch_inventory_databases(cx);
+        self.fetch_followed_objects(cx);
         if self.tables.open_database.is_some() {
             self.fetch_inventory_tables(cx);
             self.ensure_selected_table_summary(cx);
+            self.ensure_procedure_panels(cx);
         }
+    }
+
+    fn fetch_followed_objects(&mut self, cx: &mut Context<Self>) {
+        if self.startup_error.is_some() {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        self.tables.followed_generation = self.tables.followed_generation.wrapping_add(1);
+        let generation = self.tables.followed_generation;
+        self.tables.followed_loading = true;
+        cx.notify();
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { api::fetch_followed_tables(&api_base, &token, &tls) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.tables.followed_generation != generation {
+                    return;
+                }
+                this.tables.followed_loading = false;
+                match result {
+                    Ok(objects) => {
+                        this.tables.followed_objects = Some(objects);
+                        this.tables.followed_error = None;
+                        if this.tables.open_database.is_some() {
+                            this.tables.procedure_generation =
+                                this.tables.procedure_generation.wrapping_add(1);
+                            this.tables.procedure_panels.clear();
+                            this.ensure_procedure_panels(cx);
+                        }
+                    }
+                    Err(api::FetchError::Unauthorized) => this.on_unauthorized(),
+                    Err(api::FetchError::Other(message)) => {
+                        this.tables.followed_error = Some(message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn ensure_procedure_panels(&mut self, cx: &mut Context<Self>) {
+        let procedures = self.tables.followed_procedures_for_open_database();
+        let keys: Vec<String> = procedures.iter().map(procedure_key).collect();
+        self.tables
+            .procedure_panels
+            .retain(|key, _| keys.contains(key));
+        for procedure in procedures {
+            let key = procedure_key(&procedure);
+            if self.tables.procedure_panels.contains_key(&key) {
+                continue;
+            }
+            self.tables.procedure_panels.insert(
+                key.clone(),
+                ProcedurePanelState {
+                    loading: true,
+                    ..ProcedurePanelState::default()
+                },
+            );
+            self.start_procedure_panel_fetch(procedure, key, cx);
+        }
+    }
+
+    fn start_procedure_panel_fetch(
+        &mut self,
+        procedure: FollowedObject,
+        key: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(database) = self.tables.open_database.clone() else {
+            return;
+        };
+        let generation = self.tables.procedure_generation;
+        let Some(token) = self.token.clone() else {
+            if let Some(panel) = self.tables.procedure_panels.get_mut(&key) {
+                panel.loading = false;
+                panel.error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
+            }
+            cx.notify();
+            return;
+        };
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        let schema_name = procedure.schema_name.clone();
+        let procedure_name = procedure.table_name.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let (summary, events) = executor
+                .spawn(async move {
+                    let summary = api::fetch_table_summary(
+                        &api_base,
+                        &token,
+                        &tls,
+                        &database.instance_id,
+                        &database.database_name,
+                        &schema_name,
+                        &procedure_name,
+                        TableRange::Last24h,
+                    );
+                    let mut filters = Filters::cleared();
+                    filters.instance = Some(database.instance_id.clone());
+                    filters.database = Some(database.database_name.clone());
+                    filters.object = Some(format!("{schema_name}.{procedure_name}"));
+                    filters.range = RangePreset::Last24h;
+                    let events = api::fetch_events(&api_base, &token, &filters, 0, &tls);
+                    (summary, events)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.tables.procedure_generation != generation {
+                    return;
+                }
+                let mut unauthorized = false;
+                if let Some(panel) = this.tables.procedure_panels.get_mut(&key) {
+                    panel.loading = false;
+                    panel.error = None;
+                    match summary {
+                        Ok(summary) => panel.summary = Some(summary),
+                        Err(api::FetchError::Unauthorized) => unauthorized = true,
+                        Err(api::FetchError::Other(message)) => panel.error = Some(message),
+                    }
+                    match events {
+                        Ok(events) => panel.events = Some(events.items),
+                        Err(api::FetchError::Unauthorized) => unauthorized = true,
+                        Err(api::FetchError::Other(message)) => {
+                            if panel.error.is_none() {
+                                panel.error = Some(message);
+                            }
+                        }
+                    }
+                }
+                if unauthorized {
+                    this.on_unauthorized();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn fetch_inventory_databases(&mut self, cx: &mut Context<Self>) {
@@ -1062,46 +1484,51 @@ impl ControlPlane {
                 .as_ref()
                 .map(|snapshot| snapshot.databases.as_slice())
                 .unwrap_or(&[]);
-            self.tables.visible_database_rows(event_databases).len()
+            self.tables.visible_database_entries(event_databases).len()
         };
         if len == 0 {
             return;
         }
-        let current = self.tables.selected_database.min(len - 1);
+        let current = self.tables.selected_row.min(len - 1);
         let next = if delta < 0 {
             current.saturating_sub(1)
         } else {
             (current + 1).min(len - 1)
         };
         if next != current {
-            self.tables.selected_database = next;
+            self.tables.selected_row = next;
             self.scroll[View::Databases.index()].scroll_to_item(next);
             cx.notify();
         }
     }
 
     fn open_selected_database(&mut self, cx: &mut Context<Self>) {
-        let row = {
+        let entry = {
             let event_databases = self
                 .snapshot
                 .as_ref()
                 .map(|snapshot| snapshot.databases.as_slice())
                 .unwrap_or(&[]);
-            self.tables.selected_database_row(event_databases)
+            self.tables.selected_entry(event_databases)
         };
-        let Some(row) = row else {
-            return;
-        };
-        // Its state and what to do are already on screen.
-        if !row.opens_tables() {
-            return;
+        match entry {
+            Some(DatabaseEntry::Group { instance_id, .. }) => {
+                self.tables.toggle_instance_group(&instance_id);
+                cx.notify();
+            }
+            Some(DatabaseEntry::Database(row)) => {
+                // Its state and what to do are already on screen.
+                if row.opens_tables() {
+                    self.open_database_pane(row.instance_id, row.database_name, cx);
+                }
+            }
+            None => {}
         }
-        self.open_database_pane(row.instance_id, row.database_name, cx);
     }
 
     fn set_state_filter(&mut self, filter: Option<StateGroup>, cx: &mut Context<Self>) {
         self.tables.state_filter = filter;
-        self.tables.selected_database = 0;
+        self.tables.selected_row = 0;
         cx.notify();
     }
 
@@ -1136,6 +1563,7 @@ impl ControlPlane {
         self.notice = None;
         self.confirm_delete = None;
         self.fetch_inventory_tables(cx);
+        self.ensure_procedure_panels(cx);
         cx.notify();
     }
 
@@ -1148,6 +1576,7 @@ impl ControlPlane {
 
     fn focus_database_search(&mut self, cx: &mut Context<Self>) {
         self.tables.table_search_focused = false;
+        self.tables.procedure_form.focused = false;
         self.tables.database_search_focused = true;
         self.search_focused = false;
         self.dropdown.close();
@@ -1156,7 +1585,18 @@ impl ControlPlane {
 
     fn focus_table_search(&mut self, cx: &mut Context<Self>) {
         self.tables.database_search_focused = false;
+        self.tables.procedure_form.focused = false;
         self.tables.table_search_focused = true;
+        self.search_focused = false;
+        self.dropdown.close();
+        cx.notify();
+    }
+
+    fn focus_procedure_form(&mut self, field: ProcedureField, cx: &mut Context<Self>) {
+        self.tables.procedure_form.active = field;
+        self.tables.procedure_form.focused = true;
+        self.tables.database_search_focused = false;
+        self.tables.table_search_focused = false;
         self.search_focused = false;
         self.dropdown.close();
         cx.notify();
@@ -1225,23 +1665,11 @@ impl ControlPlane {
         }
     }
 
-    fn click_follow_toggle(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(form) = self.tables.follow_form.as_mut() {
-            if form.submitting || index >= FOLLOW_ACTIONS.len() {
-                return;
-            }
-            form.active = index;
-            form.toggle(index);
-            cx.notify();
-        }
-    }
-
     fn click_follow_label(&mut self, cx: &mut Context<Self>) {
         if let Some(form) = self.tables.follow_form.as_mut() {
             if form.submitting {
                 return;
             }
-            form.active = FOLLOW_LABEL_FIELD;
             form.error = None;
             cx.notify();
         }
@@ -1257,12 +1685,33 @@ impl ControlPlane {
         };
         match action {
             FollowKey::Ignored => {}
-            FollowKey::Changed => cx.notify(),
             FollowKey::Cancel => {
                 self.tables.follow_form = None;
                 cx.notify();
             }
             FollowKey::Submit => self.save_follow_form(cx),
+        }
+    }
+
+    pub(super) fn procedure_form_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let pressed = event.keystroke.key.as_str();
+        let shift = event.keystroke.modifiers.shift;
+        let (primary, alt) = key_modifiers(&event.keystroke);
+        let action = if self.tables.open_database.is_some() {
+            self.tables
+                .procedure_form
+                .handle_key(pressed, shift, primary, alt, event.is_held)
+        } else {
+            ProcedureKey::Ignored
+        };
+        match action {
+            ProcedureKey::Ignored => {}
+            ProcedureKey::Changed => cx.notify(),
+            ProcedureKey::Blur => {
+                self.tables.procedure_form.focused = false;
+                cx.notify();
+            }
+            ProcedureKey::Submit => self.save_procedure_form(cx),
         }
     }
 
@@ -1324,7 +1773,7 @@ impl ControlPlane {
                     self.move_database_selection(-1, cx);
                     true
                 }
-                "enter" => {
+                "enter" | "space" => {
                     self.open_selected_database(cx);
                     true
                 }
@@ -1346,13 +1795,19 @@ impl ControlPlane {
                 "escape" if !self.tables.database_filter.trim().is_empty() => {
                     self.tables.database_filter.clear();
                     self.tables.database_filter_edit.reset();
-                    self.tables.selected_database = 0;
+                    self.tables.selected_row = 0;
                     cx.notify();
                     true
                 }
                 "escape" => false,
                 _ => false,
             };
+        }
+        if self.tables.confirm_unfollow_procedure.is_some() && pressed == "escape" {
+            self.tables.confirm_unfollow_procedure = None;
+            self.notice = None;
+            cx.notify();
+            return true;
         }
         if let Some(pending) = self.tables.confirm_unfollow.clone() {
             if matches!(pressed, "enter" | "d") {
@@ -1386,6 +1841,10 @@ impl ControlPlane {
                 self.toggle_expanded_table(cx);
                 true
             }
+            "p" => {
+                self.focus_procedure_form(ProcedureField::Name, cx);
+                true
+            }
             "f" => {
                 self.open_follow_form(cx);
                 true
@@ -1400,10 +1859,6 @@ impl ControlPlane {
             }
             "v" => {
                 self.open_table_events(cx);
-                true
-            }
-            "s" => {
-                self.download_table_script(cx);
                 true
             }
             "escape" => {
@@ -1479,6 +1934,111 @@ impl ControlPlane {
         .detach();
     }
 
+    fn save_procedure_form(&mut self, cx: &mut Context<Self>) {
+        if self.tables.procedure_form.submitting {
+            return;
+        }
+        if self.deny_viewer(cx) {
+            return;
+        }
+        let Some(database) = self.tables.open_database.clone() else {
+            return;
+        };
+        let body = match self
+            .tables
+            .procedure_form
+            .body(&database.instance_id, &database.database_name)
+        {
+            Ok(body) => body,
+            Err(message) => {
+                self.tables.procedure_form.error = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+        let Some(token) = self.token.clone() else {
+            self.tables.procedure_form.error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
+            cx.notify();
+            return;
+        };
+        let schema_name = self.tables.procedure_form.schema_name.trim().to_string();
+        let procedure_name = self.tables.procedure_form.procedure_name.trim().to_string();
+        self.tables.procedure_form.submitting = true;
+        self.tables.procedure_form.error = None;
+        cx.notify();
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { api::save_followed_table(&api_base, &token, &tls, &body) })
+                .await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(()) => {
+                    this.tables.procedure_form.reset_after_save();
+                    this.set_notice(
+                        format!("Seguimiento guardado para {schema_name}.{procedure_name}"),
+                        theme().success,
+                        cx,
+                    );
+                    this.refresh_databases_view(cx);
+                }
+                Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                    this.tables.procedure_form.submitting = false;
+                    this.on_unauthorized();
+                }
+                Err(message) => {
+                    this.tables.procedure_form.submitting = false;
+                    this.tables.procedure_form.error = Some(message);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn request_unfollow_procedure(&mut self, procedure: FollowedObject, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
+        let key = procedure.object_key();
+        if self.tables.confirm_unfollow_procedure.as_deref() != Some(key.as_str()) {
+            self.tables.confirm_unfollow_procedure = Some(key.clone());
+            self.set_notice(
+                format!(
+                    "Haz clic en Dejar de seguir otra vez para dejar de seguir {key} · Esc cancela"
+                ),
+                theme().warn,
+                cx,
+            );
+            return;
+        }
+        self.tables.confirm_unfollow_procedure = None;
+        let Some(database) = self.tables.open_database.clone() else {
+            return;
+        };
+        let instance_id = database.instance_id;
+        let database_name = database.database_name;
+        let schema_name = procedure.schema_name;
+        let table_name = procedure.table_name;
+        self.run_action(
+            format!("Dejando de seguir {schema_name}.{table_name}…"),
+            move |base, token, tls| {
+                api::delete_followed_table(
+                    base,
+                    token,
+                    tls,
+                    &instance_id,
+                    &database_name,
+                    &schema_name,
+                    &table_name,
+                )
+                .map(|_| format!("Dejado de seguir {schema_name}.{table_name}"))
+            },
+            cx,
+        );
+    }
+
     fn request_unfollow(&mut self, cx: &mut Context<Self>) {
         if self.deny_viewer(cx) {
             return;
@@ -1547,49 +2107,21 @@ impl ControlPlane {
         filters.database = Some(database.database_name);
         filters.object = Some(format!("{}.{}", table.schema_name, table.table_name));
         self.tables.blur_search();
+        self.tables.procedure_form.focused = false;
         self.open_audit(filters, None, cx);
     }
 
-    fn download_table_script(&mut self, cx: &mut Context<Self>) {
-        if self.deny_viewer(cx) {
-            return;
-        }
+    fn open_procedure_events(&mut self, procedure: &FollowedObject, cx: &mut Context<Self>) {
         let Some(database) = self.tables.open_database.clone() else {
             return;
         };
-        let Some(token) = self.token.clone() else {
-            self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
-            return;
-        };
-        let instance_id = database.instance_id.clone();
-        let database_name = database.database_name.clone();
-        let fetch_database = database_name.clone();
-        let api_base = self.api_base.clone();
-        let tls = self.tls.clone();
-        self.set_notice("Generando script para el DBA…", theme().accent, cx);
-        cx.spawn(async move |this, cx| {
-            let executor = cx.background_executor().clone();
-            let result = executor
-                .spawn(async move {
-                    api::fetch_followed_tables_script(
-                        &api_base,
-                        &token,
-                        &tls,
-                        &instance_id,
-                        &fetch_database,
-                    )
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(text) => {
-                    let filename = api::table_script_filename(&database_name);
-                    this.open_save_chooser(filename, PendingSave::Script { text }, cx);
-                }
-                Err(message) if message == api::UNAUTHORIZED_MESSAGE => this.on_unauthorized(),
-                Err(message) => this.set_notice(message, theme().danger, cx),
-            });
-        })
-        .detach();
+        let mut filters = Filters::cleared();
+        filters.instance = Some(database.instance_id);
+        filters.database = Some(database.database_name);
+        filters.object = Some(procedure.object_key());
+        self.tables.blur_search();
+        self.tables.procedure_form.focused = false;
+        self.open_audit(filters, None, cx);
     }
 
     // ---- rendering -----------------------------------------------------
@@ -1604,7 +2136,7 @@ impl ControlPlane {
             return self.render_follow_form(cx);
         }
         if self.tables.open_database.is_some() {
-            self.render_tables_pane(now, cx)
+            self.render_tables_pane(snapshot, now, cx)
         } else {
             self.render_databases_pane(snapshot, now, cx)
         }
@@ -1639,9 +2171,11 @@ impl ControlPlane {
                 this.search_focused = false;
                 if table_mode {
                     this.tables.database_search_focused = false;
+                    this.tables.procedure_form.focused = false;
                     this.tables.table_search_focused = true;
                 } else {
                     this.tables.table_search_focused = false;
+                    this.tables.procedure_form.focused = false;
                     this.tables.database_search_focused = true;
                 }
                 cx.notify();
@@ -1655,6 +2189,7 @@ impl ControlPlane {
         now: DateTime<Utc>,
         cx: &mut Context<Self>,
     ) -> Div {
+        let entries = self.tables.visible_database_entries(&snapshot.databases);
         let rows = self.tables.visible_database_rows(&snapshot.databases);
         let with_inventory = rows.iter().filter(|row| row.in_inventory).count();
         let all = self.tables.searched_database_rows(&snapshot.databases);
@@ -1671,9 +2206,9 @@ impl ControlPlane {
             "BASES DE DATOS",
             subtitle,
             if has_states {
-                "j/k seleccionar · Enter tablas · / buscar · e estado · l leer bases"
+                "j/k seleccionar · Enter/Espacio abrir o plegar instancia · / buscar · e estado · l leer bases"
             } else {
-                "j/k seleccionar · Enter abrir tablas · / buscar · r actualizar · F2 tema"
+                "j/k seleccionar · Enter/Espacio abrir · / buscar · r actualizar · F2 tema"
             },
         );
         let search_row = div()
@@ -1690,7 +2225,7 @@ impl ControlPlane {
         } else {
             (120.0, 80.0, 110.0, 80.0, 110.0)
         };
-        let mut head = vec![("INSTANCIA", None), ("BASE DE DATOS", None)];
+        let mut head = vec![("BASE DE DATOS", None)];
         if has_states {
             head.push(("ESTADO", Some(W_DATABASE_STATE)));
         }
@@ -1702,10 +2237,10 @@ impl ControlPlane {
             ("ÚLTIMO EVENTO", Some(last_w)),
         ]);
         let table_head = table_head(&head);
-        let selected = if rows.is_empty() {
+        let selected = if entries.is_empty() {
             0
         } else {
-            self.tables.selected_database.min(rows.len() - 1)
+            self.tables.selected_row.min(entries.len() - 1)
         };
         let mut children: Vec<AnyElement> = Vec::new();
         if let Some(error) = &self.tables.inventory_error {
@@ -1719,7 +2254,18 @@ impl ControlPlane {
                     .into_any_element(),
             );
         }
-        if rows.is_empty() {
+        if let Some(error) = &self.tables.followed_error {
+            children.push(
+                div()
+                    .py(px(4.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme().danger))
+                    .whitespace_normal()
+                    .child(format!("No se pudo cargar el seguimiento: {error}"))
+                    .into_any_element(),
+            );
+        }
+        if entries.is_empty() {
             let (title, detail) = if self.tables.state_filter.is_some() {
                 (
                     "Ninguna base de datos en ese estado",
@@ -1743,107 +2289,191 @@ impl ControlPlane {
             };
             children.push(empty_state(title, detail).into_any_element());
         } else {
-            for (index, row) in rows.iter().enumerate() {
+            for (index, entry) in entries.iter().enumerate() {
                 let is_selected = index == selected;
-                let instance_id = row.instance_id.clone();
-                let database_name = row.database_name.clone();
-                let tables_cell = if row.in_inventory {
-                    cell_text(
-                        &format::format_count(row.tables.unwrap_or(0)),
-                        theme().text,
-                        Some(tables_w),
-                        false,
-                        11.0,
-                    )
-                } else if row.state().is_some() {
-                    cell_text("—", theme().faint, Some(tables_w), false, 11.0)
-                } else {
-                    cell_text("sin inventario", theme().warn, Some(tables_w), false, 10.5)
-                };
-                let columns_cell = if row.in_inventory {
-                    cell_text(
-                        &format::format_count(row.columns.unwrap_or(0)),
-                        theme().muted,
-                        Some(columns_w),
-                        false,
-                        11.0,
-                    )
-                } else {
-                    cell_text("—", theme().faint, Some(columns_w), false, 11.0)
-                };
-                // Data kept from before the database stopped being readable
-                // shows its date, not an age.
-                let stale = row.state().is_some_and(DatabaseState::offers_read);
-                let updated = match row.updated_at.as_deref().filter(|value| !value.is_empty()) {
-                    Some(value) if stale => {
-                        format!(
-                            "del {}",
-                            format::format_exact(value).get(..10).unwrap_or(value)
-                        )
+                match entry {
+                    DatabaseEntry::Group {
+                        instance_id,
+                        expanded,
+                    } => {
+                        let bases = rows
+                            .iter()
+                            .filter(|row| &row.instance_id == instance_id)
+                            .count();
+                        let followed = self.tables.followed_count_for_instance(instance_id);
+                        let instance = snapshot
+                            .instances
+                            .iter()
+                            .find(|item| &item.id == instance_id);
+                        let name = instance
+                            .map(|item| item.name.clone())
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or_else(|| instance_id.clone());
+                        let marker = if *expanded { "▾" } else { "▸" };
+                        let info = format!(
+                            "{bases} {} · {followed} seguidos",
+                            if bases == 1 { "base" } else { "bases" }
+                        );
+                        let agent_cell = match instance {
+                            Some(instance) => instance_agent_cell(
+                                instance,
+                                agent_version_for_instance(&snapshot.agents, &instance.id),
+                                now,
+                                Some(132.0),
+                            ),
+                            None => status_cell("sin agente", theme().faint, Some(132.0)),
+                        };
+                        let click_id = instance_id.clone();
+                        children.push(
+                            selectable_row(format!("instance-group-{instance_id}"), is_selected)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.tables.selected_row = index;
+                                    this.tables.toggle_instance_group(&click_id);
+                                    cx.notify();
+                                }))
+                                .child(row_bar(is_selected))
+                                .child(row_gutter(is_selected))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .px(px(6.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .min_w_0()
+                                                .child(
+                                                    div()
+                                                        .flex_none()
+                                                        .text_size(px(11.0))
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_color(rgb(theme().text))
+                                                        .child(format!("{marker} {name}")),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_size(px(10.5))
+                                                        .text_color(rgb(theme().muted))
+                                                        .child(info),
+                                                ),
+                                        )
+                                        .child(agent_cell),
+                                )
+                                .into_any_element(),
+                        );
                     }
-                    value => relative_or_dash(value, now),
-                };
-                let updated_cell = cell_text(
-                    &updated,
-                    if stale { theme().warn } else { theme().muted },
-                    Some(updated_w),
-                    false,
-                    11.0,
-                );
-                let state_cell = has_states.then(|| {
-                    let state = row.state();
-                    cell_text(
-                        state.map_or("—", DatabaseState::label),
-                        state.map_or(theme().faint, state_color),
-                        Some(W_DATABASE_STATE),
-                        false,
-                        10.5,
-                    )
-                });
-                let opens = row.opens_tables();
-                children.push(
-                    selectable_row(
-                        format!("database-row-{}-{}", row.instance_id, row.database_name),
-                        is_selected,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if opens {
-                            this.open_database_pane(instance_id.clone(), database_name.clone(), cx);
+                    DatabaseEntry::Database(row) => {
+                        let instance_id = row.instance_id.clone();
+                        let database_name = row.database_name.clone();
+                        let tables_cell = if row.in_inventory {
+                            cell_text(
+                                &format::format_count(row.tables.unwrap_or(0)),
+                                theme().text,
+                                Some(tables_w),
+                                false,
+                                11.0,
+                            )
+                        } else if row.state().is_some() {
+                            cell_text("—", theme().faint, Some(tables_w), false, 11.0)
                         } else {
-                            this.tables.selected_database = index;
-                            cx.notify();
-                        }
-                    }))
-                    .child(row_bar(is_selected))
-                    .child(row_gutter(is_selected))
-                    .child(cell_text(&row.instance_id, theme().text, None, true, 11.0))
-                    .child(cell_text(
-                        &row.database_name,
-                        theme().text,
-                        None,
-                        false,
-                        11.0,
-                    ))
-                    .children(state_cell)
-                    .child(tables_cell)
-                    .child(columns_cell)
-                    .child(updated_cell)
-                    .child(cell_text(
-                        &format::format_count(row.event_count),
-                        theme().faint,
-                        Some(events_w),
-                        false,
-                        11.0,
-                    ))
-                    .child(cell_text(
-                        &relative_or_dash(row.last_event_at.as_deref(), now),
-                        theme().muted,
-                        Some(last_w),
-                        false,
-                        11.0,
-                    ))
-                    .into_any_element(),
-                );
+                            cell_text("sin inventario", theme().warn, Some(tables_w), false, 10.5)
+                        };
+                        let columns_cell = if row.in_inventory {
+                            cell_text(
+                                &format::format_count(row.columns.unwrap_or(0)),
+                                theme().muted,
+                                Some(columns_w),
+                                false,
+                                11.0,
+                            )
+                        } else {
+                            cell_text("—", theme().faint, Some(columns_w), false, 11.0)
+                        };
+                        // Data kept from before the database stopped being readable
+                        // shows its date, not an age.
+                        let stale = row.state().is_some_and(DatabaseState::offers_read);
+                        let updated =
+                            match row.updated_at.as_deref().filter(|value| !value.is_empty()) {
+                                Some(value) if stale => format!(
+                                    "del {}",
+                                    format::format_exact(value).get(..10).unwrap_or(value)
+                                ),
+                                value => relative_or_dash(value, now),
+                            };
+                        let updated_cell = cell_text(
+                            &updated,
+                            if stale { theme().warn } else { theme().muted },
+                            Some(updated_w),
+                            false,
+                            11.0,
+                        );
+                        let state_cell = has_states.then(|| {
+                            let state = row.state();
+                            cell_text(
+                                state.map_or("—", DatabaseState::label),
+                                state.map_or(theme().faint, state_color),
+                                Some(W_DATABASE_STATE),
+                                false,
+                                10.5,
+                            )
+                        });
+                        let opens = row.opens_tables();
+                        children.push(
+                            selectable_row(
+                                format!("database-row-{}-{}", row.instance_id, row.database_name),
+                                is_selected,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.tables.selected_row = index;
+                                if opens {
+                                    this.open_database_pane(
+                                        instance_id.clone(),
+                                        database_name.clone(),
+                                        cx,
+                                    );
+                                } else {
+                                    cx.notify();
+                                }
+                            }))
+                            .child(row_bar(is_selected))
+                            .child(row_gutter(is_selected))
+                            .child(cell_text(
+                                &format!("   {}", row.database_name),
+                                theme().text,
+                                None,
+                                false,
+                                11.0,
+                            ))
+                            .children(state_cell)
+                            .child(tables_cell)
+                            .child(columns_cell)
+                            .child(updated_cell)
+                            .child(cell_text(
+                                &format::format_count(row.event_count),
+                                theme().faint,
+                                Some(events_w),
+                                false,
+                                11.0,
+                            ))
+                            .child(cell_text(
+                                &relative_or_dash(row.last_event_at.as_deref(), now),
+                                theme().muted,
+                                Some(last_w),
+                                false,
+                                11.0,
+                            ))
+                            .into_any_element(),
+                        );
+                    }
+                }
             }
         }
         let scroll = div()
@@ -1864,10 +2494,10 @@ impl ControlPlane {
             .child(search_row)
             .child(table_head)
             .child(scroll)
-            .children(
-                rows.get(selected)
-                    .and_then(|row| self.render_database_help(row, cx)),
-            )
+            .children(entries.get(selected).and_then(|entry| match entry {
+                DatabaseEntry::Database(row) => self.render_database_help(row, cx),
+                DatabaseEntry::Group { .. } => None,
+            }))
     }
 
     fn render_state_chips(&self, rows: &[DatabaseRow], cx: &mut Context<Self>) -> Div {
@@ -1938,13 +2568,24 @@ impl ControlPlane {
         )
     }
 
-    fn render_tables_pane(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
+    fn render_tables_pane(
+        &self,
+        snapshot: &Snapshot,
+        now: DateTime<Utc>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let Some(database) = self.tables.open_database.as_ref() else {
             return div();
         };
         let all_tables = self.tables.tables.as_deref().unwrap_or(&[]);
         let visible = self.tables.visible_tables();
         let pending_unfollow = self.tables.confirm_unfollow.is_some();
+        let category_warning = snapshot
+            .instances
+            .iter()
+            .find(|instance| instance.id == database.instance_id)
+            .and_then(|instance| category_notice(&instance.categories));
+        let procedure_count = self.tables.followed_procedures_for_open_database().len();
         let header = div()
             .flex()
             .items_center()
@@ -1984,13 +2625,11 @@ impl ControlPlane {
                     ),
             )
             .child(
-                gated_button(
-                    self.can_mutate(),
-                    "tables-download-script",
-                    "Descargar script para el DBA",
-                    theme().accent,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.download_table_script(cx))),
+                div()
+                    .flex_none()
+                    .text_size(px(10.0))
+                    .text_color(rgb(theme().faint))
+                    .child(format!("{procedure_count} procedimientos seguidos")),
             );
         let kept = self
             .tables
@@ -2059,7 +2698,7 @@ impl ControlPlane {
                     .text_size(px(10.0))
                     .text_color(rgb(theme().faint))
                     .truncate()
-                    .child("f seguir/editar · d dejar de seguir · t rango · v eventos · s script"),
+                    .child("p procedimiento · f seguir/editar · d dejar de seguir · t rango · v eventos"),
             );
         let list_head = table_head(&[
             ("ESQUEMA.TABLA", None),
@@ -2180,6 +2819,19 @@ impl ControlPlane {
             .flex_1()
             .min_h_0()
             .child(header)
+            .children(category_warning.map(|text| {
+                div()
+                    .mb(px(6.0))
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .border_1()
+                    .border_color(rgb(theme().warn))
+                    .rounded_sm()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().warn))
+                    .whitespace_normal()
+                    .child(text)
+            }))
             .children(kept)
             .child(toolbar)
             .child(
@@ -2190,7 +2842,29 @@ impl ControlPlane {
                     .min_h_0()
                     .gap(px(10.0))
                     .child(list)
-                    .child(self.render_table_panel(now, cx)),
+                    .child(self.render_side_panel(now, cx)),
+            )
+    }
+
+    fn render_side_panel(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(320.0))
+            .min_h_0()
+            .child(
+                div()
+                    .id("tables-side-scroll")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(10.0))
+                    .overflow_y_scroll()
+                    .child(self.render_table_panel(now, cx))
+                    .child(self.render_procedures_section(now, cx))
+                    .child(self.render_procedure_form(cx)),
             )
     }
 
@@ -2200,8 +2874,6 @@ impl ControlPlane {
                 "TABLA SELECCIONADA",
                 "selecciona una tabla para ver su resumen".to_string(),
             )
-            .flex_none()
-            .w(px(340.0))
             .child(
                 div()
                     .py(px(8.0))
@@ -2243,15 +2915,6 @@ impl ControlPlane {
                         .text_color(rgb(theme().muted))
                         .whitespace_normal()
                         .child(format!("Etiqueta: {}", followed.label)),
-                );
-            }
-            if !followed.actions.is_empty() {
-                content = content.child(
-                    div()
-                        .text_size(px(10.0))
-                        .text_color(rgb(theme().faint))
-                        .truncate()
-                        .child(format!("Acciones: {}", followed.actions.join(", "))),
                 );
             }
             if coverage == TableCoverage::Pending {
@@ -2379,18 +3042,297 @@ impl ControlPlane {
             "TABLA SELECCIONADA",
             format!("{} · {}", table_key(table), coverage.label()),
         )
-        .flex_none()
-        .w(px(340.0))
-        .min_h_0()
-        .child(
-            div()
-                .id("table-panel-scroll")
+        .child(content)
+    }
+
+    fn render_procedures_section(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
+        let procedures = self.tables.followed_procedures_for_open_database();
+        let mut section = dash_section(
+            "PROCEDIMIENTOS SEGUIDOS",
+            format!(
+                "{} {}",
+                procedures.len(),
+                if procedures.len() == 1 {
+                    "seguido"
+                } else {
+                    "seguidos"
+                }
+            ),
+        );
+        if let Some(error) = &self.tables.followed_error {
+            section = section.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().danger))
+                    .whitespace_normal()
+                    .child(format!("No se pudo cargar el seguimiento: {error}")),
+            );
+        }
+        if procedures.is_empty() {
+            return section.child(dash_empty(
+                "Aún no hay procedimientos seguidos en esta base.",
+            ));
+        }
+        for (index, procedure) in procedures.iter().enumerate() {
+            let key = procedure_key(procedure);
+            let coverage = coverage_from_status(&procedure.status);
+            let pending = self.tables.confirm_unfollow_procedure.as_deref() == Some(key.as_str());
+            let panel = self.tables.procedure_panels.get(&key);
+            let mut card = div()
                 .flex()
                 .flex_col()
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(content),
+                .gap(px(4.0))
+                .p(px(6.0))
+                .border_1()
+                .border_color(rgb(theme().line2))
+                .rounded_sm();
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(MONO)
+                            .text_size(px(11.0))
+                            .text_color(rgb(theme().text))
+                            .child(procedure.object_key()),
+                    )
+                    .child(status_cell(
+                        coverage.label(),
+                        coverage_color(coverage),
+                        None,
+                    )),
+            );
+            if !procedure.label.trim().is_empty() {
+                card = card.child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(rgb(theme().muted))
+                        .whitespace_normal()
+                        .child(format!("Etiqueta: {}", procedure.label)),
+                );
+            }
+            if coverage == TableCoverage::Pending {
+                card = card.child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(rgb(theme().warn))
+                        .whitespace_normal()
+                        .child(PENDING_HINT),
+                );
+            }
+            let summary = panel.and_then(|panel| panel.summary.as_ref());
+            let executions = summary.map(procedure_execute_count);
+            let last = summary
+                .and_then(|summary| summary.last_event_at.as_deref())
+                .or(procedure.last_event_at.as_deref());
+            let accounts = summary.map(procedure_account_count);
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .py(px(2.0))
+                    .border_t_1()
+                    .border_b_1()
+                    .border_color(rgb(theme().line))
+                    .child(procedure_kpi(
+                        executions
+                            .map(format::format_count)
+                            .unwrap_or_else(|| "—".to_string()),
+                        "ejecuciones 24 h",
+                    ))
+                    .child(procedure_kpi(
+                        relative_or_dash(last, now),
+                        "última ejecución",
+                    ))
+                    .child(procedure_kpi(
+                        accounts
+                            .map(|count| format::format_count(count as i64))
+                            .unwrap_or_else(|| "—".to_string()),
+                        "cuentas",
+                    )),
+            );
+            if let Some(panel) = panel {
+                if let Some(error) = &panel.error {
+                    card = card.child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(theme().danger))
+                            .whitespace_normal()
+                            .child(format!("No se pudo cargar el resumen: {error}")),
+                    );
+                } else if panel.loading && panel.summary.is_none() && panel.events.is_none() {
+                    card = card.child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(theme().muted))
+                            .child("Cargando ejecuciones…"),
+                    );
+                }
+                if let Some(events) = &panel.events {
+                    let latest = latest_executions(events, 3);
+                    if latest.is_empty() {
+                        card = card.child(dash_empty("Sin ejecuciones en las últimas 24 h."));
+                    } else {
+                        card = card.child(
+                            div()
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(theme().faint))
+                                .child("ÚLTIMAS EJECUCIONES"),
+                        );
+                        for event in latest {
+                            card = card.child(procedure_event_row(event, now));
+                        }
+                    }
+                }
+            }
+            let open_procedure = procedure.clone();
+            let unfollow_procedure = procedure.clone();
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .flex_wrap()
+                    .child(
+                        action_button(
+                            format!("procedure-events-{index}"),
+                            "Ver todos los eventos",
+                            theme().accent,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_procedure_events(&open_procedure, cx)
+                        })),
+                    )
+                    .child(
+                        gated_button(
+                            self.can_mutate(),
+                            format!("procedure-unfollow-{index}"),
+                            if pending {
+                                "Confirmar dejar de seguir"
+                            } else {
+                                "Dejar de seguir"
+                            },
+                            if pending {
+                                theme().warn
+                            } else {
+                                theme().danger
+                            },
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.request_unfollow_procedure(unfollow_procedure.clone(), cx)
+                        })),
+                    ),
+            );
+            section = section.child(card);
+        }
+        section
+    }
+
+    fn render_procedure_form(&self, cx: &mut Context<Self>) -> Div {
+        let Some(database) = self.tables.open_database.as_ref() else {
+            return div();
+        };
+        let form = &self.tables.procedure_form;
+        let schema_focused = form.focused && form.active == ProcedureField::Schema;
+        let name_focused = form.focused && form.active == ProcedureField::Name;
+        let schema_box = input_box(
+            "procedure-schema",
+            "esq",
+            schema_focused,
+            self.text_field(FieldId::ProcedureSchema, "dbo", cx),
+        )
+        .on_click(cx.listener(|this, _, window, cx| {
+            window.focus(&this.focus_handle, cx);
+            this.focus_procedure_form(ProcedureField::Schema, cx);
+        }));
+        let name_box = input_box(
+            "procedure-name",
+            "proc",
+            name_focused,
+            self.text_field(FieldId::ProcedureName, "sp_CierraMes", cx),
+        )
+        .on_click(cx.listener(|this, _, window, cx| {
+            window.focus(&this.focus_handle, cx);
+            this.focus_procedure_form(ProcedureField::Name, cx);
+        }));
+        let mut section = dash_section(
+            "SEGUIR UN PROCEDIMIENTO",
+            format!("{} / {}", database.instance_id, database.database_name),
+        );
+        section = section.child(
+            div()
+                .flex()
+                .items_end()
+                .gap(px(6.0))
+                .flex_wrap()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .w(px(92.0))
+                        .child(
+                            div()
+                                .text_size(px(9.5))
+                                .text_color(rgb(theme().muted))
+                                .child("ESQUEMA"),
+                        )
+                        .child(schema_box),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .flex_1()
+                        .min_w(px(110.0))
+                        .child(
+                            div()
+                                .text_size(px(9.5))
+                                .text_color(rgb(theme().muted))
+                                .child("PROCEDIMIENTO"),
+                        )
+                        .child(name_box),
+                )
+                .child(
+                    gated_button(
+                        self.can_mutate(),
+                        "procedure-follow",
+                        "Seguir",
+                        theme().accent,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.save_procedure_form(cx))),
+                ),
+        );
+        if form.submitting {
+            section = section.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().accent))
+                    .child("Guardando…"),
+            );
+        } else if let Some(error) = &form.error {
+            section = section.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().danger))
+                    .whitespace_normal()
+                    .child(error.clone()),
+            );
+        }
+        section.child(
+            div()
+                .text_size(px(9.5))
+                .text_color(rgb(theme().faint))
+                .whitespace_normal()
+                .child("Las ejecuciones (EXECUTE) llegan de la auditoría general; no hay que ejecutar nada en el servidor."),
         )
     }
 
@@ -2409,58 +3351,9 @@ impl ControlPlane {
                 "{} / {} · {}.{}",
                 form.instance_id, form.database_name, form.schema_name, form.table_name
             ),
-            "Espacio/clic alterna acciones · Tab/↑↓ campo · Enter guardar · Esc cancelar",
+            "Escribe etiqueta (máx. 64) · Enter guardar · Esc cancelar",
         );
         let mut rows: Vec<AnyElement> = Vec::new();
-        for (index, action) in FOLLOW_ACTIONS.iter().enumerate() {
-            let active = form.active == index;
-            let on = form.toggles[index];
-            rows.push(
-                div()
-                    .id(SharedString::from(format!("follow-action-{index}")))
-                    .flex()
-                    .items_center()
-                    .h(px(32.0))
-                    .border_b_1()
-                    .border_color(rgb(theme().line))
-                    .bg(rgb(if active {
-                        theme().selection
-                    } else {
-                        theme().bg
-                    }))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        window.focus(&this.focus_handle, cx);
-                        this.click_follow_toggle(index, cx);
-                    }))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(W_BAR))
-                            .h(px(31.0))
-                            .bg(rgb(if active { theme().sel_bar } else { theme().bg })),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(180.0))
-                            .px(px(10.0))
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(if active { theme().text } else { theme().muted }))
-                            .child(*action),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(12.0))
-                            .text_color(rgb(if on { theme().success } else { theme().muted }))
-                            .child(if on { "[x] Sí" } else { "[ ] No" }),
-                    )
-                    .into_any_element(),
-            );
-        }
         let label_active = form.label_active();
         rows.push(
             div()
@@ -2576,6 +3469,85 @@ impl ControlPlane {
         }
         view.child(buttons)
     }
+}
+
+fn procedure_kpi(value: String, label: &str) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(px(1.0))
+        .child(
+            div()
+                .truncate()
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme().text))
+                .child(value),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_size(px(9.5))
+                .text_color(rgb(theme().faint))
+                .child(label.to_string()),
+        )
+}
+
+fn procedure_event_row(event: &Event, now: DateTime<Utc>) -> Div {
+    let client = event
+        .application_name
+        .as_deref()
+        .or(event.client_host.as_deref())
+        .unwrap_or("—");
+    let (outcome, color) = if event.success {
+        ("éxito", theme().success)
+    } else {
+        ("fallido", theme().danger)
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .h(px(20.0))
+        .child(
+            div()
+                .flex_none()
+                .w(px(70.0))
+                .truncate()
+                .text_size(px(10.0))
+                .text_color(rgb(theme().muted))
+                .child(relative_or_dash(Some(&event.occurred_at), now)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_family(MONO)
+                .text_size(px(10.0))
+                .text_color(rgb(theme().text))
+                .child(non_empty(&event.principal).to_string()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .w(px(70.0))
+                .truncate()
+                .text_size(px(10.0))
+                .text_color(rgb(theme().muted))
+                .child(client.to_string()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .w(px(42.0))
+                .text_size(px(10.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(color))
+                .child(outcome.to_string()),
+        )
 }
 
 fn render_column_expansion(table: &InventoryTable) -> Div {
@@ -2764,12 +3736,38 @@ mod tests {
     }
 
     fn listed(name: &str, status: &str, updated_at: &str) -> InventoryDatabase {
+        listed_on("a", name, status, updated_at)
+    }
+
+    fn listed_on(
+        instance_id: &str,
+        name: &str,
+        status: &str,
+        updated_at: &str,
+    ) -> InventoryDatabase {
         InventoryDatabase {
-            instance_id: "a".into(),
+            instance_id: instance_id.into(),
             database_name: name.into(),
             updated_at: updated_at.into(),
             status: status.into(),
             ..InventoryDatabase::default()
+        }
+    }
+
+    fn followed_object(
+        instance: &str,
+        database: &str,
+        schema: &str,
+        name: &str,
+        kind: &str,
+    ) -> FollowedObject {
+        FollowedObject {
+            instance_id: instance.into(),
+            database_name: database.into(),
+            schema_name: schema.into(),
+            table_name: name.into(),
+            object_type: kind.into(),
+            ..FollowedObject::default()
         }
     }
 
@@ -2909,6 +3907,9 @@ mod tests {
         let filtered = state.visible_database_rows(&events);
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].database_name, "Legacy");
+        let entries = state.visible_database_entries(&events);
+        assert_eq!(entries.len(), 2);
+        state.selected_row = 1;
         assert_eq!(
             state.selected_database_row(&events).unwrap().database_name,
             "Legacy"
@@ -2940,25 +3941,22 @@ mod tests {
     }
 
     #[test]
-    fn follow_form_prefills_toggles_label_counter_and_validates_body() {
+    fn follow_form_body_sends_object_type_table_without_actions_and_caps_label() {
         let mut fresh = FollowForm::new("sql-01", "Sales", "dbo", "Clientes", None);
         assert!(!fresh.editing);
+        let body = fresh.body().unwrap();
         assert_eq!(
-            fresh.selected_actions(),
-            vec!["SELECT", "INSERT", "UPDATE", "DELETE"]
-        );
-        assert_eq!(
-            fresh.body().unwrap(),
+            body,
             serde_json::json!({
                 "instance_id": "sql-01",
                 "database_name": "Sales",
                 "schema_name": "dbo",
                 "table_name": "Clientes",
-                "actions": ["DELETE", "INSERT", "SELECT", "UPDATE"],
+                "object_type": "table",
                 "label": "",
             })
         );
-        fresh.toggle(1); // INSERT off
+        assert!(!body.as_object().unwrap().contains_key("actions"));
         fresh.label = format!("  {}  ", "ñ".repeat(65));
         assert_eq!(fresh.label_counter(), "69/64");
         assert_eq!(
@@ -2967,33 +3965,19 @@ mod tests {
         );
         fresh.label = format!("  {}  ", "ñ".repeat(60));
         let body = fresh.body().unwrap();
-        assert_eq!(
-            body["actions"],
-            serde_json::json!(["DELETE", "SELECT", "UPDATE"])
-        );
+        assert_eq!(body["object_type"], "table");
         assert_eq!(body["label"], "ñ".repeat(60));
-
-        for toggle in &mut fresh.toggles {
-            *toggle = false;
-        }
-        assert_eq!(fresh.body().unwrap_err(), "Selecciona al menos una acción");
 
         let existing = followed("pending", &["DELETE", "SELECT"], "CRM");
         let edit = FollowForm::new("sql-01", "Sales", "dbo", "Clientes", Some(&existing));
         assert!(edit.editing);
-        assert_eq!(edit.toggles, [true, false, false, true]);
         assert_eq!(edit.label, "CRM");
         assert_eq!(edit.label_counter(), "3/64");
     }
 
     #[test]
-    fn follow_form_keys_toggle_only_toggles_and_ignore_label_typing() {
+    fn follow_form_keys_submit_and_cancel_and_ignore_label_typing() {
         let mut form = FollowForm::new("sql-01", "Sales", "dbo", "Clientes", None);
-        assert_eq!(
-            form.handle_key("space", false, false, false, false),
-            FollowKey::Changed
-        );
-        assert!(!form.toggles[0]);
         assert_eq!(
             form.handle_key("enter", false, false, false, true),
             FollowKey::Ignored
@@ -3002,17 +3986,8 @@ mod tests {
             form.handle_key("escape", false, false, false, false),
             FollowKey::Cancel
         );
-        // Move to the label field: printable keys and global shortcuts are
-        // ignored here (the shared text input owns typing; the view consumes
-        // the key event so shortcuts never fire).
-        for _ in 0..FOLLOW_LABEL_FIELD {
-            assert_eq!(
-                form.handle_key("tab", false, false, false, false),
-                FollowKey::Changed
-            );
-        }
         assert!(form.label_active());
-        for key in ["space", "f", "1", "t", "r", "d", "v", "s"] {
+        for key in ["space", "f", "1", "t", "r", "d", "v"] {
             assert_eq!(
                 form.handle_key(key, false, false, false, false),
                 FollowKey::Ignored,
@@ -3020,7 +3995,6 @@ mod tests {
             );
         }
         assert!(form.label.is_empty());
-        assert!(form.selected_actions().len() == 3);
         assert_eq!(
             form.handle_key("enter", false, false, false, false),
             FollowKey::Submit
@@ -3060,15 +4034,12 @@ mod tests {
         assert_eq!(state.key_scope(), TablesKeyScope::FollowForm);
         let mut form = state.follow_form.take().unwrap();
         assert!(!form.editing);
-        form.toggle(2); // UPDATE off
         form.label = "PII".into();
         let body = form.body().unwrap();
         assert_eq!(body["schema_name"], "dbo");
         assert_eq!(body["table_name"], "Clientes");
-        assert_eq!(
-            body["actions"],
-            serde_json::json!(["DELETE", "INSERT", "SELECT"])
-        );
+        assert_eq!(body["object_type"], "table");
+        assert!(!body.as_object().unwrap().contains_key("actions"));
         assert_eq!(body["label"], "PII");
 
         // Save succeeded: server returns the row followed and pending; the
@@ -3122,6 +4093,8 @@ mod tests {
         state.table_search_focused = true;
         assert_eq!(state.key_scope(), TablesKeyScope::TableSearch);
         state.apply_tables(vec![table("dbo", "Clientes", None, vec![])]);
+        state.procedure_form.focused = true;
+        assert_eq!(state.key_scope(), TablesKeyScope::ProcedureForm);
         assert!(state.open_follow_form());
         state.table_search_focused = true;
         state.database_search_focused = true;
@@ -3133,6 +4106,210 @@ mod tests {
         state.reset_view();
         assert_eq!(state.key_scope(), TablesKeyScope::DatabaseList);
         assert!(!state.search_is_focused());
+    }
+
+    #[test]
+    fn database_groups_start_expanded_and_toggle_by_instance() {
+        let mut state = TablesState::new();
+        state.inventory_databases = Some(vec![
+            listed_on("a", "Sales", "read", "2026-05-01T00:00:00Z"),
+            listed_on("a", "HR", "read", "2026-05-01T00:00:00Z"),
+            listed_on("b", "master", "system", ""),
+        ]);
+        let entries = state.visible_database_entries(&[]);
+        assert_eq!(entries.len(), 5);
+        assert_eq!(
+            entries[0],
+            DatabaseEntry::Group {
+                instance_id: "a".into(),
+                expanded: true,
+            }
+        );
+        assert!(matches!(&entries[1], DatabaseEntry::Database(row) if row.database_name == "HR"));
+        assert!(
+            matches!(&entries[2], DatabaseEntry::Database(row) if row.database_name == "Sales")
+        );
+        assert_eq!(
+            entries[3],
+            DatabaseEntry::Group {
+                instance_id: "b".into(),
+                expanded: true,
+            }
+        );
+        assert!(!state.toggle_instance_group("a"));
+        let collapsed = state.visible_database_entries(&[]);
+        assert_eq!(collapsed.len(), 3);
+        assert_eq!(
+            collapsed[0],
+            DatabaseEntry::Group {
+                instance_id: "a".into(),
+                expanded: false,
+            }
+        );
+        assert!(!collapsed
+            .iter()
+            .any(|entry| matches!(entry, DatabaseEntry::Database(row) if row.instance_id == "a")));
+        assert!(state.toggle_instance_group("a"));
+        assert_eq!(state.visible_database_entries(&[]).len(), 5);
+    }
+
+    #[test]
+    fn procedure_form_defaults_schema_validates_and_builds_body() {
+        let mut form = ProcedureForm::new();
+        assert_eq!(form.schema_name, "dbo");
+        assert_eq!(form.active, ProcedureField::Name);
+        assert!(!form.focused);
+        assert!(form
+            .body("sql-01", "Sales")
+            .unwrap_err()
+            .contains("procedimiento"));
+
+        form.procedure_name = " sp_CierraMes ".into();
+        form.schema_name = " dbo ".into();
+        let body = form.body("sql-01", "Sales").unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "instance_id": "sql-01",
+                "database_name": "Sales",
+                "schema_name": "dbo",
+                "table_name": "sp_CierraMes",
+                "object_type": "procedure",
+            })
+        );
+        assert!(!body.as_object().unwrap().contains_key("actions"));
+        assert!(!body.as_object().unwrap().contains_key("label"));
+
+        form.schema_name = " ".into();
+        assert!(form
+            .body("sql-01", "Sales")
+            .unwrap_err()
+            .contains("esquema"));
+        form.schema_name = "dbo".into();
+        form.procedure_name = "x".repeat(129);
+        assert!(form.body("sql-01", "Sales").unwrap_err().contains("128"));
+        form.procedure_name = "sp]X".into();
+        assert!(form.body("sql-01", "Sales").unwrap_err().contains("]"));
+        form.procedure_name = "sp\nX".into();
+        assert!(form
+            .body("sql-01", "Sales")
+            .unwrap_err()
+            .contains("control"));
+
+        form.procedure_name = "sp_X".into();
+        assert_eq!(
+            form.handle_key("tab", false, false, false, false),
+            ProcedureKey::Changed
+        );
+        assert_eq!(form.active, ProcedureField::Schema);
+        assert_eq!(
+            form.handle_key("escape", false, false, false, false),
+            ProcedureKey::Blur
+        );
+        assert_eq!(
+            form.handle_key("enter", false, false, false, false),
+            ProcedureKey::Submit
+        );
+    }
+
+    #[test]
+    fn procedure_panel_helpers_use_execute_and_recent_executions() {
+        let summary = TableSummary {
+            range: "24h".into(),
+            events: 9,
+            last_event_at: Some("2026-03-05T14:30:00Z".into()),
+            by_action: vec![
+                api::TableActionCount {
+                    action: "SELECT".into(),
+                    count: 2,
+                },
+                api::TableActionCount {
+                    action: "EXECUTE".into(),
+                    count: 7,
+                },
+            ],
+            by_principal: vec![
+                api::TablePrincipalCount {
+                    principal: "sa".into(),
+                    count: 5,
+                },
+                api::TablePrincipalCount {
+                    principal: "app".into(),
+                    count: 4,
+                },
+            ],
+        };
+        assert_eq!(procedure_execute_count(&summary), 7);
+        assert_eq!(procedure_account_count(&summary), 2);
+        assert_eq!(procedure_execute_count(&TableSummary::default()), 0);
+        assert_eq!(procedure_account_count(&TableSummary::default()), 0);
+
+        let event = |id: &str, at: &str, success: bool| Event {
+            id: id.into(),
+            occurred_at: at.into(),
+            received_at: at.into(),
+            instance_id: "sql-01".into(),
+            database_name: Some("Sales".into()),
+            engine: "sqlserver".into(),
+            category: "dml".into(),
+            action: "EXECUTE".into(),
+            principal: "sa".into(),
+            client_host: Some("SSMS".into()),
+            object_name: Some("dbo.sp_X".into()),
+            application_name: Some("SSMS".into()),
+            statement: None,
+            success,
+            severity: "info".into(),
+            session_id: "s".into(),
+            sequence_no: 1,
+            raw: "{}".into(),
+        };
+        let events = vec![
+            event("old", "2026-03-05T14:00:00Z", true),
+            event("new", "2026-03-05T14:30:00Z", false),
+            event("mid", "2026-03-05T14:15:00Z", true),
+            event("oldest", "2026-03-05T13:00:00Z", true),
+        ];
+        let latest = latest_executions(&events, 3);
+        assert_eq!(
+            latest.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["new", "mid", "old"]
+        );
+    }
+
+    #[test]
+    fn category_notice_names_missing_dml_and_ddl_categories() {
+        let cats = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert!(category_notice(&cats(&["login", "dml", "ddl"])).is_none());
+        let missing_dml = category_notice(&cats(&["login", "ddl"])).unwrap();
+        assert!(missing_dml.contains("dml"), "{missing_dml}");
+        let missing_ddl = category_notice(&cats(&["login", "dml"])).unwrap();
+        assert!(missing_ddl.contains("ddl"), "{missing_ddl}");
+        let missing_both = category_notice(&cats(&["login"])).unwrap();
+        assert!(missing_both.contains("dml") && missing_both.contains("ddl"));
+    }
+
+    #[test]
+    fn followed_procedures_filter_by_database_and_kind_and_count_by_instance() {
+        let objects = vec![
+            followed_object("sql-01", "Sales", "dbo", "Clientes", "table"),
+            followed_object("sql-01", "Sales", "dbo", "sp_X", "procedure"),
+            followed_object("sql-01", "HR", "dbo", "sp_Y", "procedure"),
+            followed_object("sql-02", "Sales", "dbo", "sp_Z", "procedure"),
+            followed_object("sql-01", "Sales", "dbo", "sp_Default", ""),
+        ];
+        let procedures = followed_procedures_for(&objects, "sql-01", "Sales");
+        assert_eq!(procedures.len(), 1);
+        assert_eq!(procedures[0].table_name, "sp_X");
+        let mut state = TablesState::new();
+        state.followed_objects = Some(objects);
+        assert_eq!(state.followed_count_for_instance("sql-01"), 4);
+        assert_eq!(state.followed_count_for_instance("sql-02"), 1);
     }
 
     #[test]
@@ -3179,9 +4356,8 @@ mod tests {
         assert_eq!(summary_headline(&empty, now), "0 eventos · último evento —");
         assert!(action_count_rows(&empty).is_empty());
         assert!(principal_count_rows(&empty).is_empty());
-        assert_eq!(
-            PENDING_HINT,
-            "Aplique el script para el DBA y espere eventos"
-        );
+        assert!(PENDING_HINT.contains("auditoría general"), "{PENDING_HINT}");
+        assert!(PENDING_HINT.contains("dml") && PENDING_HINT.contains("ddl"));
+        assert!(!PENDING_HINT.contains("script para el DBA"));
     }
 }

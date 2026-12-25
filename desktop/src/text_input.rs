@@ -43,6 +43,8 @@ pub enum FieldId {
     DatabaseSearch,
     TableSearch,
     FollowLabel,
+    ProcedureSchema,
+    ProcedureName,
     AuditLabel,
     StatementSearch,
     Archive(usize),

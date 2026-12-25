@@ -304,6 +304,22 @@ where
     Option::<Vec<T>>::deserialize(deserializer).map(|value| value.unwrap_or_default())
 }
 
+fn default_followed_object_type() -> String {
+    FOLLOWED_OBJECT_TABLE.to_string()
+}
+
+/// Followed rows default `object_type` to `table` when it is absent, null or
+/// empty (rows created before v0.1.47).
+fn deserialize_followed_object_type<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(default_followed_object_type))
+}
+
 /// Agent log pages tolerate `items: null` and null entries inside the array.
 fn logs_items<'de, D>(deserializer: D) -> Result<Vec<AgentLogEntry>, D::Error>
 where
@@ -510,6 +526,11 @@ pub struct InventoryColumn {
 /// including the coverage fields added by S7.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct FollowedSummary {
+    #[serde(
+        default = "default_followed_object_type",
+        deserialize_with = "deserialize_followed_object_type"
+    )]
+    pub object_type: String,
     #[serde(default, deserialize_with = "null_to_empty_vec")]
     pub actions: Vec<String>,
     #[serde(default, deserialize_with = "null_as_empty_string")]
@@ -543,6 +564,55 @@ pub struct InventoryTablesResponse {
     #[serde(default, deserialize_with = "null_as_zero_i64")]
     #[allow(dead_code)]
     pub total: i64,
+}
+
+/// One followed object returned by `GET /api/followed-tables`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct FollowedObject {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub instance_id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub database_name: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub schema_name: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub table_name: String,
+    #[serde(
+        default = "default_followed_object_type",
+        deserialize_with = "deserialize_followed_object_type"
+    )]
+    pub object_type: String,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub actions: Vec<String>,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub label: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub created_at: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub updated_at: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub status: String,
+    #[serde(default)]
+    pub last_event_at: Option<String>,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub events_since_followed: i64,
+}
+
+impl FollowedObject {
+    pub fn is_procedure(&self) -> bool {
+        self.object_type
+            .eq_ignore_ascii_case(FOLLOWED_OBJECT_PROCEDURE)
+    }
+
+    pub fn object_key(&self) -> String {
+        format!("{}.{}", self.schema_name, self.table_name)
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct FollowedObjectsResponse {
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub items: Vec<FollowedObject>,
 }
 
 /// Range presets of `GET /api/followed-tables/summary`.
@@ -3765,11 +3835,17 @@ pub fn fetch_saved_rule_preview(
 
 pub const INVENTORY_DATABASES_PATH: &str = "/api/inventories/databases";
 pub const FOLLOWED_TABLES_PATH: &str = "/api/followed-tables";
-pub const FOLLOW_ACTION_NAMES: [&str; 4] = ["SELECT", "INSERT", "UPDATE", "DELETE"];
+pub const FOLLOWED_OBJECT_TABLE: &str = "table";
+pub const FOLLOWED_OBJECT_PROCEDURE: &str = "procedure";
 pub const MAX_FOLLOWED_LABEL_RUNES: usize = 64;
+pub const MAX_FOLLOWED_IDENTIFIER_BYTES: usize = 128;
 
 pub fn inventory_databases_path() -> &'static str {
     INVENTORY_DATABASES_PATH
+}
+
+pub fn followed_tables_path() -> &'static str {
+    FOLLOWED_TABLES_PATH
 }
 
 pub fn inventory_tables_path(instance_id: &str, database_name: &str) -> String {
@@ -3793,13 +3869,6 @@ pub fn delete_followed_table_path(
     path_with_query(FOLLOWED_TABLES_PATH, query)
 }
 
-pub fn followed_tables_script_path(instance_id: &str, database_name: &str) -> String {
-    let mut query = Vec::new();
-    push_param(&mut query, "instance_id", Some(instance_id));
-    push_param(&mut query, "database_name", Some(database_name));
-    path_with_query("/api/followed-tables/script", query)
-}
-
 pub fn table_summary_path(
     instance_id: &str,
     database_name: &str,
@@ -3816,46 +3885,41 @@ pub fn table_summary_path(
     path_with_query("/api/followed-tables/summary", query)
 }
 
-/// Suggested name of the database audit-spec script for the DBA.
-pub fn table_script_filename(database_name: &str) -> String {
-    let safe: String = database_name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    format!("sqlaudit-{safe}-tablas.sql")
+/// Validates an object identifier the procedure follow accepts; the server
+/// applies the same rules for `database_name`, `schema_name` and `table_name`.
+pub fn validate_followed_identifier(label: &str, value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Err(format!("El {label} no puede estar vacío"));
+    }
+    if value.len() > MAX_FOLLOWED_IDENTIFIER_BYTES {
+        return Err(format!(
+            "El {label} es demasiado largo (máximo {MAX_FOLLOWED_IDENTIFIER_BYTES} bytes)"
+        ));
+    }
+    if value.chars().any(|c| c < ' ' || c == '\u{7f}') {
+        return Err(format!("El {label} contiene caracteres de control"));
+    }
+    if value.contains(']') {
+        return Err(format!("El {label} no puede contener ]"));
+    }
+    Ok(())
 }
 
-/// Builds the `POST /api/followed-tables` body from the follow form: actions
-/// are uppercased, deduplicated and sorted; the label is trimmed and capped at
-/// 64 runes like the server.
-pub fn followed_table_body(
+/// Builds the `POST /api/followed-tables` body: following is only a bookmark
+/// over the general audit, so it sends no actions; the label is trimmed and
+/// capped at 64 runes like the server.
+pub fn followed_object_body(
     instance_id: &str,
     database_name: &str,
     schema_name: &str,
     table_name: &str,
-    actions: &[&str],
+    object_type: &str,
     label: &str,
 ) -> Result<Value, String> {
-    let mut normalized: Vec<String> = Vec::new();
-    for action in actions {
-        let upper = action.trim().to_ascii_uppercase();
-        if !FOLLOW_ACTION_NAMES.contains(&upper.as_str()) {
-            return Err(format!("Acción no válida: {}", action.trim()));
-        }
-        if !normalized.contains(&upper) {
-            normalized.push(upper);
-        }
+    let object_type = object_type.trim().to_ascii_lowercase();
+    if object_type != FOLLOWED_OBJECT_TABLE && object_type != FOLLOWED_OBJECT_PROCEDURE {
+        return Err("El tipo de objeto debe ser table o procedure".to_string());
     }
-    if normalized.is_empty() {
-        return Err("Selecciona al menos una acción".to_string());
-    }
-    normalized.sort();
     let label = label.trim();
     if label.chars().count() > MAX_FOLLOWED_LABEL_RUNES {
         return Err("La etiqueta debe tener como máximo 64 caracteres".to_string());
@@ -3865,9 +3929,56 @@ pub fn followed_table_body(
         "database_name": database_name,
         "schema_name": schema_name,
         "table_name": table_name,
-        "actions": normalized,
+        "object_type": object_type,
         "label": label,
     }))
+}
+
+/// `POST /api/followed-tables` body for a table (object_type `table`).
+pub fn followed_table_body(
+    instance_id: &str,
+    database_name: &str,
+    schema_name: &str,
+    table_name: &str,
+    label: &str,
+) -> Result<Value, String> {
+    followed_object_body(
+        instance_id,
+        database_name,
+        schema_name,
+        table_name,
+        FOLLOWED_OBJECT_TABLE,
+        label,
+    )
+}
+
+/// `POST /api/followed-tables` body for a stored procedure (object_type
+/// `procedure`): only valid identifiers are required, no inventory row.
+pub fn followed_procedure_body(
+    instance_id: &str,
+    database_name: &str,
+    schema_name: &str,
+    procedure_name: &str,
+) -> Result<Value, String> {
+    let database_name = database_name.trim();
+    let schema_name = schema_name.trim();
+    let procedure_name = procedure_name.trim();
+    validate_followed_identifier("la base de datos", database_name)?;
+    validate_followed_identifier("el esquema", schema_name)?;
+    validate_followed_identifier("el nombre del procedimiento", procedure_name)?;
+    let mut body = followed_object_body(
+        instance_id,
+        database_name,
+        schema_name,
+        procedure_name,
+        FOLLOWED_OBJECT_PROCEDURE,
+        "",
+    )?;
+    // The procedure form has no label; send only the documented keys.
+    if let Some(map) = body.as_object_mut() {
+        map.remove("label");
+    }
+    Ok(body)
 }
 
 pub fn fetch_inventory_databases(
@@ -3910,24 +4021,14 @@ pub fn fetch_table_summary(
     get_json(&agent, base, token, &path)
 }
 
-pub fn fetch_followed_tables_script(
+pub fn fetch_followed_tables(
     base: &str,
     token: &str,
     tls: &TlsConfig,
-    instance_id: &str,
-    database_name: &str,
-) -> Result<String, String> {
-    let path = followed_tables_script_path(instance_id, database_name);
-    let bytes = send_request(
-        base,
-        token,
-        tls,
-        "GET",
-        &path,
-        None,
-        Duration::from_secs(30),
-    )?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+) -> Result<Vec<FollowedObject>, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    let response: FollowedObjectsResponse = get_json(&agent, base, token, followed_tables_path())?;
+    Ok(response.items)
 }
 
 pub fn save_followed_table(
@@ -7772,10 +7873,7 @@ mod table_tracking_api_tests {
             delete_followed_table_path("sql 01", "Sales DB", "dbo", "Clientes tabla"),
             "/api/followed-tables?instance_id=sql%2001&database_name=Sales%20DB&schema_name=dbo&table_name=Clientes%20tabla"
         );
-        assert_eq!(
-            followed_tables_script_path("sql 01", "Sales DB"),
-            "/api/followed-tables/script?instance_id=sql%2001&database_name=Sales%20DB"
-        );
+        assert_eq!(followed_tables_path(), "/api/followed-tables");
         assert_eq!(FOLLOWED_TABLES_PATH, "/api/followed-tables");
     }
 
@@ -7906,6 +8004,7 @@ mod table_tracking_api_tests {
         assert_eq!(first.columns[1].sensitivity_information_type, "Contacto");
         assert_eq!(first.columns[1].sensitivity_rank, "3");
         let followed = first.followed.as_ref().unwrap();
+        assert_eq!(followed.object_type, "table");
         assert_eq!(followed.actions, ["DELETE", "SELECT"]);
         assert_eq!(followed.label, "CRM");
         assert_eq!(followed.status, "covered");
@@ -7928,6 +8027,7 @@ mod table_tracking_api_tests {
         .unwrap();
         assert!(tolerant.columns.is_empty());
         let followed = tolerant.followed.as_ref().unwrap();
+        assert_eq!(followed.object_type, "table");
         assert!(followed.actions.is_empty());
         assert_eq!(followed.label, "");
         assert_eq!(followed.status, "");
@@ -7978,16 +8078,8 @@ mod table_tracking_api_tests {
     }
 
     #[test]
-    fn followed_body_normalizes_actions_and_caps_label_runes() {
-        let body = followed_table_body(
-            "sql-01",
-            "Sales",
-            "dbo",
-            "Clientes",
-            &["update", "SELECT", "UPDATE"],
-            "  CRM  ",
-        )
-        .unwrap();
+    fn followed_bodies_send_object_type_without_actions_and_cap_label_runes() {
+        let body = followed_table_body("sql-01", "Sales", "dbo", "Clientes", "  CRM  ").unwrap();
         assert_eq!(
             body,
             json!({
@@ -7995,43 +8087,84 @@ mod table_tracking_api_tests {
                 "database_name": "Sales",
                 "schema_name": "dbo",
                 "table_name": "Clientes",
-                "actions": ["SELECT", "UPDATE"],
+                "object_type": "table",
                 "label": "CRM",
             })
         );
+        assert!(!body.as_object().unwrap().contains_key("actions"));
+
+        let procedure =
+            followed_procedure_body("sql-01", "Sales", " dbo ", " sp_ActualizaVentas ").unwrap();
         assert_eq!(
-            followed_table_body("sql-01", "Sales", "dbo", "Clientes", &[], "").unwrap_err(),
-            "Selecciona al menos una acción"
+            procedure,
+            json!({
+                "instance_id": "sql-01",
+                "database_name": "Sales",
+                "schema_name": "dbo",
+                "table_name": "sp_ActualizaVentas",
+                "object_type": "procedure",
+            })
         );
-        assert_eq!(
-            followed_table_body("sql-01", "Sales", "dbo", "Clientes", &["BOGUS"], "").unwrap_err(),
-            "Acción no válida: BOGUS"
+        assert!(!procedure.as_object().unwrap().contains_key("actions"));
+        assert!(!procedure.as_object().unwrap().contains_key("label"));
+
+        assert!(
+            followed_object_body("sql-01", "Sales", "dbo", "X", "bogus", "")
+                .unwrap_err()
+                .contains("table o procedure")
         );
         let exactly_64 = "ñ".repeat(64);
-        assert!(followed_table_body(
-            "sql-01",
-            "Sales",
-            "dbo",
-            "Clientes",
-            &["SELECT"],
-            &exactly_64
-        )
-        .is_ok());
+        assert!(followed_table_body("sql-01", "Sales", "dbo", "Clientes", &exactly_64).is_ok());
         let too_long = "ñ".repeat(65);
         assert_eq!(
-            followed_table_body("sql-01", "Sales", "dbo", "Clientes", &["SELECT"], &too_long)
-                .unwrap_err(),
+            followed_table_body("sql-01", "Sales", "dbo", "Clientes", &too_long).unwrap_err(),
             "La etiqueta debe tener como máximo 64 caracteres"
         );
+
+        assert!(followed_procedure_body("sql-01", "Sales", "", "sp_X")
+            .unwrap_err()
+            .contains("esquema"));
+        assert!(followed_procedure_body("sql-01", "Sales", "dbo", "  ")
+            .unwrap_err()
+            .contains("procedimiento"));
+        let long = "x".repeat(129);
+        assert!(followed_procedure_body("sql-01", "Sales", "dbo", &long)
+            .unwrap_err()
+            .contains("128"));
+        assert!(followed_procedure_body("sql-01", "Sales", "dbo", "sp]X")
+            .unwrap_err()
+            .contains("]"));
+        assert!(followed_procedure_body("sql-01", "Sales", "dbo", "sp\nX")
+            .unwrap_err()
+            .contains("control"));
     }
 
     #[test]
-    fn table_script_filename_sanitizes_the_database_name() {
-        assert_eq!(table_script_filename("Sales"), "sqlaudit-Sales-tablas.sql");
-        assert_eq!(
-            table_script_filename("Sales 2026/db"),
-            "sqlaudit-Sales_2026_db-tablas.sql"
-        );
+    fn followed_objects_payload_defaults_object_type_to_table() {
+        let response: FollowedObjectsResponse = serde_json::from_str(
+            r#"{"items":[
+                {"instance_id":"sql-01","database_name":"Sales","schema_name":"dbo","table_name":"Clientes",
+                 "label":"CRM","status":"pending","events_since_followed":0},
+                {"instance_id":"sql-01","database_name":"Sales","schema_name":"dbo","table_name":"sp_X",
+                 "object_type":"procedure","status":"covered","last_event_at":"2026-03-05T14:30:00Z",
+                 "events_since_followed":3},
+                {"instance_id":"sql-01","database_name":"Sales","schema_name":"dbo","table_name":"T1",
+                 "object_type":null},
+                {"instance_id":"sql-01","database_name":"Sales","schema_name":"dbo","table_name":"T2",
+                 "object_type":""}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(response.items.len(), 4);
+        assert_eq!(response.items[0].object_type, "table");
+        assert!(!response.items[0].is_procedure());
+        assert_eq!(response.items[1].object_type, "procedure");
+        assert!(response.items[1].is_procedure());
+        assert_eq!(response.items[1].events_since_followed, 3);
+        assert_eq!(response.items[2].object_type, "table");
+        assert_eq!(response.items[3].object_type, "table");
+        let empty: FollowedObjectsResponse = serde_json::from_str(r#"{"items":null}"#).unwrap();
+        assert!(empty.items.is_empty());
     }
 
     #[test]

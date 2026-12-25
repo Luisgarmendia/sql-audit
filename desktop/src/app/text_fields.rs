@@ -118,6 +118,16 @@ macro_rules! field_slot {
                 };
                 (&$($m)? form.label, &$($m)? form.label_edit, opts)
             }),
+            FieldId::ProcedureSchema => Some((
+                &$($m)? $this.tables.procedure_form.schema_name,
+                &$($m)? $this.tables.procedure_form.schema_edit,
+                EditOpts::default(),
+            )),
+            FieldId::ProcedureName => Some((
+                &$($m)? $this.tables.procedure_form.procedure_name,
+                &$($m)? $this.tables.procedure_form.name_edit,
+                EditOpts::default(),
+            )),
             FieldId::AuditLabel => Some((
                 &$($m)? $this.label_draft,
                 &$($m)? $this.label_edit,
@@ -269,6 +279,12 @@ impl ControlPlane {
                 return (!form.submitting && form.label_active()).then_some(FieldId::FollowLabel);
             }
             if self.tables.open_database.is_some() {
+                if self.tables.procedure_form.focused && !self.tables.procedure_form.submitting {
+                    return Some(match self.tables.procedure_form.active {
+                        tables_view::ProcedureField::Schema => FieldId::ProcedureSchema,
+                        tables_view::ProcedureField::Name => FieldId::ProcedureName,
+                    });
+                }
                 if self.tables.table_search_focused {
                     return Some(FieldId::TableSearch);
                 }
@@ -555,6 +571,9 @@ impl ControlPlane {
                 if let Some(form) = self.tables.follow_form.as_mut() {
                     form.error = None;
                 }
+            }
+            FieldId::ProcedureSchema | FieldId::ProcedureName => {
+                self.tables.procedure_form.error = None;
             }
             FieldId::IncidentNote => self.clear_incident_note_error(),
             FieldId::Report(_) => {}
