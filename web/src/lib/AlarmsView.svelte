@@ -672,5 +672,5 @@
     </table>
   </div>
 
-  <RecommendedAlerts {rules} {instances} {ro} {now} onShowRule={showRule} onActivated={templateActivated} />
+  <RecommendedAlerts {rules} {instances} {ro} {now} onShowRule={showRule} onEditRule={editRuleById} onActivated={templateActivated} />
 </section>

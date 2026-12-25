@@ -5,7 +5,7 @@
   import ActivateTemplate from "./ActivateTemplate.svelte";
 
   // `rules` only signals that the catalog's active state may have changed.
-  let { rules = null, instances = [], ro = false, now = Date.now(), onShowRule, onActivated } = $props();
+  let { rules = null, instances = [], ro = false, now = Date.now(), onShowRule, onEditRule, onActivated } = $props();
 
   let templates = $state(null);
   let supported = $state(true);
@@ -70,6 +70,11 @@
     openKey = "";
     onActivated?.(rule, name);
   }
+
+  function editActive(item) {
+    if (!item?.rule_id) return;
+    onEditRule?.(item.rule_id);
+  }
 </script>
 
 {#if supported}
@@ -125,6 +130,13 @@
               </div>
               <span class="row-actions">
                 {#if item.active}
+                  <button
+                    type="button"
+                    class="copy-btn"
+                    disabled={ro}
+                    title={ro ? t("auth.needsAdmin") : undefined}
+                    onclick={() => editActive(item)}
+                  >{t("common.edit")}</button>
                   <button type="button" class="copy-btn" onclick={() => onShowRule?.(item.rule_id)}>{t("rec.viewRule")}</button>
                 {:else if !unknown}
                   <button

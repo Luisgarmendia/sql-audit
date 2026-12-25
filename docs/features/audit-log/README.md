@@ -32,9 +32,10 @@ rules that keep matching events out of the log before they are reported
 Who uses it:
 
 - **Operators** (`viewer` or `admin` role) through the web SPA views `audit`,
-  `instances`, `databases` and `noise` (`web/src/App.svelte`,
+  `timeline`, `instances`, `databases` and `noise` (`web/src/App.svelte`,
   `web/src/lib/EventsTable.svelte`, `web/src/lib/EventDrawer.svelte`,
-  `web/src/lib/Filters.svelte`, `web/src/lib/NoiseView.svelte`). The desktop
+  `web/src/lib/TimelineView.svelte`, `web/src/lib/Filters.svelte`,
+  `web/src/lib/NoiseView.svelte`). The desktop
   console uses the same HTTP API (`docs/architecture/c4-containers.md`). Reads
   are open to both roles; writes to exclusion rules are admin-only because they
   are non-GET requests under an `accessReadOnly` route
@@ -53,6 +54,14 @@ Who uses it:
   the integrity seals, with JSON export, verification and (admin only)
   on-demand sealing. Viewers keep the read-only actions. See
   [agent audit health](../agents/README.md#web-console).
+- **Timeline view**: the navigation entry "Línea de tiempo" (`view=timeline`)
+  searches one account/principal and/or client IP across instances with a
+  1h/24h/7d/30d/all range (`GET /api/timeline`), groups the chronological rows
+  by platform-zone day (time, instance, database, category, action, principal,
+  host, object, result), expands a row in the existing event detail and shows
+  paging/truncated state. Account/client IP/instance/range/page are stable URL
+  parameters; at least one of account or client IP is required. The event
+  detail offers a "Línea de tiempo" link for its account/client IP.
 - **Row-count results**: access events of databases with row counts enabled show
   the derived query result from the linked batch (`query_result` in the detail,
   `query_rows`/`query_ms` as a chip in event and incident rows). An unlinked
@@ -112,6 +121,7 @@ flowchart TB
 | Component | Responsibility | Code |
 |---|---|---|
 | `App.svelte` | Builds the `/api` query strings, keeps filters and page in the URL, loads events, overview and options, aborts superseded requests and reports errors | `web/src/App.svelte` |
+| `TimelineView.svelte` | Account/client IP timeline across instances: stable URL filters, platform-zone day groups, chronological rows, inline event detail, paging/truncated indicator | `web/src/lib/TimelineView.svelte`, `web/src/lib/timeline.js` |
 | `Filters.svelte` | Filter bar: category tabs with counts, search, label, time range, instance, database, outcome and the off-by-default advanced batch filter | `web/src/lib/Filters.svelte` |
 | `EventsTable.svelte` | Renders one page of events, the rows chip on linked access rows, empty and error states | `web/src/lib/EventsTable.svelte`, `web/src/lib/QueryChip.svelte` |
 | `EventDrawer.svelte` | Expanded event detail: every field, "Resultado de la consulta" block (rows, duration, tables touched in order), raw JSON, truncated statement | `web/src/lib/EventDrawer.svelte`, `web/src/lib/rowCounts.js` |

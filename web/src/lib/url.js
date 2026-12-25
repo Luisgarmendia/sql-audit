@@ -1,5 +1,6 @@
 import { ALARM_STATUS_VALUES, CATEGORY_VALUES, DASHBOARD_RANGE_VALUES, NOISE_RANGE_VALUES, OUTCOME_VALUES, RANGE_VALUES, VIEW_IDS } from "./constants.js";
 import { REPORT_RANGES } from "./reports.js";
+import { TIMELINE_RANGES } from "./timeline.js";
 
 export const DEFAULT_FILTERS = {
   q: "",
@@ -41,6 +42,8 @@ export function parseUrlState(search) {
   let range;
   if (view === "reports") {
     range = REPORT_RANGES.includes(rangeParam) ? rangeParam : "today";
+  } else if (view === "timeline") {
+    range = TIMELINE_RANGES.includes(rangeParam) ? rangeParam : "24h";
   } else if (RANGE_VALUES.includes(rangeParam)) range = rangeParam;
   else if (from || to) range = "custom";
   else range = DEFAULT_FILTERS.range;
@@ -82,7 +85,7 @@ export function buildQuery({ view, filters, page, incident = "" }) {
   const params = new URLSearchParams();
   if (view !== "dashboard") params.set("view", view);
   if (filters.q) params.set("q", filters.q);
-  if (filters.range && (filters.range !== "all" || view === "dashboard")) {
+  if (filters.range && (filters.range !== "all" || view === "dashboard" || view === "timeline")) {
     params.set("range", filters.range);
   }
   if (filters.range === "custom") {
@@ -104,10 +107,12 @@ export function buildQuery({ view, filters, page, incident = "" }) {
   if (view === "alarms" && incident) params.set("incident", incident);
   if (view === "audit" && filters.principal) params.set("principal", filters.principal);
   if (view === "reports" && filters.principal) params.set("principal", filters.principal);
+  if (view === "timeline" && filters.principal) params.set("principal", filters.principal);
   if (view === "reports" && filters.preset) params.set("preset", filters.preset);
   if (view === "reports" && filters.timezone) params.set("timezone", filters.timezone);
   if (view === "reports" && filters.dba) params.set("dba", filters.dba);
   if (view === "audit" && filters.client_host) params.set("client_host", filters.client_host);
+  if (view === "timeline" && filters.client_host) params.set("client_host", filters.client_host);
   if (page > 1) params.set("page", String(page));
   const query = params.toString();
   return query ? "?" + query : "";

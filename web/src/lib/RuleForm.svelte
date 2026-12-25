@@ -20,7 +20,7 @@
   import { CATEGORIES, GROUP_BY_FIELDS, categoryLabel } from "./constants.js";
   import { t } from "./i18n.svelte.js";
   import { platformZone } from "./platformZone.svelte.js";
-  import { conditionTexts } from "./ruleConditions.js";
+  import { conditionFormFromRule, conditionPreviewFromForm, DAYS, validateConditionForm } from "./ruleConditions.js";
   import AlarmPreview from "./AlarmPreview.svelte";
   import ChannelForm from "./ChannelForm.svelte";
   import ChannelPicker from "./ChannelPicker.svelte";
@@ -47,6 +47,7 @@
       target: "",
       channelIds: [],
       enabled: true,
+      conditions: conditionFormFromRule(null),
     };
   });
 
@@ -59,6 +60,7 @@
   let windowMin = $state(initial.windowMin);
   let silence = $state(initial.silence);
   let channelIds = $state(initial.channelIds);
+  let conditions = $state(initial.conditions);
   let channelList = $state([]);
   let channelsError = $state("");
   let channelFormOpen = $state(false);
@@ -115,6 +117,7 @@
     threshold = "5";
     windowMin = "10";
     silence = 0;
+    conditions = conditionFormFromRule(null);
     errors = {};
     formError = "";
   }
@@ -197,6 +200,9 @@
     if (!Number.isFinite(w) || w <= 0) next.window = t("ruleForm.windowInvalid");
     const s = silence === "" || silence === null || silence === undefined ? NaN : Number(silence);
     if (!Number.isInteger(s) || s < 0) next.silence = t("ruleForm.silenceInvalid");
+    for (const [field, key] of Object.entries(validateConditionForm(conditions))) {
+      next[field] = t(key);
+    }
     return next;
   }
 
@@ -217,6 +223,11 @@
       }
     }
     const map = {
+      after_failures: "after_failures",
+      outside_schedule: "outside_schedule",
+      first_seen: "first_seen",
+      rows_over: "rows_over",
+      classified: "classified",
       name: "name",
       threshold: "threshold",
       window: "window",
@@ -246,12 +257,13 @@
     if (!Number.isFinite(w) || w <= 0) return null;
     if (groupBy.length === 0) return null;
     if (!rowsValid) return null;
+    if (Object.keys(validateConditionForm(conditions)).length > 0) return null;
     return {
       filter: buildFilter(),
       group_by: [...groupBy],
       threshold: thresholdValue,
       window_seconds: Math.round(w * 60),
-      ...initial.conditions,
+      ...conditionPreviewFromForm(conditions),
     };
   });
 
@@ -334,6 +346,7 @@
       windowMin,
       silence,
       channelIds,
+      conditions,
     };
     const body = rule
       ? ruleUpdateBodyFromForm({ ...fields, enabled })
@@ -361,6 +374,12 @@
 
   function toggleGroup(value, checked) {
     groupBy = checked ? [...groupBy, value] : groupBy.filter((g) => g !== value);
+  }
+
+  function toggleConditionDay(day, checked) {
+    conditions.outsideSchedule.days = checked
+      ? [...conditions.outsideSchedule.days, day]
+      : conditions.outsideSchedule.days.filter((item) => item !== day);
   }
 
   function keydown(event) {
@@ -526,14 +545,71 @@
         <p class="c-faint">{t("ruleForm.preserved", { fields: preservedKeys.join(", ") })}</p>
       {/if}
     </fieldset>
-    {#if rule && conditionTexts(rule, t).length}
-      <fieldset class="fld-group wide">
-        <legend>{t("ruleForm.conditionsLegend")}</legend>
-        {#each conditionTexts(rule, t, platformZone.zone) as text (text)}
-          <span>{text}</span>
+    <fieldset class="fld-group wide conditions-editor">
+      <legend>{t("ruleForm.conditionsLegend")}</legend>
+      <div class="conditions-row">
+        <label class="fld">
+          <span>{t("rec.form.failCount")}</span>
+          <input
+            bind:value={conditions.afterFailures.count}
+            inputmode="numeric"
+            aria-invalid={errors.after_failures ? "true" : undefined}
+          />
+        </label>
+        <label class="fld">
+          <span>{t("rec.form.failWindow")}</span>
+          <input bind:value={conditions.afterFailures.minutes} inputmode="decimal" />
+        </label>
+        {#if errors.after_failures}<em class="fld-err conditions-err" role="alert">{errors.after_failures}</em>{/if}
+      </div>
+      <div class="conditions-row">
+        <span class="f-label">{t("rec.form.schedule")}</span>
+        {#each DAYS as day (day)}
+          <label class="check">
+            <input
+              type="checkbox"
+              checked={conditions.outsideSchedule.days.includes(day)}
+              onchange={(event) => toggleConditionDay(day, event.currentTarget.checked)}
+            />
+            <span>{t("days." + day)}</span>
+          </label>
         {/each}
-      </fieldset>
-    {/if}
+        <label class="fld">
+          <span>{t("rec.form.from")}</span>
+          <input bind:value={conditions.outsideSchedule.from} placeholder="08:00" />
+        </label>
+        <label class="fld">
+          <span>{t("rec.form.to")}</span>
+          <input bind:value={conditions.outsideSchedule.to} placeholder="18:00" />
+        </label>
+        {#if platformZone.zone}<small class="c-faint">{t("rec.form.scheduleZone", { zone: platformZone.zone })}</small>{/if}
+        {#if errors.outside_schedule}<em class="fld-err conditions-err" role="alert">{errors.outside_schedule}</em>{/if}
+      </div>
+      <div class="conditions-row">
+        <label class="fld">
+          <span>{t("rec.form.learningDays")}</span>
+          <input
+            bind:value={conditions.firstSeen.learningDays}
+            inputmode="numeric"
+            aria-invalid={errors.first_seen ? "true" : undefined}
+          />
+        </label>
+        {#if errors.first_seen}<em class="fld-err conditions-err" role="alert">{errors.first_seen}</em>{/if}
+        <label class="fld">
+          <span>{t("rec.form.rowsOver")}</span>
+          <input
+            bind:value={conditions.rowsOver.value}
+            inputmode="numeric"
+            aria-invalid={errors.rows_over ? "true" : undefined}
+          />
+        </label>
+        {#if errors.rows_over}<em class="fld-err conditions-err" role="alert">{errors.rows_over}</em>{/if}
+      </div>
+      <label class="check wide">
+        <input type="checkbox" bind:checked={conditions.classified.checked} />
+        <span>{t("rec.form.classified")}</span>
+      </label>
+    </fieldset>
     <label class="fld">
       <span>{t("ruleForm.threshold")}</span>
       <input bind:value={threshold} inputmode="numeric" aria-invalid={errors.threshold ? "true" : undefined} />

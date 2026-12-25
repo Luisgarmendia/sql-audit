@@ -22,6 +22,7 @@ export function categoryLabel(value) {
 export const NAV_ITEMS = [
   { id: "dashboard", label: "Dashboard" },
   { id: "audit", label: "Audit log" },
+  { id: "timeline", label: "Timeline" },
   { id: "instances", label: "Instances" },
   { id: "databases", label: "Databases" },
   { id: "agents", label: "Agents" },

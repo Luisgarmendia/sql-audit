@@ -58,6 +58,18 @@ is `control-plane/internal/api/alarms.go` (routes registered at
   `control-plane/internal/api/incident_detail.go`).
 - Operators can preview a rule against stored events before saving it
   (`PreviewAlarmRule`, `control-plane/internal/store/alarms.go:440`).
+- In the web console the active entries of Recomendadas offer "editar", which
+  opens the rule editor for that rule (`RecommendedAlerts.svelte` →
+  `RuleForm.svelte`). The editor edits the special conditions `after_failures`,
+  `outside_schedule`, `first_seen`, `rows_over` and `classified` like the other
+  fields: preview includes the chosen conditions, and `PUT` sends the chosen
+  values (`null` removes a cleared condition, omitted keeps the stored one);
+  editing `newhost` sends its `first_seen` unchanged so the server keeps the
+  learned pairs. The read-only condition text was removed. The native condition
+  contract is in [alert catalog](../alert-catalog/README.md#rule-conditions).
+- The `classified` recommended template groups under "Datos y estructura" and
+  activates with no inputs; its explanation and `coverage_gaps` (for example
+  an instance not auditing `dml`) are shown by the recommended list.
 - Incidents of the `baseline` template carry `changes` in their detail (section,
   database, key, before/after and rollback hint). The web console shows them in
   a "Cambios detectados" block with a copy button for the T-SQL rollback or
@@ -153,7 +165,7 @@ it on every send (`NewLiveEmailNotifier`, `control-plane/internal/rules/notify.g
 | SMTP settings store | persist and load SMTP settings, password encrypted with the master key | `control-plane/internal/store/settings.go` |
 | HTTP handlers | rule, preview, incident (detail, related events, breakdown) and SMTP endpoints | `control-plane/internal/api/alarms.go`, `control-plane/internal/api/incident_detail.go`, `control-plane/internal/api/settings.go` |
 | Web UI | alarm list, rule editor, filter rows | `web/src/lib/AlarmsView.svelte`, `web/src/lib/RuleForm.svelte`, `web/src/lib/alarmFilter.js` |
-| Web incident detail and recommended alerts | baseline changes block, rollback copy, template coverage gaps | `web/src/lib/IncidentDetail.svelte`, `web/src/lib/RecommendedAlerts.svelte`, `web/src/lib/ActivateTemplate.svelte`, `web/src/lib/alarmTemplates.js` |
+| Web incident detail and recommended alerts | baseline changes block, rollback copy, template coverage gaps, editable active recommended rules and special conditions | `web/src/lib/IncidentDetail.svelte`, `web/src/lib/RecommendedAlerts.svelte`, `web/src/lib/ActivateTemplate.svelte`, `web/src/lib/RuleForm.svelte`, `web/src/lib/alarmTemplates.js`, `web/src/lib/ruleConditions.js`, `web/src/lib/alarmRuleForm.js` |
 
 ## Depends on / used by
 

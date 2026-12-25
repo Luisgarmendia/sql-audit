@@ -10,7 +10,7 @@
   import { statementInfo } from "./statement.js";
   import { missingPartsNotice, partsSummary } from "./statementParts.js";
 
-  let { event, loading, error, now, onRetry } = $props();
+  let { event, loading, error, now, onRetry, onOpenTimeline } = $props();
 
   let copied = $state("");
   let copyTimer = null;
@@ -40,6 +40,11 @@
   onDestroy(() => {
     if (copyTimer) clearTimeout(copyTimer);
   });
+
+  function openTimeline() {
+    if (!onOpenTimeline) return;
+    onOpenTimeline({ principal: event?.principal || "", client_host: event?.client_host || "" });
+  }
 
   async function copyJSON() {
     const text = prettyRaw;
@@ -203,6 +208,9 @@
       </dl>
 
       <div class="excl-event">
+        {#if onOpenTimeline && (event?.principal || event?.client_host)}
+          <button type="button" class="copy-btn" onclick={openTimeline}>{t("timeline.open")}</button>
+        {/if}
         {#if excluding}
           <ExclusionBuilder {event} range="7d" onSaved={(rule) => { excluded = rule; excluding = false; }} onCancel={() => (excluding = false)} />
         {:else}
