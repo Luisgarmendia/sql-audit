@@ -5,6 +5,41 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.47] - 2026-12-25
+
+### Antes de actualizar
+
+- Haga una copia de seguridad.
+- El primer arranque prepara la base de datos para esta versión. **No lo interrumpa.** La migración
+  0037 agrega el tipo de objeto (tabla o procedimiento) a los seguimientos; los seguimientos
+  anteriores quedan como tablas.
+- Las categorías de la instancia deben incluir `dml` para ver DML y ejecuciones de procedimientos,
+  y `ddl` para cambios de estructura. Si faltan, la vista lo avisa.
+- El filtro de la auditoría sigue siendo del operador: la plataforma no lo toca.
+- **Limitaciones medidas:** una sentencia que falla antes de ejecutarse no genera evento; un fallo
+  dentro del procedimiento llega como exitoso (el indicador es el permiso concedido); `TRUNCATE`
+  llega como `ALTER_TABLE` más `DELETE`; `sp_rename` deja ruido de catálogo.
+
+### Novedades
+
+- Bases de datos agrupa las bases por instancia: las instancias se pliegan y muestran sus bases, y
+  al entrar a una base se ven sus tablas y procedimientos.
+- Seguir una tabla ya es solo una marca en la plataforma que muestra sus eventos de la auditoría
+  general (SELECT, INSERT, UPDATE, DELETE, ALTER, DROP, TRUNCATE y demás), sin generar ni ejecutar
+  scripts por base.
+- Se pueden seguir procedimientos almacenados (`esquema.nombre`) y ver sus ejecuciones (EXECUTE),
+  últimas ejecuciones y cuentas.
+
+### Mejoras
+
+- El seguimiento se aplica en cerca de 60 s sin tocar SQL Server; el estado de cobertura y la salud
+  salen de los eventos guardados. Ya no hay que ejecutar nada en el servidor.
+
+### Correcciones
+
+- Se quitó el botón y la ruta del script de tablas, que antes se generaba por base.
+- Los índices y las estadísticas llegan sobre la tabla.
+
 ## [0.1.46] - 2026-12-25
 
 ### Antes de actualizar
