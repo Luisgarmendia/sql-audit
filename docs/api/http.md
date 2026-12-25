@@ -229,8 +229,10 @@ tables.
   enabled, enabled_at, script_applied, last_batch_at}]}` ordered by instance
   and database. Only enabled rows exist (disabling removes the row).
   `script_applied` is true when at least one batch/RPC_COMPLETED event of that
-  database has arrived since `enabled_at`; `last_batch_at` is the newest of
-  those, or `null`.
+  database was received (`received_at`) at or after `enabled_at` (receipt time
+  only, so a pre-existing batch with a skewed server clock does not mark it
+  applied); `last_batch_at` is the newest `occurred_at` among those received
+  events, or `null`.
 
 `PUT /api/row-counts` takes `{"instance_id": "...", "database_name": "...",
 "enabled": true|false}` (`application/json`, unknown fields rejected). Enabling

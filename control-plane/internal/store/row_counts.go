@@ -103,12 +103,10 @@ func (s *Store) ListRowCounts(ctx context.Context) ([]RowCountDatabase, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT r.instance_id, r.database_name, r.enabled_at, r.enabled_by,
 		EXISTS (SELECT 1 FROM audit_events e
 			WHERE e.instance_id = r.instance_id AND e.database_name = r.database_name
-				AND e.action IN `+batchActionsIn+`
-				AND (e.received_at >= r.enabled_at OR e.occurred_at >= r.enabled_at)) AS script_applied,
+				AND e.action IN `+batchActionsIn+` AND e.received_at >= r.enabled_at) AS script_applied,
 		(SELECT MAX(e.occurred_at) FROM audit_events e
 			WHERE e.instance_id = r.instance_id AND e.database_name = r.database_name
-				AND e.action IN `+batchActionsIn+`
-				AND (e.received_at >= r.enabled_at OR e.occurred_at >= r.enabled_at)) AS last_batch_at
+				AND e.action IN `+batchActionsIn+` AND e.received_at >= r.enabled_at) AS last_batch_at
 		FROM row_counts_databases r ORDER BY r.instance_id, r.database_name`)
 	if err != nil {
 		return nil, fmt.Errorf("list row counts: %w", err)
