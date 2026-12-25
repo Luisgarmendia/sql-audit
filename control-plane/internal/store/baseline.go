@@ -30,7 +30,10 @@ type BaselineChange struct {
 	Key          string
 	Before       *string
 	After        *string
-	DetectedAt   time.Time
+	// Rollback, when set, is the precomputed hint of a synthesized change
+	// (config alert). Stored baseline changes leave it nil and compute it on read.
+	Rollback   *string
+	DetectedAt time.Time
 }
 
 // Baseline retention: latest 5,000 changes per instance, at most 90 days.

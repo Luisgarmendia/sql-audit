@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/csv"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -181,6 +182,20 @@ func (s *server) handleIncidentDetail(w http.ResponseWriter, r *http.Request, id
 	if err != nil {
 		s.internalError(w, "list incident changes failed", err, "incident_id", id)
 		return
+	}
+	if sc.Rule.TemplateID == "config" {
+		configChanges, err := s.store.ConfigIncidentChanges(r.Context(), sc.Rule, inc, s.now())
+		if err != nil {
+			s.internalError(w, "derive config incident changes failed", err, "incident_id", id)
+			return
+		}
+		changes = append(changes, configChanges...)
+		sort.SliceStable(changes, func(i, j int) bool {
+			if !changes[i].DetectedAt.Equal(changes[j].DetectedAt) {
+				return changes[i].DetectedAt.Before(changes[j].DetectedAt)
+			}
+			return changes[i].ID < changes[j].ID
+		})
 	}
 	changeOut := make([]incidentChangeResponse, 0, len(changes))
 	for _, c := range changes {

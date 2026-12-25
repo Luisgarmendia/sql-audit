@@ -162,7 +162,7 @@ func TestBaselineRollbackHints(t *testing.T) {
 		{"server deny", "server_permissions", "", `["u","SERVER","VIEW ANY DEFINITION",0,0]`, ptr(perm("DENY")), ptr(perm("GRANT")), "DENY VIEW ANY DEFINITION TO [u];"},
 		{"server grant option", "server_permissions", "", `["u","SERVER","VIEW ANY DEFINITION",0,0]`, ptr(perm("GRANT_WITH_GRANT_OPTION")), ptr(perm("DENY")), "GRANT VIEW ANY DEFINITION TO [u] WITH GRANT OPTION;"},
 		{"server revoke", "server_permissions", "", `["u","SERVER","VIEW ANY DEFINITION",0,0]`, ptr(perm("REVOKE")), ptr(perm("GRANT")), "REVOKE VIEW ANY DEFINITION FROM [u];"},
-		{"db grant", "db_permissions", "TestDb", `["u","DATABASE","SELECT",0,0]`, ptr(dbPerm("DATABASE", "GRANT")), ptr(dbPerm("DATABASE", "DENY")), "USE [TestDb]; GRANT SELECT TO [u];"},
+		{"db grant", "db_permissions", "TestDb", `["u","DATABASE","SELECT",0,0]`, ptr(dbPerm("DATABASE", "GRANT")), ptr(dbPerm("DATABASE", "DENY")), "USE [TestDb]; REVOKE SELECT FROM [u]; GRANT SELECT TO [u];"},
 		{"added permission revoked", "db_permissions", "TestDb", `["u","DATABASE","SELECT",0,0]`, nil, ptr(dbPerm("DATABASE", "GRANT")), "USE [TestDb]; REVOKE SELECT FROM [u];"},
 		{"object permission not guessed", "db_permissions", "TestDb", `["u","OBJECT","SELECT",5,0]`, ptr(dbPerm("OBJECT", "GRANT")), ptr(dbPerm("OBJECT", "DENY")), ""},
 		{"unknown format", "server_config", "", "x", ptr(`not json`), ptr(cfg), ""},
@@ -180,6 +180,99 @@ func TestBaselineRollbackHints(t *testing.T) {
 				t.Fatalf("rollback = %v, want containing %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestBaselineRollbackObjectLevelPermissions(t *testing.T) {
+	ptr := func(s string) *string { return &s }
+	objPerm := func(state string) string {
+		return `{"grantee":"u","class":"OBJECT_OR_COLUMN","permission":"SELECT","state":"` + state + `","grantor":null,"schema":"dbo","object":"T"}`
+	}
+	colPerm := func(state string) string {
+		return `{"grantee":"u","class":"OBJECT_OR_COLUMN","permission":"SELECT","state":"` + state + `","grantor":null,"schema":"dbo","object":"T","column":"C"}`
+	}
+	const key = `["u","OBJECT_OR_COLUMN","SELECT",5,1]`
+	for _, tc := range []struct {
+		name          string
+		db            string
+		before, after *string
+		want          string
+	}{
+		{"object grant added", "TestDb", nil, ptr(objPerm("GRANT")), "REVOKE SELECT ON OBJECT::[dbo].[T] FROM [u];"},
+		{"object deny added", "TestDb", nil, ptr(objPerm("DENY")), "REVOKE SELECT ON OBJECT::[dbo].[T] FROM [u];"},
+		{"object grant removed", "TestDb", ptr(objPerm("GRANT")), nil, "GRANT SELECT ON OBJECT::[dbo].[T] TO [u];"},
+		{"object deny removed", "TestDb", ptr(objPerm("DENY")), nil, "DENY SELECT ON OBJECT::[dbo].[T] TO [u];"},
+		{"object grant to deny", "TestDb", ptr(objPerm("GRANT")), ptr(objPerm("DENY")), "REVOKE SELECT ON OBJECT::[dbo].[T] FROM [u]; GRANT SELECT ON OBJECT::[dbo].[T] TO [u];"},
+		{"object deny to grant", "TestDb", ptr(objPerm("DENY")), ptr(objPerm("GRANT")), "REVOKE SELECT ON OBJECT::[dbo].[T] FROM [u]; DENY SELECT ON OBJECT::[dbo].[T] TO [u];"},
+		{"object grant with grant option", "TestDb", ptr(objPerm("GRANT")), ptr(objPerm("GRANT_WITH_GRANT_OPTION")), "REVOKE SELECT ON OBJECT::[dbo].[T] FROM [u]; GRANT SELECT ON OBJECT::[dbo].[T] TO [u];"},
+		{"column grant added", "TestDb", nil, ptr(colPerm("GRANT")), "REVOKE SELECT ON OBJECT::[dbo].[T] ([C]) FROM [u];"},
+		{"column grant removed", "TestDb", ptr(colPerm("GRANT")), nil, "GRANT SELECT ON OBJECT::[dbo].[T] ([C]) TO [u];"},
+		{"column state change", "TestDb", ptr(colPerm("GRANT")), ptr(colPerm("DENY")), "REVOKE SELECT ON OBJECT::[dbo].[T] ([C]) FROM [u]; GRANT SELECT ON OBJECT::[dbo].[T] ([C]) TO [u];"},
+		{"missing schema", "TestDb", nil, ptr(`{"grantee":"u","class":"OBJECT_OR_COLUMN","permission":"SELECT","state":"GRANT","object":"T"}`), ""},
+		{"missing object", "TestDb", nil, ptr(`{"grantee":"u","class":"OBJECT_OR_COLUMN","permission":"SELECT","state":"GRANT","schema":"dbo"}`), ""},
+		{"empty schema", "TestDb", nil, ptr(`{"grantee":"u","class":"OBJECT_OR_COLUMN","permission":"SELECT","state":"GRANT","schema":"","object":"T"}`), ""},
+		{"invalid object control", "TestDb", nil, ptr(`{"grantee":"u","class":"OBJECT_OR_COLUMN","permission":"SELECT","state":"GRANT","schema":"dbo","object":"T\n\nx"}`), ""},
+		{"invalid column type", "TestDb", nil, ptr(`{"grantee":"u","class":"OBJECT_OR_COLUMN","permission":"SELECT","state":"GRANT","schema":"dbo","object":"T","column":5}`), ""},
+		{"same state with grantor change", "TestDb", ptr(`{"grantee":"u","class":"OBJECT_OR_COLUMN","permission":"SELECT","state":"GRANT","grantor":"old","schema":"dbo","object":"T"}`), ptr(`{"grantee":"u","class":"OBJECT_OR_COLUMN","permission":"SELECT","state":"GRANT","grantor":"new","schema":"dbo","object":"T"}`), ""},
+		{"bracket escaping", "TestDb", nil, ptr(`{"grantee":"u]ser","class":"OBJECT_OR_COLUMN","permission":"SELECT","state":"GRANT","schema":"we]ird","object":"ta]ble","column":"c]ol"}`), "REVOKE SELECT ON OBJECT::[we]]ird].[ta]]ble] ([c]]ol]) FROM [u]]ser];"},
+		{"unicode names", "TestDb", nil, ptr(`{"grantee":"usu_é","class":"OBJECT_OR_COLUMN","permission":"SELECT","state":"DENY","schema":"dbo","object":"Tabla_ñ","column":"Col_é"}`), "REVOKE SELECT ON OBJECT::[dbo].[Tabla_ñ] ([Col_é]) FROM [usu_é];"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := BaselineRollback("db_permissions", tc.db, key, tc.before, tc.after)
+			if tc.want == "" {
+				if got != nil {
+					t.Fatalf("rollback = %q, want nil", *got)
+				}
+				return
+			}
+			if got == nil || *got != tc.want {
+				t.Fatalf("rollback = %v, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBaselineRollbackPermissionStateChangeAndAdvancedValue(t *testing.T) {
+	ptr := func(s string) *string { return &s }
+	serverPerm := func(state string) string {
+		return `{"grantee":"u","class":"SERVER","permission":"VIEW ANY DEFINITION","state":"` + state + `","grantor":null}`
+	}
+	dbPerm := func(state string) string {
+		return `{"grantee":"u","class":"DATABASE","permission":"SELECT","state":"` + state + `","grantor":null}`
+	}
+	for _, tc := range []struct {
+		name          string
+		section, db   string
+		key           string
+		before, after *string
+		want          string
+	}{
+		{"server grant to deny", "server_permissions", "", `["u","SERVER","VIEW ANY DEFINITION",0,0]`,
+			ptr(serverPerm("GRANT")), ptr(serverPerm("DENY")),
+			"REVOKE VIEW ANY DEFINITION FROM [u]; GRANT VIEW ANY DEFINITION TO [u];"},
+		{"server deny to grant", "server_permissions", "", `["u","SERVER","VIEW ANY DEFINITION",0,0]`,
+			ptr(serverPerm("DENY")), ptr(serverPerm("GRANT")),
+			"REVOKE VIEW ANY DEFINITION FROM [u]; DENY VIEW ANY DEFINITION TO [u];"},
+		{"database grant to deny", "db_permissions", "TestDb", `["u","DATABASE","SELECT",0,0]`,
+			ptr(dbPerm("GRANT")), ptr(dbPerm("DENY")),
+			"USE [TestDb]; REVOKE SELECT FROM [u]; GRANT SELECT TO [u];"},
+		{"database grant with grant option", "db_permissions", "TestDb", `["u","DATABASE","SELECT",0,0]`,
+			ptr(dbPerm("GRANT")), ptr(dbPerm("GRANT_WITH_GRANT_OPTION")),
+			"USE [TestDb]; REVOKE SELECT FROM [u]; GRANT SELECT TO [u];"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := BaselineRollback(tc.section, tc.db, tc.key, tc.before, tc.after)
+			if got == nil || *got != tc.want {
+				t.Fatalf("rollback = %v, want %q", got, tc.want)
+			}
+		})
+	}
+	// server_config needs is_advanced: absent means the rollback is unknown.
+	if got := BaselineRollback("server_config", "", "xp_cmdshell", ptr(`{"value":0}`), ptr(`{"value":1}`)); got != nil {
+		t.Fatalf("missing is_advanced rollback = %q, want nil", *got)
+	}
+	if got := BaselineRollback("server_config", "", "xp_cmdshell", ptr(`{"value":0,"is_advanced":false}`), ptr(`{"value":1,"is_advanced":false}`)); got == nil || *got != "EXEC sp_configure N'xp_cmdshell', 0; RECONFIGURE;" {
+		t.Fatalf("known is_advanced rollback = %v", got)
 	}
 }
 

@@ -170,12 +170,17 @@ and unique per row within their section (and database).
 | `server_roles` | empty | `sys.server_role_members` row | JSON tuple `[role, member]` | `role`, `member` |
 | `logins` | empty | `sys.server_principals` row (`type <> 'R'`) | login `name` | `name`, `type`, `disabled`, `default_database` |
 | `databases` | empty | `sys.databases` row | database `name` | `name`, `state`, `trustworthy`, `db_chaining`, `auto_close`, `recovery`, `owner`, `read_only` |
-| `db_permissions` | online database | `sys.database_permissions` row | JSON tuple `[grantee, class, permission, major_id, minor_id]` | `grantee`, `class`, `permission`, `state`, `grantor` (`null` when absent) |
+| `db_permissions` | online database | `sys.database_permissions` row | JSON tuple `[grantee, class, permission, major_id, minor_id]` | `grantee`, `class`, `permission`, `state`, `grantor` (`null` when absent); optional `schema`, `object`, `column` |
 | `db_roles` | online database | `sys.database_role_members` row | JSON tuple `[role, member]` | `role`, `member` |
 | `db_principals` | online database | `sys.database_principals` row | principal `name` | `name`, `type`, `default_schema`, `owner`, `is_fixed_role` |
 
 The permission key deliberately omits `state` and `grantor`, so a `GRANT`→`DENY` change is
 one item change (same key, before and after values) rather than a removal plus an addition.
+For `db_permissions` rows whose `class` is `OBJECT_OR_COLUMN`, the value also carries
+optional `schema` and `object` when `major_id` resolves in the current database's
+`sys.objects`/`sys.schemas`, and `column` when `minor_id > 0` resolves in `sys.columns`; a
+missing object or column omits the optional field instead of failing the snapshot. The key
+format stays unchanged.
 
 **Method-specific errors** (control plane contract, implemented in T2)
 

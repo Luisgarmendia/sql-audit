@@ -51,7 +51,10 @@ const SERVER_PERMISSIONS_SQL: &str = "SELECT CAST(g.name AS nvarchar(128)) AS gr
     CAST(p.state_desc AS nvarchar(60)) AS state_desc, \
     CAST(gr.name AS nvarchar(128)) AS grantor, \
     CAST(p.major_id AS int) AS major_id, \
-    CAST(p.minor_id AS int) AS minor_id \
+    CAST(p.minor_id AS int) AS minor_id, \
+    CAST(NULL AS nvarchar(128)) AS schema_name, \
+    CAST(NULL AS nvarchar(128)) AS object_name, \
+    CAST(NULL AS nvarchar(128)) AS column_name \
     FROM sys.server_permissions p \
     LEFT JOIN sys.server_principals g ON g.principal_id = p.grantee_principal_id \
     LEFT JOIN sys.server_principals gr ON gr.principal_id = p.grantor_principal_id \
@@ -109,6 +112,9 @@ pub struct PermissionRow {
     pub grantor: Option<String>,
     pub major_id: i32,
     pub minor_id: i32,
+    pub schema: Option<String>,
+    pub object: Option<String>,
+    pub column: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -188,6 +194,12 @@ struct PermissionValue<'a> {
     permission: &'a str,
     state: &'a str,
     grantor: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schema: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    object: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    column: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -269,6 +281,13 @@ pub fn permission_items(rows: &[PermissionRow]) -> Result<Vec<BaselineItem>, Bas
                 permission: &row.permission,
                 state: &row.state,
                 grantor: row.grantor.as_deref(),
+                schema: row.schema.as_deref(),
+                object: row.object.as_deref(),
+                column: if row.minor_id > 0 {
+                    row.column.as_deref()
+                } else {
+                    None
+                },
             })?;
             Ok(BaselineItem { key, value })
         })
@@ -487,10 +506,19 @@ fn database_permissions_sql(database: &str) -> String {
          CAST(p.state_desc AS nvarchar(60)) AS state_desc, \
          CAST(gr.name AS nvarchar(128)) AS grantor, \
          CAST(p.major_id AS int) AS major_id, \
-         CAST(p.minor_id AS int) AS minor_id \
+         CAST(p.minor_id AS int) AS minor_id, \
+         CAST(s.name AS nvarchar(128)) AS schema_name, \
+         CAST(o.name AS nvarchar(128)) AS object_name, \
+         CAST(c.name AS nvarchar(128)) AS column_name \
          FROM {db}.sys.database_permissions p \
          LEFT JOIN {db}.sys.database_principals g ON g.principal_id = p.grantee_principal_id \
          LEFT JOIN {db}.sys.database_principals gr ON gr.principal_id = p.grantor_principal_id \
+         LEFT JOIN {db}.sys.objects o \
+         ON p.class_desc = N'OBJECT_OR_COLUMN' AND o.object_id = p.major_id \
+         LEFT JOIN {db}.sys.schemas s ON s.schema_id = o.schema_id \
+         LEFT JOIN {db}.sys.columns c \
+         ON p.class_desc = N'OBJECT_OR_COLUMN' AND p.minor_id > 0 \
+         AND c.object_id = p.major_id AND c.column_id = p.minor_id \
          ORDER BY g.name, p.class_desc, p.permission_name, p.major_id, p.minor_id, p.state_desc"
     )
 }
@@ -562,6 +590,9 @@ fn parse_permission_rows(rows: &[Row]) -> Result<Vec<PermissionRow>, String> {
                 grantor: text(row, "grantor")?,
                 major_id: int_col(row, "major_id")?,
                 minor_id: int_col(row, "minor_id")?,
+                schema: text(row, "schema_name")?,
+                object: text(row, "object_name")?,
+                column: text(row, "column_name")?,
             })
         })
         .collect()

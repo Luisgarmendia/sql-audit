@@ -15,6 +15,7 @@ type BaselineStore interface {
 	BaselineChanges(ctx context.Context, instanceID string, from, to time.Time) ([]store.BaselineChange, error)
 	InstancesWithBaseline(ctx context.Context) (map[string]bool, error)
 	BaselineIncidentChanges(ctx context.Context, incidentID string) ([]store.BaselineChange, error)
+	ConfigIncidentChanges(ctx context.Context, r store.AlarmRule, inc store.Incident, now time.Time) ([]store.BaselineChange, error)
 }
 
 type baselineItemResponse struct {
@@ -49,12 +50,19 @@ type incidentChangeResponse struct {
 	Rollback     *string `json:"rollback"`
 }
 
+func changeRollback(c store.BaselineChange) *string {
+	if c.Rollback != nil {
+		return c.Rollback
+	}
+	return store.BaselineRollback(c.Section, c.DatabaseName, c.Key, c.Before, c.After)
+}
+
 func toBaselineChangeResponse(c store.BaselineChange) baselineChangeResponse {
 	return baselineChangeResponse{
 		ID: c.ID, InstanceID: c.InstanceID, DetectedAt: formatTime(c.DetectedAt),
 		Section: c.Section, DatabaseName: c.DatabaseName, Key: c.Key,
 		Before: c.Before, After: c.After,
-		Rollback: store.BaselineRollback(c.Section, c.DatabaseName, c.Key, c.Before, c.After),
+		Rollback: changeRollback(c),
 	}
 }
 
@@ -62,7 +70,7 @@ func toIncidentChangeResponse(c store.BaselineChange) incidentChangeResponse {
 	return incidentChangeResponse{
 		ID: c.ID, DetectedAt: formatTime(c.DetectedAt), Section: c.Section,
 		DatabaseName: c.DatabaseName, Key: c.Key, Before: c.Before, After: c.After,
-		Rollback: store.BaselineRollback(c.Section, c.DatabaseName, c.Key, c.Before, c.After),
+		Rollback: changeRollback(c),
 	}
 }
 

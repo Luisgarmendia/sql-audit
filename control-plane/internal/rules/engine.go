@@ -177,8 +177,19 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 				continue
 			}
 		}
+		var lines []string
+		if r.TemplateID == "config" {
+			changes, err := e.store.ConfigIncidentChanges(ctx, r, inc, now)
+			if err != nil {
+				errs = append(errs, err)
+			} else {
+				for _, c := range changes {
+					lines = append(lines, store.ConfigChangeLine(c))
+				}
+			}
+		}
 		if e.notify(ctx, Notification{Rule: r, GroupKey: g.Key, EventCount: displayCount, OpenedAt: now,
-			IncidentID: inc.ID, IncidentURL: e.incidentURL(inc.ID)}) {
+			IncidentID: inc.ID, IncidentURL: e.incidentURL(inc.ID), Lines: lines}) {
 			if err := e.store.MarkIncidentNotified(ctx, inc.ID, now); err != nil {
 				errs = append(errs, err)
 			}
