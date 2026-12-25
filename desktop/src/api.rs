@@ -3721,6 +3721,11 @@ fn get_json<T: DeserializeOwned>(
     request_json("GET", agent, base, token, path).map_err(|(err, _)| err)
 }
 
+/// Header carrying the selected UI language so server texts match it.
+fn accept_language_header(lang: i18n::Lang) -> (&'static str, &'static str) {
+    ("Accept-Language", lang.as_str())
+}
+
 /// Sends `method` and decodes the JSON answer; a failure carries the HTTP
 /// status when the host answered one.
 fn request_json<T: DeserializeOwned>(
@@ -3731,9 +3736,11 @@ fn request_json<T: DeserializeOwned>(
     path: &str,
 ) -> Result<T, (FetchError, Option<u16>)> {
     let url = format!("{base}{path}");
+    let (language_header, language) = accept_language_header(i18n::current());
     let request = agent
         .request(method, &url)
-        .set("Authorization", &format!("Bearer {token}"));
+        .set("Authorization", &format!("Bearer {token}"))
+        .set(language_header, language);
     match request.call() {
         Ok(response) => response.into_json::<T>().map_err(|err| {
             let message = i18n::t_fmt(
@@ -4203,7 +4210,10 @@ fn send_request_full(
     timeout: Duration,
 ) -> Result<RawResponse, ApiError> {
     let agent = tls.agent(timeout);
-    let mut request = agent.request(method, &format!("{base}{path}"));
+    let (language_header, language) = accept_language_header(i18n::current());
+    let mut request = agent
+        .request(method, &format!("{base}{path}"))
+        .set(language_header, language);
     // Login is the only unauthenticated call: it carries no token.
     if !token.is_empty() {
         request = request.set("Authorization", &format!("Bearer {token}"));
@@ -6319,6 +6329,18 @@ mod tests {
     fn query_values_are_percent_encoded() {
         assert_eq!(encode_query_value("a b&c/d=e"), "a%20b%26c%2Fd%3De");
         assert_eq!(encode_query_value("sql-prod-01"), "sql-prod-01");
+    }
+
+    #[test]
+    fn accept_language_header_matches_the_selected_locale() {
+        assert_eq!(
+            accept_language_header(i18n::Lang::Es),
+            ("Accept-Language", "es")
+        );
+        assert_eq!(
+            accept_language_header(i18n::Lang::En),
+            ("Accept-Language", "en")
+        );
     }
 
     #[test]

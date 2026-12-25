@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -56,6 +58,91 @@ func TestAPILanguageEnvResolution(t *testing.T) {
 			reasons := health["reasons"].([]any)
 			if len(reasons) != 1 || reasons[0].(map[string]any)["message"] != tt.want {
 				t.Fatalf("SQLAUDIT_LANG=%q health = %#v, want %q", tt.env, health, tt.want)
+			}
+		})
+	}
+}
+
+func getWithAcceptLanguage(t *testing.T, h http.Handler, target, header string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	req.Host = "127.0.0.1:8080"
+	if header != "" {
+		req.Header.Set("Accept-Language", header)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func agentHealthMessage(t *testing.T, h http.Handler, header string) string {
+	t.Helper()
+	rec := getWithAcceptLanguage(t, h, "/api/agents", header)
+	if rec.Code != 200 {
+		t.Fatalf("GET /api/agents = %d %s", rec.Code, rec.Body)
+	}
+	rows := decodeObjects(t, rec.Body.Bytes())
+	health := agentByID(t, rows, "never")["health"].(map[string]any)
+	reasons := health["reasons"].([]any)
+	if len(reasons) != 1 {
+		t.Fatalf("health reasons = %#v", reasons)
+	}
+	message, _ := reasons[0].(map[string]any)["message"].(string)
+	return message
+}
+
+func TestAPILanguageAcceptLanguageHeader(t *testing.T) {
+	tests := []struct {
+		name   string
+		env    string
+		header string
+		want   string
+	}{
+		{"english header", "", "en", "no health data"},
+		{"english region header", "", "en-US", "no health data"},
+		{"spanish header", "", "es", "sin datos de salud"},
+		{"spanish region header", "", "es-MX", "sin datos de salud"},
+		{"header overrides english env", "en", "es", "sin datos de salud"},
+		{"header overrides spanish env", "es", "en", "no health data"},
+		{"other header falls back to env", "en", "fr", "no health data"},
+		{"absent header uses env", "en", "", "no health data"},
+		{"absent header and env defaults Spanish", "", "", "sin datos de salud"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SQLAUDIT_LANG", tt.env)
+			h, st := newTestHandler(t)
+			ctx := context.Background()
+			if err := st.UpsertAgent(ctx, "never", "i-never", "1.0", time.Now().UTC()); err != nil {
+				t.Fatal(err)
+			}
+			if got := agentHealthMessage(t, h, tt.header); got != tt.want {
+				t.Fatalf("SQLAUDIT_LANG=%q Accept-Language=%q message = %q, want %q", tt.env, tt.header, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestAPILanguageOptionOverridesAcceptLanguageHeader(t *testing.T) {
+	tests := []struct {
+		name   string
+		lang   i18n.Lang
+		header string
+		want   string
+	}{
+		{"explicit Spanish beats English header", i18n.ES, "en", "sin datos de salud"},
+		{"explicit English beats Spanish header", i18n.EN, "es", "no health data"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SQLAUDIT_LANG", "")
+			h, st := newTestHandler(t, api.WithLanguage(tt.lang))
+			ctx := context.Background()
+			if err := st.UpsertAgent(ctx, "never", "i-never", "1.0", time.Now().UTC()); err != nil {
+				t.Fatal(err)
+			}
+			if got := agentHealthMessage(t, h, tt.header); got != tt.want {
+				t.Fatalf("WithLanguage(%q) Accept-Language=%q message = %q, want %q", tt.lang, tt.header, got, tt.want)
 			}
 		})
 	}

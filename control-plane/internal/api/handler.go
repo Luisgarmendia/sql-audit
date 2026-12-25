@@ -899,6 +899,7 @@ func (s *server) handleAgents(w http.ResponseWriter, r *http.Request) {
 	if !requireGET(w, r) {
 		return
 	}
+	lang := s.languageFor(r)
 	agents, err := s.store.ListAgents(r.Context())
 	if err != nil {
 		s.log.Error("list agents failed", "error", err)
@@ -935,7 +936,7 @@ func (s *server) handleAgents(w http.ResponseWriter, r *http.Request) {
 			LatestVersion: s.version, UpdateAvailable: version.UpdateAvailable(a.Version, s.version),
 			Revoked: !a.RevokedAt.IsZero(), RevokedAt: formatTimePtr(a.RevokedAt),
 			UpdateTarget: a.UpdateTarget, UpdateBlocked: blocked,
-			Health: agentHealth(a, audits[a.ID], now, in, s.language()),
+			Health: agentHealth(a, audits[a.ID], now, in, lang),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -954,6 +955,7 @@ func (s *server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	if !requireGET(w, r) {
 		return
 	}
+	lang := s.languageFor(r)
 	q := r.URL.Query()
 	f := store.EventFilter{
 		InstanceID:   q.Get("instance"),
@@ -1033,7 +1035,7 @@ func (s *server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		if isAgentOnline(a.LastSeenAt, now) {
 			online++
 		}
-		switch agentHealth(a, audits[a.ID], now, in, s.language()).Status {
+		switch agentHealth(a, audits[a.ID], now, in, lang).Status {
 		case health.StatusWarn:
 			healthSummary.Warn++
 		case health.StatusCritical:
