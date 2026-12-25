@@ -6,6 +6,7 @@ sources:
   - control-plane/internal/api/archive_consult.go
   - control-plane/internal/archive/consult.go
   - control-plane/cmd/controld/verify_archive.go
+verified: db5df24
 status: current
 ---
 

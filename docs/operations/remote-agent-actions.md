@@ -1,3 +1,20 @@
+---
+title: Remote agent actions
+owner: TBD
+sources:
+  - control-plane/internal/api/agent_orders.go
+  - control-plane/internal/store/agent_orders.go
+  - control-plane/internal/store/migrations/0033_agent_orders.sql
+  - control-plane/internal/store/migrations/0034_agent_order_outcomes.sql
+  - control-plane/internal/factory/install_templates.go
+  - agent/crates/agent-bin/src/recovery.rs
+  - agent/crates/agent-bin/src/platform_windows.rs
+  - agent/crates/agent-bin/src/platform_unix.rs
+  - scripts/ci/agent-service.mjs
+verified: db5df24
+status: current
+---
+
 # Remote agent actions
 
 An administrator can ask a running agent to **restart** or to **read the database

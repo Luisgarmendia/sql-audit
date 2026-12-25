@@ -12,7 +12,8 @@ sources:
   - control-plane/internal/store/migrations/0006_alarm_notifications.sql
   - control-plane/internal/store/migrations/0016_incident_activity.sql
   - control-plane/internal/store/incident_notes.go
-verified: 1769dc3
+  - docs/images/alarm-incidents.svg
+verified: db5df24
 status: current
 ---
 
@@ -24,6 +25,10 @@ configured channel. The engine is `control-plane/internal/rules/engine.go`,
 persistence is `control-plane/internal/store/alarms.go`, and the HTTP surface
 is `control-plane/internal/api/alarms.go` (routes registered at
 `control-plane/internal/api/handler.go:206-209`).
+
+![Alarm and incident lifecycle](../../images/alarm-incidents.svg)
+
+Figure — Alarms: rule evaluation over stored events, the incident lifecycle and notification delivery.
 
 ## What it does
 

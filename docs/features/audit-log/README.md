@@ -16,7 +16,9 @@ sources:
   - web/src/lib/NoiseView.svelte
   - web/src/lib/IntegrityPanel.svelte
   - proto/audit/v1/audit.proto
-verified: 60577a0
+  - desktop/src/app/timeline_view.rs
+  - desktop/src/app/noise_view.rs
+verified: db5df24
 status: current
 ---
 
@@ -36,7 +38,11 @@ Who uses it:
   `web/src/lib/EventsTable.svelte`, `web/src/lib/EventDrawer.svelte`,
   `web/src/lib/TimelineView.svelte`, `web/src/lib/Filters.svelte`,
   `web/src/lib/NoiseView.svelte`). The desktop
-  console uses the same HTTP API (`docs/architecture/c4-containers.md`). Reads
+  console uses the same HTTP API (`docs/architecture/c4-containers.md`) and
+  provides the **Línea de tiempo** view (`desktop/src/app/timeline_view.rs`) and
+  a keyboard-first two-pane noise-exclusions screen
+  (`desktop/src/app/noise_view.rs`, see
+  [noise exclusions](../noise-exclusions/README.md#desktop-two-pane-view)). Reads
   are open to both roles; writes to exclusion rules are admin-only because they
   are non-GET requests under an `accessReadOnly` route
   (`control-plane/internal/api/handler.go:210-211`, see
@@ -61,7 +67,10 @@ Who uses it:
   host, object, result), expands a row in the existing event detail and shows
   paging/truncated state. Account/client IP/instance/range/page are stable URL
   parameters; at least one of account or client IP is required. The event
-  detail offers a "Línea de tiempo" link for its account/client IP.
+  detail offers a "Línea de tiempo" link for its account/client IP. The desktop
+  console exposes the same timeline as **Línea de tiempo**
+  (`desktop/src/app/timeline_view.rs`), with principal/client IP, instance and
+  range filters, platform-day groups, event detail and paging.
 - **Row-count results**: access events of databases with row counts enabled show
   the derived query result from the linked batch (`query_result` in the detail,
   `query_rows`/`query_ms` as a chip in event and incident rows). An unlinked

@@ -14,7 +14,10 @@ sources:
   - control-plane/internal/reports/spanish.go
   - control-plane/internal/reports/pdf.go
   - control-plane/internal/api/handler.go
-verified: working-tree
+  - web/src/lib/ReportsView.svelte
+  - desktop/src/app/reports_view.rs
+  - docs/images/scheduled-reports-maintenance.svg
+verified: db5df24
 status: current
 ---
 
@@ -23,8 +26,14 @@ status: current
 The "Informes" feature turns the audit trail into per-user and per-instance
 management views, prepared risk queries, day/hour trends with a previous-period
 comparison, saved decisions on a report subject, and CSV/PDF export. This
-document covers the control-plane API (P1 and P2). The web and desktop views
-are later tasks.
+document covers the control-plane API and the **Informes** views in the web
+console and the desktop console. The scheduled reports admin screen is in the
+web console (since 0.1.52); the desktop console has no scheduled-reports screen
+in this version.
+
+![Scheduled reports and maintenance windows](../../images/scheduled-reports-maintenance.svg)
+
+Figure — Scheduled reports and maintenance windows: due runs, generated files, notifications and notification suppression while a window is active.
 
 ## Endpoints
 
@@ -165,8 +174,9 @@ period; one failing schedule never stops the loop. See
 [HTTP API § Scheduled reports](../../api/http.md#scheduled-reports) and the
 [evidence runbook](../../operations/evidence-package.md#scheduled-reports-and-maintenance-windows).
 
-The admin screens for scheduled reports are in the web console; the desktop app
-is out of scope for these admin screens in this version (API/CLI available).
+The scheduled reports admin screen is in the web console; the desktop app has
+no scheduled-reports screen in this version. The HTTP API remains available for
+automation and other clients.
 
 ## Performance and indexes
 
