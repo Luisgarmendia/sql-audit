@@ -1008,6 +1008,7 @@ impl ControlPlane {
             &[
                 ("HORA", Some(150.0)),
                 ("ACCIÓN", Some(140.0)),
+                ("FILAS", Some(88.0)),
                 ("PRINCIPAL", None),
                 ("HOST", Some(110.0)),
                 ("OBJETO", None),
@@ -1055,6 +1056,7 @@ impl ControlPlane {
                         false,
                         11.0,
                     ))
+                    .child(query_cell(event, Some(88.0)))
                     .child(cell_text(&event.principal, theme().text, None, false, 11.0))
                     .child(cell_text(
                         event.client_host.as_deref().unwrap_or("—"),

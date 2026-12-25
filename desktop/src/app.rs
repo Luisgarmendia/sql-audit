@@ -88,7 +88,7 @@ const W_GUTTER: f32 = 16.0;
 const W_TIME: f32 = 88.0;
 const W_CAT: f32 = 84.0;
 const W_ACTION: f32 = 104.0;
-const W_OUTCOME: f32 = 70.0;
+const W_OUTCOME: f32 = 132.0;
 const W_HOST: f32 = 92.0;
 /// Minimum width of a flexible text column; the fixed columns shrink first.
 const FLEX_MIN_W: f32 = 80.0;
@@ -99,6 +99,11 @@ const NOTICE_SECONDS: u64 = 3;
 /// Direct children of the audit scroll container before the first event row.
 /// The table header lives outside the scrollable, so rows start at child 0.
 const AUDIT_SCROLL_HEADER_CHILDREN: usize = 0;
+
+/// Advanced audit-log toggle: shows hidden batch/RPC rows for troubleshooting.
+const INCLUDE_BATCHES_LABEL: &str = "incluir lotes (BATCH_COMPLETED)";
+const QUERY_RESULT_TITLE: &str = "Resultado de la consulta";
+const QUERY_UNLINKED_TEXT: &str = "No se pudo determinar a qué lote corresponde";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -6008,6 +6013,38 @@ impl ControlPlane {
             .into_any_element()
     }
 
+    fn toggle_include_batches(&mut self, cx: &mut Context<Self>) {
+        self.filters.include_batches = !self.filters.include_batches;
+        self.dropdown.close();
+        self.filters_changed(cx);
+    }
+
+    fn render_include_batches_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
+        let active = self.filters.include_batches;
+        let button = action_button(
+            "filter-include-batches",
+            INCLUDE_BATCHES_LABEL,
+            if active {
+                theme().accent
+            } else {
+                theme().muted
+            },
+        )
+        .tooltip(sidebar::tooltip(
+            "Avanzado: muestra también los eventos BATCH_COMPLETED/RPC_COMPLETED ocultos"
+                .to_string(),
+        ))
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_include_batches(cx)));
+        if active {
+            button
+                .bg(rgb(theme().selection))
+                .border_color(rgb(theme().sel_bar))
+                .into_any_element()
+        } else {
+            button.into_any_element()
+        }
+    }
+
     fn render_filter_control(
         &self,
         id: &'static str,
@@ -6418,7 +6455,8 @@ impl ControlPlane {
                 Picker::Outcome,
                 self.filters.success.is_some(),
                 cx,
-            ));
+            ))
+            .child(self.render_include_batches_toggle(cx));
 
         let mut tabs: Vec<AnyElement> = Vec::new();
         let all_active = self.filters.category.is_none();
@@ -6578,7 +6616,7 @@ impl ControlPlane {
                     format!("ev-principal-{}", event.id),
                     &event.principal,
                 ))
-                .child(outcome_cell(event.success, Some(W_OUTCOME)))
+                .child(outcome_query_cell(event, Some(W_OUTCOME)))
                 .child(with_tip(
                     cell_text(
                         event.client_host.as_deref().unwrap_or("—"),
@@ -8346,6 +8384,9 @@ fn filters_summary_text(filters: &Filters) -> String {
         Some(false) => parts.push("resultado=fallido".to_string()),
         None => {}
     }
+    if filters.include_batches {
+        parts.push("incluir lotes=BATCH_COMPLETED".to_string());
+    }
     if parts.is_empty() {
         "ninguno".to_string()
     } else {
@@ -9237,6 +9278,178 @@ fn outcome_cell(success: bool, width: Option<f32>) -> Div {
     sized_cell(cell, width)
 }
 
+/// Rows of the "Resultado de la consulta" block: counts and duration once for
+/// the whole batch, tables in access order, or the unlinked notice without
+/// numbers.
+fn query_result_lines(result: &api::QueryResult) -> Vec<String> {
+    if result.is_unlinked() {
+        return vec![QUERY_UNLINKED_TEXT.to_string()];
+    }
+    let count = |value: Option<i64>| {
+        value
+            .map(format::format_count)
+            .unwrap_or_else(|| "—".to_string())
+    };
+    let duration = result
+        .duration_ms
+        .map(|ms| format!("{ms} ms"))
+        .unwrap_or_else(|| "—".to_string());
+    let tables = if result.tables.is_empty() {
+        "—".to_string()
+    } else {
+        result.tables.join(" → ")
+    };
+    vec![
+        format!(
+            "Filas devueltas: {} · Filas afectadas: {} · Duración: {duration}",
+            count(result.rows_returned),
+            count(result.rows_affected)
+        ),
+        format!("Tablas tocadas: {tables}"),
+    ]
+}
+
+fn query_chip_text(event: &Event) -> Option<String> {
+    if let Some(rows) = event.query_rows {
+        return Some(if rows == 1 {
+            "1 fila".to_string()
+        } else {
+            format!("{} filas", format::format_count(rows))
+        });
+    }
+    event.query_unlinked.then(|| "sin lote".to_string())
+}
+
+fn query_chip_tip(event: &Event) -> Option<String> {
+    if let Some(_rows) = event.query_rows {
+        let text = query_chip_text(event)?;
+        return Some(match event.query_ms {
+            Some(ms) => format!("{text} · {ms} ms"),
+            None => text,
+        });
+    }
+    event
+        .query_unlinked
+        .then(|| QUERY_UNLINKED_TEXT.to_string())
+}
+
+fn query_chip(event: &Event) -> Option<Stateful<Div>> {
+    let text = query_chip_text(event)?;
+    let tip = query_chip_tip(event)?;
+    let linked = event.query_rows.is_some();
+    Some(
+        div()
+            .id(SharedString::from(format!("query-chip-{}", event.id)))
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(17.0))
+            .px(px(4.0))
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(if linked {
+                theme().accent
+            } else {
+                theme().line2
+            }))
+            .bg(rgb(if linked {
+                theme().accent_soft
+            } else {
+                theme().bg3
+            }))
+            .text_size(px(9.5))
+            .text_color(rgb(if linked {
+                theme().accent
+            } else {
+                theme().muted
+            }))
+            .child(text)
+            .tooltip(sidebar::tooltip(tip)),
+    )
+}
+
+fn outcome_query_cell(event: &Event, width: Option<f32>) -> Div {
+    let (glyph, label, color) = if event.success {
+        ("✓", "éxito", theme().success)
+    } else {
+        ("✗", "fallido", theme().danger)
+    };
+    let mut cell = div()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .px(px(6.0))
+        .overflow_hidden()
+        .text_size(px(10.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(color))
+        .child(div().flex_none().child(glyph))
+        .child(div().truncate().child(label));
+    if let Some(chip) = query_chip(event) {
+        cell = cell.child(chip);
+    }
+    sized_cell(cell, width)
+}
+
+fn query_cell(event: &Event, width: Option<f32>) -> Div {
+    let cell = div().flex().items_center().px(px(6.0)).overflow_hidden();
+    let cell = match query_chip(event) {
+        Some(chip) => cell.child(chip),
+        None => cell.child(
+            div()
+                .text_size(px(10.5))
+                .text_color(rgb(theme().faint))
+                .child("—"),
+        ),
+    };
+    sized_cell(cell, width)
+}
+
+/// Blue block of the event detail: the linked batch counts and tables in
+/// order, or the unlinked notice with no numbers.
+fn query_result_section(event: &Event, detail: Option<&EventDetailState>) -> Option<Stateful<Div>> {
+    let result = detail
+        .and_then(|state| state.detail.as_ref())
+        .and_then(|detail| detail.query_result.as_ref())?;
+    let unlinked = result.is_unlinked();
+    let mut block = div()
+        .id(SharedString::from(format!("query-result-{}", event.id)))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .w_full()
+        .p(px(8.0))
+        .rounded_sm()
+        .border_1()
+        .border_color(rgb(theme().accent))
+        .bg(rgb(theme().accent_soft))
+        .child(
+            div()
+                .text_size(px(9.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(theme().accent))
+                .child(QUERY_RESULT_TITLE),
+        );
+    for (index, line) in query_result_lines(result).into_iter().enumerate() {
+        block = block.child(
+            div()
+                .id(SharedString::from(format!(
+                    "query-result-line-{}-{index}",
+                    event.id
+                )))
+                .text_size(px(10.5))
+                .text_color(rgb(if unlinked {
+                    theme().warn
+                } else {
+                    theme().detail_text
+                }))
+                .whitespace_normal()
+                .child(line),
+        );
+    }
+    Some(block)
+}
+
 fn revoked_cell(
     revoked: bool,
     revoked_at: Option<&str>,
@@ -9915,6 +10128,7 @@ fn render_event_detail(
                         .min_w_0()
                         .gap(px(8.0))
                         .children(fact_rows)
+                        .children(query_result_section(event, event_detail))
                         .children(statement_section(event, event_detail, cx)),
                 )
                 .child(raw_block),
@@ -12847,6 +13061,9 @@ mod tests {
             session_id: "s1".to_string(),
             sequence_no: 7,
             raw: "{\"a\":{\"b\":1}}".to_string(),
+            query_rows: None,
+            query_ms: None,
+            query_unlinked: false,
         }
     }
 
@@ -13891,5 +14108,84 @@ mod tests {
         filters.label = Some("   ".to_string());
         assert_eq!(filters_summary_text(&filters), "objeto=dbo.Clientes");
         assert_eq!(filters_summary_text(&Filters::cleared()), "ninguno");
+    }
+
+    #[test]
+    fn include_batches_toggle_label_and_summary_are_explicit() {
+        assert_eq!(INCLUDE_BATCHES_LABEL, "incluir lotes (BATCH_COMPLETED)");
+        let mut filters = Filters::cleared();
+        filters.include_batches = true;
+        assert!(filters_summary_text(&filters).contains("incluir lotes"));
+        filters.include_batches = false;
+        assert_eq!(filters_summary_text(&filters), "ninguno");
+    }
+
+    #[test]
+    fn query_result_lines_show_counts_duration_and_tables_in_access_order() {
+        assert_eq!(QUERY_RESULT_TITLE, "Resultado de la consulta");
+        let linked = api::QueryResult {
+            rows_returned: Some(7),
+            rows_affected: Some(3),
+            duration_ms: Some(1000),
+            tables: vec!["dbo.A".into(), "sales.B".into()],
+            batch_id: "b1".into(),
+            batch_occurred_at: Some("2026-04-01T12:00:11Z".into()),
+            unlinked: String::new(),
+        };
+        let lines = query_result_lines(&linked);
+        assert_eq!(
+            lines,
+            vec![
+                "Filas devueltas: 7 · Filas afectadas: 3 · Duración: 1000 ms".to_string(),
+                "Tablas tocadas: dbo.A → sales.B".to_string(),
+            ]
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.starts_with("Filas devueltas"))
+                .count(),
+            1,
+            "the counts belong to the whole batch and appear once"
+        );
+        let no_tables = api::QueryResult {
+            tables: vec![],
+            ..linked.clone()
+        };
+        assert_eq!(query_result_lines(&no_tables)[1], "Tablas tocadas: —");
+        let unlinked = api::QueryResult {
+            unlinked: "ambiguous".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            query_result_lines(&unlinked),
+            vec!["No se pudo determinar a qué lote corresponde".to_string()]
+        );
+        assert!(!query_result_lines(&unlinked)
+            .join(" ")
+            .contains("Filas devueltas"));
+    }
+
+    #[test]
+    fn query_chip_shows_rows_with_duration_tip_or_unlinked_notice() {
+        let mut event = sample_event();
+        assert_eq!(query_chip_text(&event), None);
+        assert_eq!(query_chip_tip(&event), None);
+        event.query_rows = Some(12);
+        event.query_ms = Some(45);
+        assert_eq!(query_chip_text(&event).as_deref(), Some("12 filas"));
+        let tip = query_chip_tip(&event).unwrap();
+        assert!(tip.contains("12 filas") && tip.contains("45 ms"), "{tip}");
+        event.query_rows = Some(1);
+        assert_eq!(query_chip_text(&event).as_deref(), Some("1 fila"));
+        event.query_rows = None;
+        event.query_ms = None;
+        event.query_unlinked = true;
+        assert_eq!(query_chip_text(&event).as_deref(), Some("sin lote"));
+        assert_eq!(
+            query_chip_tip(&event).as_deref(),
+            Some("No se pudo determinar a qué lote corresponde")
+        );
+        assert!(!query_chip_text(&event).unwrap().contains('0'));
     }
 }

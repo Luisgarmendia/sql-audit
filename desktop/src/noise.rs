@@ -1383,6 +1383,9 @@ mod combined_tests {
             session_id: String::new(),
             sequence_no: 0,
             raw: raw.into(),
+            query_rows: None,
+            query_ms: None,
+            query_unlinked: false,
         }
     }
 

@@ -4,13 +4,89 @@
 use super::*;
 use crate::api::{
     Database, FollowedObject, FollowedSummary, InventoryColumn, InventoryDatabase, InventoryTable,
-    TableRange, TableSummary,
+    RowCountDatabase, TableRange, TableSummary,
 };
 use crate::text_edit::EditState;
 use std::collections::{BTreeMap, HashSet};
 
 pub(super) const PENDING_HINT: &str = "Los eventos salen de la auditoría general de SQL Server: DML y EXECUTE necesitan la categoría dml; DDL necesita la categoría ddl. No hay que ejecutar ningún script en el servidor. TRUNCATE TABLE no genera una acción dedicada; los cambios de índices y estadísticas llegan sobre la tabla y una sentencia que falla antes de ejecutarse no genera evento.";
 pub(super) const PROCEDURE_EVENTS_LIMIT: usize = 500;
+
+pub(super) const ROW_COUNTS_TOGGLE_LABEL: &str = "Registrar filas y duración";
+pub(super) const ROW_COUNTS_COST_WARNING: &str = "Cuesta un evento de lote por cada lote SQL de esta base: incluye la sentencia completa con los valores literales, solo sesiones cuya base actual es esta, e incluye lotes de conexión y de otras aplicaciones. Añade la categoría admin automáticamente; necesita dml (si falta, el servidor lo rechaza).";
+pub(super) const ROW_COUNTS_DISABLE_NOTE: &str = "Al desactivar se quita solo esta marca; el grupo SQL BATCH_COMPLETED permanece hasta que el DBA lo quite.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RowCountsStatus {
+    Disabled,
+    Pending,
+    Active,
+}
+
+pub(super) fn row_counts_status(item: Option<&RowCountDatabase>) -> RowCountsStatus {
+    match item {
+        None => RowCountsStatus::Disabled,
+        Some(item) if item.script_applied => RowCountsStatus::Active,
+        Some(_) => RowCountsStatus::Pending,
+    }
+}
+
+pub(super) fn row_counts_status_label(status: RowCountsStatus) -> &'static str {
+    match status {
+        RowCountsStatus::Disabled => "Desactivado",
+        RowCountsStatus::Pending => "Pendiente de script (DBA)",
+        RowCountsStatus::Active => "Activo",
+    }
+}
+
+pub(super) fn row_counts_status_color(status: RowCountsStatus) -> u32 {
+    match status {
+        RowCountsStatus::Disabled => theme().faint,
+        RowCountsStatus::Pending => theme().warn,
+        RowCountsStatus::Active => theme().success,
+    }
+}
+
+pub(super) fn row_counts_last_batch_line(
+    item: &RowCountDatabase,
+    now: DateTime<Utc>,
+) -> Option<String> {
+    if !item.script_applied {
+        return None;
+    }
+    let at = item.last_batch_at.as_deref()?;
+    Some(format!("Último lote: {}", format::format_relative(at, now)))
+}
+
+pub(super) fn row_counts_save_error_text(error: &str) -> String {
+    format!("No se pudo cambiar filas y duración: {error}")
+}
+
+pub(super) fn row_count_for<'a>(
+    rows: &'a [RowCountDatabase],
+    instance_id: &str,
+    database_name: &str,
+) -> Option<&'a RowCountDatabase> {
+    rows.iter()
+        .find(|row| row.instance_id == instance_id && row.database_name == database_name)
+}
+
+pub(super) fn apply_row_count_toggle(
+    rows: &mut Option<Vec<RowCountDatabase>>,
+    item: RowCountDatabase,
+) {
+    let list = rows.get_or_insert_with(Vec::new);
+    list.retain(|row| {
+        !(row.instance_id == item.instance_id && row.database_name == item.database_name)
+    });
+    if item.enabled {
+        list.push(item);
+        list.sort_by(|a, b| {
+            (a.instance_id.as_str(), a.database_name.as_str())
+                .cmp(&(b.instance_id.as_str(), b.database_name.as_str()))
+        });
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TablesKeyScope {
@@ -724,6 +800,13 @@ pub(super) struct TablesState {
     pub summary_error: Option<String>,
     pub summary_generation: u64,
     pub summary_target: Option<SummaryTarget>,
+
+    pub row_counts: Option<Vec<RowCountDatabase>>,
+    pub row_counts_loading: bool,
+    pub row_counts_error: Option<String>,
+    pub row_counts_generation: u64,
+    pub row_counts_saving: bool,
+    pub row_counts_save_error: Option<String>,
 }
 
 impl TablesState {
@@ -786,6 +869,8 @@ impl TablesState {
         self.follow_form = None;
         self.reset_procedure_state();
         self.invalidate_summary();
+        self.row_counts_saving = false;
+        self.row_counts_save_error = None;
     }
 
     pub(super) fn close_database(&mut self) {
@@ -803,6 +888,8 @@ impl TablesState {
         self.follow_form = None;
         self.reset_procedure_state();
         self.invalidate_summary();
+        self.row_counts_saving = false;
+        self.row_counts_save_error = None;
     }
 
     pub(super) fn reset_procedure_state(&mut self) {
@@ -1159,6 +1246,7 @@ impl ControlPlane {
         }
         self.fetch_inventory_databases(cx);
         self.fetch_followed_objects(cx);
+        self.fetch_row_counts(cx);
         if self.tables.open_database.is_some() {
             self.fetch_inventory_tables(cx);
             self.ensure_selected_table_summary(cx);
@@ -1305,6 +1393,199 @@ impl ControlPlane {
                     this.on_unauthorized();
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn fetch_row_counts(&mut self, cx: &mut Context<Self>) {
+        if self.startup_error.is_some() {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        self.tables.row_counts_generation = self.tables.row_counts_generation.wrapping_add(1);
+        let generation = self.tables.row_counts_generation;
+        self.tables.row_counts_loading = true;
+        self.tables.row_counts_error = None;
+        cx.notify();
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { api::fetch_row_counts(&api_base, &token, &tls) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.tables.row_counts_generation != generation {
+                    return;
+                }
+                this.tables.row_counts_loading = false;
+                match result {
+                    Ok(rows) => {
+                        this.tables.row_counts = Some(rows);
+                        this.tables.row_counts_error = None;
+                    }
+                    Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                        this.on_unauthorized();
+                    }
+                    Err(message) => this.tables.row_counts_error = Some(message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn set_row_counts_enabled(
+        &mut self,
+        instance_id: String,
+        database_name: String,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.deny_viewer(cx) {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            self.tables.row_counts_save_error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
+            cx.notify();
+            return;
+        };
+        if self.tables.row_counts_saving {
+            return;
+        }
+        self.tables.row_counts_saving = true;
+        self.tables.row_counts_save_error = None;
+        self.set_notice(
+            if enabled {
+                "Activando filas y duración…"
+            } else {
+                "Desactivando filas y duración…"
+            },
+            theme().accent,
+            cx,
+        );
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let instance = instance_id.clone();
+            let database = database_name.clone();
+            let result = executor
+                .spawn(async move {
+                    api::set_row_counts(
+                        &api_base,
+                        &token,
+                        &tls,
+                        &instance,
+                        &database,
+                        enabled,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.tables.row_counts_saving = false;
+                match result {
+                    Ok(response) => {
+                        apply_row_count_toggle(&mut this.tables.row_counts, response.item.clone());
+                        if let Some(snapshot) = this.snapshot.as_mut() {
+                            if let Some(instance) = snapshot
+                                .instances
+                                .iter_mut()
+                                .find(|instance| instance.id == response.item.instance_id)
+                            {
+                                instance.categories = response.categories.clone();
+                            }
+                        }
+                        this.tables.row_counts_save_error = None;
+                        if response.item.enabled {
+                            this.set_notice(
+                                format!(
+                                    "Filas y duración activadas para {}",
+                                    response.item.database_name
+                                ),
+                                theme().success,
+                                cx,
+                            );
+                        } else {
+                            this.set_notice(
+                                format!(
+                                    "Filas y duración desactivadas para {}; el grupo SQL permanece hasta que el DBA lo quite",
+                                    response.item.database_name
+                                ),
+                                theme().warn,
+                                cx,
+                            );
+                        }
+                        this.fetch_row_counts(cx);
+                    }
+                    Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                        this.on_unauthorized();
+                    }
+                    Err(message) => {
+                        this.tables.row_counts_save_error = Some(message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn download_row_counts_script(
+        &mut self,
+        instance_id: String,
+        database_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.deny_viewer(cx) {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
+            return;
+        };
+        let filename =
+            crate::scripts::script_filename(&instance_id, &format!("row-counts-{database_name}"));
+        self.set_notice(
+            format!("Generando script para {database_name}…"),
+            theme().accent,
+            cx,
+        );
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move {
+                    api::fetch_row_counts_script(
+                        &api_base,
+                        &token,
+                        &tls,
+                        &instance_id,
+                        &database_name,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(text) => {
+                    if this.save_dialog_open {
+                        this.set_notice("Ya hay un diálogo de guardado abierto", theme().warn, cx);
+                    } else {
+                        this.open_save_chooser(filename.clone(), PendingSave::Script { text }, cx);
+                    }
+                }
+                Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                    this.on_unauthorized();
+                    cx.notify();
+                }
+                Err(message) => this.set_notice(
+                    format!("No se pudo generar el script: {message}"),
+                    theme().danger,
+                    cx,
+                ),
             });
         })
         .detach();
@@ -1580,6 +1861,7 @@ impl ControlPlane {
         self.dropdown.close();
         self.notice = None;
         self.confirm_delete = None;
+        self.fetch_row_counts(cx);
         self.fetch_inventory_tables(cx);
         self.ensure_procedure_panels(cx);
         cx.notify();
@@ -2851,6 +3133,7 @@ impl ControlPlane {
                     .child(text)
             }))
             .children(kept)
+            .child(self.render_row_counts_section(database, now, cx))
             .child(toolbar)
             .child(
                 div()
@@ -2862,6 +3145,162 @@ impl ControlPlane {
                     .child(list)
                     .child(self.render_side_panel(now, cx)),
             )
+    }
+
+    fn render_row_counts_section(
+        &self,
+        database: &OpenDatabase,
+        now: DateTime<Utc>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let item =
+            self.tables.row_counts.as_deref().and_then(|rows| {
+                row_count_for(rows, &database.instance_id, &database.database_name)
+            });
+        let status = row_counts_status(item);
+        let enabled = item.is_some();
+        let color = row_counts_status_color(status);
+        let mut header = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme().accent))
+                    .child("FILAS Y DURACIÓN"),
+            )
+            .child(
+                gated_button(
+                    self.can_mutate(),
+                    "row-counts-toggle",
+                    ROW_COUNTS_TOGGLE_LABEL,
+                    if enabled {
+                        theme().accent
+                    } else {
+                        theme().text
+                    },
+                )
+                .on_click(cx.listener({
+                    let instance_id = database.instance_id.clone();
+                    let database_name = database.database_name.clone();
+                    let next = !enabled;
+                    move |this, _, _, cx| {
+                        this.set_row_counts_enabled(
+                            instance_id.clone(),
+                            database_name.clone(),
+                            next,
+                            cx,
+                        );
+                    }
+                })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(px(20.0))
+                    .px(px(6.0))
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(color))
+                    .bg(rgb(theme().bg3))
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(color))
+                    .child(row_counts_status_label(status)),
+            )
+            .when(self.tables.row_counts_saving, |row| {
+                row.child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(rgb(theme().muted))
+                        .child("Guardando…"),
+                )
+            })
+            .when(enabled, |row| {
+                let instance_id = database.instance_id.clone();
+                let database_name = database.database_name.clone();
+                row.child(
+                    gated_button(
+                        self.can_mutate(),
+                        "row-counts-script",
+                        "Descargar script (DBA)",
+                        theme().accent,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.download_row_counts_script(
+                            instance_id.clone(),
+                            database_name.clone(),
+                            cx,
+                        );
+                    })),
+                )
+            });
+        if let Some(last) = item.and_then(|item| row_counts_last_batch_line(item, now)) {
+            header = header.child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(rgb(theme().muted))
+                    .child(last),
+            );
+        }
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .mb(px(6.0))
+            .p(px(8.0))
+            .border_1()
+            .border_color(rgb(theme().line))
+            .rounded_sm()
+            .bg(rgb(theme().bg2))
+            .child(header)
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(rgb(theme().muted))
+                    .whitespace_normal()
+                    .child(ROW_COUNTS_COST_WARNING),
+            );
+        if enabled {
+            section = section.child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(rgb(theme().faint))
+                    .whitespace_normal()
+                    .child(ROW_COUNTS_DISABLE_NOTE),
+            );
+        }
+        if let Some(error) = &self.tables.row_counts_save_error {
+            section = section.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().danger))
+                    .whitespace_normal()
+                    .child(row_counts_save_error_text(error)),
+            );
+        }
+        if let Some(error) = &self.tables.row_counts_error {
+            section = section.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().danger))
+                    .whitespace_normal()
+                    .child(format!("No se pudo cargar filas y duración: {error}")),
+            );
+        } else if self.tables.row_counts_loading && self.tables.row_counts.is_none() {
+            section = section.child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(rgb(theme().muted))
+                    .child("Cargando filas y duración…"),
+            );
+        }
+        section
     }
 
     fn render_side_panel(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
@@ -4281,6 +4720,9 @@ mod tests {
             session_id: "s".into(),
             sequence_no: 1,
             raw: "{}".into(),
+            query_rows: None,
+            query_ms: None,
+            query_unlinked: false,
         };
         let events = vec![
             event("old", "2026-03-05T14:00:00Z", true),
@@ -4399,5 +4841,122 @@ mod tests {
         let path = api::events_path(&filters, Utc::now(), 0);
         assert!(path.contains("action=EXECUTE"), "{path}");
         assert!(path.contains("limit=500"), "{path}");
+    }
+
+    #[test]
+    fn row_counts_copy_names_the_cost_admin_dml_and_disable_note() {
+        assert_eq!(ROW_COUNTS_TOGGLE_LABEL, "Registrar filas y duración");
+        let warning = ROW_COUNTS_COST_WARNING.to_lowercase();
+        for needle in [
+            "un evento",
+            "lote",
+            "sentencia completa",
+            "valores literales",
+            "solo sesiones",
+            "conexión",
+            "otras aplicaciones",
+            "admin",
+            "dml",
+        ] {
+            assert!(
+                warning.contains(needle),
+                "warning lacks {needle}: {warning}"
+            );
+        }
+        assert!(ROW_COUNTS_DISABLE_NOTE.contains("grupo SQL"));
+        assert!(ROW_COUNTS_DISABLE_NOTE.contains("DBA"));
+        let pending = row_counts_save_error_text("dml category is required");
+        assert!(pending.contains("dml category is required"), "{pending}");
+    }
+
+    #[test]
+    fn row_counts_status_is_pending_active_or_disabled_with_last_batch() {
+        let pending = RowCountDatabase {
+            instance_id: "i1".into(),
+            database_name: "App".into(),
+            enabled: true,
+            script_applied: false,
+            ..Default::default()
+        };
+        assert_eq!(row_counts_status(Some(&pending)), RowCountsStatus::Pending);
+        assert_eq!(
+            row_counts_status_label(RowCountsStatus::Pending),
+            "Pendiente de script (DBA)"
+        );
+        assert_eq!(
+            row_counts_status_label(RowCountsStatus::Disabled),
+            "Desactivado"
+        );
+        let active = RowCountDatabase {
+            script_applied: true,
+            last_batch_at: Some("2026-04-01T12:00:11Z".into()),
+            ..pending.clone()
+        };
+        assert_eq!(row_counts_status(Some(&active)), RowCountsStatus::Active);
+        assert_eq!(row_counts_status_label(RowCountsStatus::Active), "Activo");
+        let now = format::parse_time("2026-04-01T12:01:11Z").unwrap();
+        assert_eq!(
+            row_counts_last_batch_line(&active, now).as_deref(),
+            Some("Último lote: hace 1 min")
+        );
+        assert_eq!(row_counts_last_batch_line(&pending, now), None);
+        assert_eq!(row_counts_status(None), RowCountsStatus::Disabled);
+        let no_batch = RowCountDatabase {
+            script_applied: true,
+            last_batch_at: None,
+            ..pending
+        };
+        assert_eq!(row_counts_last_batch_line(&no_batch, now), None);
+    }
+
+    #[test]
+    fn row_counts_toggle_applies_upsert_and_disable_removes_only_that_row() {
+        let mut rows = None;
+        let sales = RowCountDatabase {
+            instance_id: "i1".into(),
+            database_name: "Sales".into(),
+            enabled: true,
+            ..Default::default()
+        };
+        apply_row_count_toggle(&mut rows, sales.clone());
+        let app = RowCountDatabase {
+            instance_id: "i1".into(),
+            database_name: "App".into(),
+            enabled: true,
+            ..Default::default()
+        };
+        apply_row_count_toggle(&mut rows, app.clone());
+        assert_eq!(rows, Some(vec![app.clone(), sales.clone()]));
+        assert_eq!(
+            row_count_for(rows.as_ref().unwrap(), "i1", "App"),
+            Some(&app)
+        );
+        assert_eq!(row_count_for(rows.as_ref().unwrap(), "i2", "App"), None);
+        let mut disabled = sales.clone();
+        disabled.enabled = false;
+        apply_row_count_toggle(&mut rows, disabled);
+        assert_eq!(rows, Some(vec![app.clone()]));
+        apply_row_count_toggle(
+            &mut rows,
+            RowCountDatabase {
+                instance_id: "i1".into(),
+                database_name: "Missing".into(),
+                enabled: false,
+                ..Default::default()
+            },
+        );
+        assert_eq!(rows, Some(vec![app.clone()]));
+        let other_instance = RowCountDatabase {
+            instance_id: "i2".into(),
+            database_name: "App".into(),
+            enabled: true,
+            ..Default::default()
+        };
+        apply_row_count_toggle(&mut rows, other_instance.clone());
+        assert_eq!(
+            rows,
+            Some(vec![app, other_instance]),
+            "sorted by instance and database"
+        );
     }
 }
