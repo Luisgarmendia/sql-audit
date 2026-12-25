@@ -191,6 +191,21 @@ macro_rules! field_slot {
                 };
                 (&$($m)? form.comment, &$($m)? form.comment_edit, opts)
             }),
+            FieldId::TimelinePrincipal => Some((
+                &$($m)? $this.timeline.principal,
+                &$($m)? $this.timeline.principal_edit,
+                EditOpts::default(),
+            )),
+            FieldId::TimelineHost => Some((
+                &$($m)? $this.timeline.client_host,
+                &$($m)? $this.timeline.host_edit,
+                EditOpts::default(),
+            )),
+            FieldId::NoiseValueFilter => Some((
+                &$($m)? $this.noise.filter,
+                &$($m)? $this.noise.filter_edit,
+                EditOpts::default(),
+            )),
         }
     };
 }
@@ -251,6 +266,12 @@ impl ControlPlane {
         }
         if self.view == View::Logs && self.logs.search_focused {
             return Some(FieldId::LogSearch);
+        }
+        if self.view == View::Timeline {
+            return self.timeline.focused_field();
+        }
+        if self.view == View::Noise && self.noise.form.is_none() && self.noise.filter_focused {
+            return Some(FieldId::NoiseValueFilter);
         }
         if self.view == View::Settings {
             if let Some(backup) = &self.backup_form {
@@ -583,6 +604,8 @@ impl ControlPlane {
                     form.error = None;
                 }
             }
+            FieldId::TimelinePrincipal | FieldId::TimelineHost => {}
+            FieldId::NoiseValueFilter => self.noise.value_filter_changed(),
         }
         cx.notify();
     }

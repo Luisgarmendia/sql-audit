@@ -3212,6 +3212,80 @@ pub fn incident_paths(rule_id: Option<&str>, status: IncidentStatus) -> Vec<Stri
         .collect()
 }
 
+/// One page of the cross-instance timeline (`GET /api/timeline`).
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct TimelineResponse {
+    #[serde(default)]
+    pub items: Vec<Event>,
+    #[serde(default)]
+    pub total: i64,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// Query of `GET /api/timeline`; one of `principal` or `client_host` is required.
+#[derive(Debug, Clone, Default)]
+pub struct TimelineQuery {
+    pub principal: String,
+    pub client_host: String,
+    pub instance: Option<String>,
+    pub range: PreviewRange,
+    pub offset: usize,
+    pub limit: usize,
+}
+
+/// Contract maximum page size of the timeline endpoint.
+pub const TIMELINE_MAX_LIMIT: usize = 1000;
+
+pub fn timeline_path(query: &TimelineQuery) -> String {
+    let mut params = Vec::new();
+    let principal = query.principal.trim();
+    let client_host = query.client_host.trim();
+    push_param(
+        &mut params,
+        "principal",
+        (!principal.is_empty()).then_some(principal),
+    );
+    push_param(
+        &mut params,
+        "client_host",
+        (!client_host.is_empty()).then_some(client_host),
+    );
+    push_param(
+        &mut params,
+        "instance",
+        query
+            .instance
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty()),
+    );
+    params.push(format!("range={}", query.range.key()));
+    let limit = if query.limit == 0 {
+        EVENT_PAGE_LIMIT
+    } else {
+        query.limit.min(TIMELINE_MAX_LIMIT)
+    };
+    params.push(format!("limit={limit}"));
+    params.push(format!("offset={}", query.offset));
+    path_with_query("/api/timeline", params)
+}
+
+pub fn parse_timeline(body: &[u8]) -> Result<TimelineResponse, String> {
+    serde_json::from_slice(body)
+        .map_err(|err| format!("Respuesta de línea de tiempo no válida: {err}"))
+}
+
+pub fn fetch_timeline(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    query: &TimelineQuery,
+) -> Result<TimelineResponse, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    get_json(&agent, base, token, &timeline_path(query))
+}
+
 pub fn events_path_for_bounds(
     filters: &Filters,
     from: Option<&str>,
@@ -9273,5 +9347,50 @@ mod release_notes_tests {
             None,
         );
         assert_eq!(filters.window.unwrap().1, "2026-03-09T04:00:00Z");
+    }
+}
+
+#[cfg(test)]
+mod v051_api_tests {
+    use super::*;
+
+    #[test]
+    fn timeline_path_carries_scope_filters_range_and_paging() {
+        let q = TimelineQuery {
+            principal: " CORP\\maria ".into(),
+            client_host: "10.0.0.5".into(),
+            instance: Some("sql-01".into()),
+            range: PreviewRange::Last7d,
+            offset: 200,
+            limit: 200,
+        };
+        let path = timeline_path(&q);
+        assert!(path.starts_with("/api/timeline?"), "{path}");
+        assert!(path.contains("principal=CORP%5Cmaria"), "{path}");
+        assert!(path.contains("client_host=10.0.0.5"), "{path}");
+        assert!(path.contains("instance=sql-01"), "{path}");
+        assert!(path.contains("range=7d"), "{path}");
+        assert!(path.contains("limit=200"), "{path}");
+        assert!(path.contains("offset=200"), "{path}");
+        let empty = TimelineQuery::default();
+        let default_path = timeline_path(&empty);
+        assert!(default_path.contains("range=24h"), "{default_path}");
+        assert!(!default_path.contains("principal="), "{default_path}");
+        assert!(!default_path.contains("client_host="), "{default_path}");
+        assert!(!default_path.contains("instance="), "{default_path}");
+        let capped = TimelineQuery {
+            limit: 5000,
+            ..empty
+        };
+        assert!(timeline_path(&capped).contains("limit=1000"));
+    }
+
+    #[test]
+    fn timeline_response_parses_items_total_and_truncated() {
+        let body = br#"{"items":[{"id":"e1","occurred_at":"2026-01-01T00:00:00Z","received_at":"2026-01-01T00:00:01Z","instance_id":"i1","database_name":null,"engine":"sqlserver","category":"login","action":"LOGIN_SUCCEEDED","principal":"sa","client_host":"10.0.0.1","object_name":null,"statement":null,"success":true,"severity":"info","session_id":"s1","sequence_no":1,"raw":"{}"}],"total":2,"truncated":true}"#;
+        let page: TimelineResponse = serde_json::from_slice(body).unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.total, 2);
+        assert!(page.truncated);
     }
 }

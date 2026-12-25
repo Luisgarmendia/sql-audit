@@ -55,6 +55,11 @@ pub enum FieldId {
     ReportComment,
     /// Field of the recommended-alarm activation panel.
     Template(usize),
+    /// Timeline view: account and client host/IP inputs.
+    TimelinePrincipal,
+    TimelineHost,
+    /// Noise view: value filter of the selected field.
+    NoiseValueFilter,
 }
 
 /// What [`TextField`] needs to draw a field. Offsets are into `shown`, which
