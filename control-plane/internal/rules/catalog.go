@@ -50,6 +50,7 @@ type Template struct {
 	OutsideSchedule *store.AlarmSchedule
 	FirstSeen       *store.AlarmFirstSeen
 	RowsOver        *int
+	Classified      *bool
 }
 
 // TemplateInputs are the adjustments made to a template. Nil and empty fields
@@ -71,12 +72,12 @@ type TemplateInputs struct {
 // excludable reports whether the template takes principals to leave out: only
 // when its filter does not already select or exclude principals.
 func (t Template) excludable() bool {
-	return t.ID != "baseline" && t.Filter.Principal == nil && t.accounts == accountsNone
+	return t.ID != "baseline" && t.ID != "classified" && t.Filter.Principal == nil && t.accounts == accountsNone
 }
 
 // Inputs lists what the template accepts.
 func (t Template) Inputs() []TemplateInput {
-	if t.ID == "baseline" {
+	if t.ID == "baseline" || t.ID == "classified" {
 		return []TemplateInput{}
 	}
 	out := []TemplateInput{{Name: "threshold"}, {Name: "window_seconds"}, {Name: "silence_minutes"}, {Name: "channel_ids"}}
@@ -136,7 +137,7 @@ func (t Template) Rule(in TemplateInputs) (store.AlarmRule, error) {
 		Threshold: t.Threshold, WindowSeconds: t.WindowSeconds, SilenceMinutes: in.SilenceMinutes,
 		Enabled: true, TemplateID: t.ID,
 		AfterFailures: t.AfterFailures, OutsideSchedule: t.OutsideSchedule,
-		FirstSeen: t.FirstSeen, RowsOver: t.RowsOver,
+		FirstSeen: t.FirstSeen, RowsOver: t.RowsOver, Classified: t.Classified,
 	}
 	if r.Name == "" {
 		r.Name = t.Name.ES
@@ -542,6 +543,20 @@ func Catalog() []Template {
 			Categories: []string{},
 			Filter:     store.AlarmFilter{},
 			GroupBy:    by("instance_id"), Threshold: 1, WindowSeconds: lateWindow,
+		},
+		{
+			ID:       "classified",
+			Name:     Localized{"Acceso a datos clasificados", "Access to classified data"},
+			Severity: "high",
+			Explanation: Localized{
+				"Se accedió a una tabla con columnas clasificadas (etiqueta de sensibilidad nativa) o con una etiqueta propia en tablas seguidas. Solo cuenta cuando el inventario conoce la tabla y su clasificación.",
+				"A table with classified columns (native sensitivity label) or a platform label on a followed table was accessed. It only counts when the inventory knows the table and its classification.",
+			},
+			Categories: by("dml"),
+			Filter:     store.AlarmFilter{Category: "dml", Success: &succeeded},
+			GroupBy:    by("principal", "object_name", "instance_id"),
+			Threshold:  1, WindowSeconds: lateWindow,
+			Classified: &succeeded,
 		},
 	}
 }

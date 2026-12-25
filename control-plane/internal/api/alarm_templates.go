@@ -89,7 +89,7 @@ func (s *server) handleAlarmTemplates(w http.ResponseWriter, r *http.Request) {
 			Filter: t.Filter, GroupBy: t.GroupBy, Threshold: t.Threshold, WindowSeconds: t.WindowSeconds,
 			Categories: t.Categories, Inputs: t.Inputs(), CoverageGaps: coverageGaps(t.Categories, categories),
 			ruleConditionsJSON: ruleConditionsJSON{AfterFailures: t.AfterFailures, OutsideSchedule: t.OutsideSchedule,
-				FirstSeen: t.FirstSeen, RowsOver: t.RowsOver},
+				FirstSeen: t.FirstSeen, RowsOver: t.RowsOver, Classified: t.Classified},
 		}
 		if t.RowsOver != nil {
 			resp.CoverageGaps = rowCountGaps(resp.CoverageGaps, categories, withRows)

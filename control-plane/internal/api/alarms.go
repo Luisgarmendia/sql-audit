@@ -72,11 +72,12 @@ type ruleConditionsJSON struct {
 	OutsideSchedule *store.AlarmSchedule  `json:"outside_schedule,omitempty"`
 	FirstSeen       *store.AlarmFirstSeen `json:"first_seen,omitempty"`
 	RowsOver        *int                  `json:"rows_over,omitempty"`
+	Classified      *bool                 `json:"classified,omitempty"`
 }
 
 func toRuleConditions(r store.AlarmRule) ruleConditionsJSON {
 	return ruleConditionsJSON{AfterFailures: r.AfterFailures, OutsideSchedule: r.OutsideSchedule,
-		FirstSeen: r.FirstSeen, RowsOver: r.RowsOver}
+		FirstSeen: r.FirstSeen, RowsOver: r.RowsOver, Classified: r.Classified}
 }
 
 // optionalField tells an omitted field (keep the stored value) from null
@@ -166,6 +167,7 @@ type updateAlarmRuleRequest struct {
 	OutsideSchedule optionalField[store.AlarmSchedule]  `json:"outside_schedule"`
 	FirstSeen       optionalField[store.AlarmFirstSeen] `json:"first_seen"`
 	RowsOver        optionalField[int]                  `json:"rows_over"`
+	Classified      optionalField[bool]                 `json:"classified"`
 }
 
 type previewAlarmRuleRequest struct {
@@ -464,7 +466,7 @@ func (s *server) handleCreateAlarmRule(w http.ResponseWriter, r *http.Request) {
 		Name: req.Name, Filter: store.AlarmFilter(req.Filter), GroupBy: req.GroupBy,
 		Threshold: req.Threshold, WindowSeconds: req.WindowSeconds, SilenceMinutes: req.SilenceMinutes,
 		Enabled: true, AfterFailures: req.AfterFailures, OutsideSchedule: req.OutsideSchedule,
-		FirstSeen: req.FirstSeen, RowsOver: req.RowsOver,
+		FirstSeen: req.FirstSeen, RowsOver: req.RowsOver, Classified: req.Classified,
 	}, plan)
 }
 
@@ -546,7 +548,7 @@ func (s *server) handleAlarmPreview(w http.ResponseWriter, r *http.Request) {
 		Filter: store.AlarmFilter(req.Filter), GroupBy: req.GroupBy,
 		Threshold: req.Threshold, WindowSeconds: req.WindowSeconds,
 		AfterFailures: req.AfterFailures, OutsideSchedule: req.OutsideSchedule,
-		FirstSeen: req.FirstSeen, RowsOver: req.RowsOver,
+		FirstSeen: req.FirstSeen, RowsOver: req.RowsOver, Classified: req.Classified,
 	}
 	if !s.setRuleZone(r.Context(), w, &rule) {
 		return
@@ -710,6 +712,9 @@ func (s *server) handleUpdateAlarmRule(w http.ResponseWriter, r *http.Request, i
 	}
 	if req.RowsOver.set {
 		rule.RowsOver = req.RowsOver.value
+	}
+	if req.Classified.set {
+		rule.Classified = req.Classified.value
 	}
 	if !keepNotify {
 		rule.NotifyChannel = plan.column

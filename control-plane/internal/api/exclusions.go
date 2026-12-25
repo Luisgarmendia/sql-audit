@@ -21,6 +21,7 @@ type ExclusionStore interface {
 	DeleteExclusion(ctx context.Context, id, actor string, now time.Time) error
 	PreviewExclusion(ctx context.Context, rule store.ExclusionRule, instanceID, rng string, now time.Time) (store.ExclusionPreview, error)
 	SuggestExclusions(ctx context.Context, instanceID, rng string, now time.Time) (store.ExclusionSuggestions, error)
+	ExclusionOverview(ctx context.Context, instanceID, rng string, now time.Time) (store.ExclusionOverview, error)
 }
 
 type exclusionResponse struct {
@@ -247,7 +248,43 @@ func (s *server) handleCreateExclusion(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, toExclusionResponse(rule))
 }
 
-// handleExclusionSub serves /api/exclusions/preview, /suggestions and /{id}.
+type exclusionOverviewResponse struct {
+	Range          string `json:"range"`
+	ActiveRules    int    `json:"active_rules"`
+	HiddenEvents   int64  `json:"hidden_events"`
+	AffectedAlarms int    `json:"affected_alarms"`
+	Partial        bool   `json:"partial"`
+	CoveredFrom    string `json:"covered_from"`
+}
+
+func (s *server) handleExclusionOverview(w http.ResponseWriter, r *http.Request) {
+	if !requireGET(w, r) {
+		return
+	}
+	q := r.URL.Query()
+	rng := q.Get("range")
+	if rng == "" {
+		rng = store.DashboardRange24h
+	}
+	switch rng {
+	case store.DashboardRange24h, store.DashboardRange7d, store.DashboardRange30d, store.DashboardRangeAll:
+	default:
+		writeError(w, http.StatusBadRequest, "range must be 24h, 7d, 30d or all")
+		return
+	}
+	ov, err := s.store.ExclusionOverview(r.Context(), q.Get("instance_id"), rng, time.Now())
+	if err != nil {
+		s.exclusionErr(w, err, "exclusions overview failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, exclusionOverviewResponse{
+		Range: ov.Range, ActiveRules: ov.ActiveRules, HiddenEvents: ov.HiddenEvents,
+		AffectedAlarms: ov.AffectedAlarms, Partial: ov.Partial,
+		CoveredFrom: ov.CoveredFrom.UTC().Format(time.RFC3339Nano),
+	})
+}
+
+// handleExclusionSub serves /api/exclusions/preview, /suggestions, /overview and /{id}.
 func (s *server) handleExclusionSub(w http.ResponseWriter, r *http.Request) {
 	switch id := pathID(r, "/api/exclusions/"); id {
 	case "":
@@ -256,6 +293,8 @@ func (s *server) handleExclusionSub(w http.ResponseWriter, r *http.Request) {
 		s.handleExclusionPreview(w, r)
 	case "suggestions":
 		s.handleExclusionSuggestions(w, r)
+	case "overview":
+		s.handleExclusionOverview(w, r)
 	default:
 		s.handleExclusionByID(w, r, id)
 	}
