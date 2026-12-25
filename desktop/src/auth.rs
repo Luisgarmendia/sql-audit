@@ -22,20 +22,39 @@ pub const ME_PATH: &str = "/api/auth/me";
 pub const LOGOUT_PATH: &str = "/api/auth/logout";
 
 /// Hint shown wherever the viewer role cannot do something.
-pub const VIEWER_HINT: &str = "Requiere rol Administrador";
-pub const SESSION_EXPIRED: &str = "Sesión vencida";
-pub const INVALID_CREDENTIALS: &str = "Usuario o contraseña incorrectos";
-pub const NOT_IN_GROUP: &str = "El usuario no pertenece a un grupo autorizado";
-pub const NOT_CONFIGURED: &str =
-    "El inicio de sesión con directorio no está configurado: usa el token de administrador";
-pub const LOCKED_OUT: &str =
-    "Demasiados intentos fallidos: espera unos minutos antes de volver a intentarlo";
-pub const USERNAME_REQUIRED: &str = "Escribe el usuario";
-pub const PASSWORD_REQUIRED: &str = "Escribe la contraseña";
-pub const BIND_PASSWORD_REQUIRED: &str =
-    "Al cambiar la URL o el DN de enlace hay que volver a escribir la contraseña de enlace";
-pub const TOKEN_NOT_FOUND: &str = "No se encontró el token de administrador";
-pub const TOKEN_REJECTED: &str = "El token de administrador no es válido";
+pub fn viewer_hint() -> &'static str {
+    i18n::t("auth.viewer_hint")
+}
+pub fn session_expired() -> &'static str {
+    i18n::t("auth.session_expired")
+}
+pub fn invalid_credentials() -> &'static str {
+    i18n::t("auth.invalid_credentials")
+}
+pub fn not_in_group() -> &'static str {
+    i18n::t("auth.not_in_group")
+}
+pub fn not_configured() -> &'static str {
+    i18n::t("auth.not_configured")
+}
+pub fn locked_out() -> &'static str {
+    i18n::t("auth.locked_out")
+}
+pub fn username_required() -> &'static str {
+    i18n::t("auth.username_required")
+}
+pub fn password_required() -> &'static str {
+    i18n::t("auth.password_required")
+}
+pub fn bind_password_required() -> &'static str {
+    i18n::t("auth.bind_password_required")
+}
+pub fn token_not_found() -> &'static str {
+    i18n::t("auth.token_not_found")
+}
+pub fn token_rejected() -> &'static str {
+    i18n::t("auth.token_rejected")
+}
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -382,7 +401,7 @@ pub fn login(
     wipe_passwords(&mut body);
     match result {
         // A 401 on login is always "bad credentials".
-        Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+        Err(message) if message == api::unauthorized_message() => {
             Err(i18n::t("auth.invalid_credentials").to_string())
         }
         Err(message) => Err(map_error(&message)),
@@ -395,7 +414,7 @@ pub fn login(
 pub fn fetch_me(base: &str, token: &str, tls: &TlsConfig) -> Result<Session, FetchError> {
     match api::send_request(base, token, tls, "GET", ME_PATH, None, TIMEOUT) {
         Ok(bytes) => parse_me(&bytes).map_err(FetchError::Other),
-        Err(message) if message == api::UNAUTHORIZED_MESSAGE => Err(FetchError::Unauthorized),
+        Err(message) if message == api::unauthorized_message() => Err(FetchError::Unauthorized),
         Err(message) => Err(FetchError::Other(map_error(&message))),
     }
 }
@@ -606,8 +625,11 @@ mod tests {
             login_body("  CONTOSO\\jdoe ", " p@ss "),
             Ok(json!({"username": "CONTOSO\\jdoe", "password": " p@ss "}))
         );
-        assert_eq!(login_body("  ", "x"), Err(USERNAME_REQUIRED.to_string()));
-        assert_eq!(login_body("u", ""), Err(PASSWORD_REQUIRED.to_string()));
+        assert_eq!(login_body("  ", "x"), Err("Escribe el usuario".to_string()));
+        assert_eq!(
+            login_body("u", ""),
+            Err("Escribe la contraseña".to_string())
+        );
     }
 
     #[test]
@@ -685,7 +707,7 @@ mod tests {
         assert!(can_mutate(Some(&admin)));
         assert!(can_mutate(Some(&Session::admin_token())));
         assert!(can_mutate(None));
-        assert_eq!(VIEWER_HINT, "Requiere rol Administrador");
+        assert_eq!(viewer_hint(), "Requiere rol Administrador");
     }
 
     #[test]
@@ -708,24 +730,30 @@ mod tests {
         };
         assert_eq!(
             map_error(&wrap(503, "directory login is not configured")),
-            NOT_CONFIGURED
+            "El inicio de sesión con directorio no está configurado: usa el token de administrador"
         );
         assert_eq!(
             map_error(&wrap(401, "invalid username or password")),
-            INVALID_CREDENTIALS
+            "Usuario o contraseña incorrectos"
         );
         assert_eq!(
             map_error(&wrap(403, "user is not in an allowed group")),
-            NOT_IN_GROUP
+            "El usuario no pertenece a un grupo autorizado"
         );
-        assert_eq!(map_error(&wrap(403, "forbidden")), VIEWER_HINT);
-        assert_eq!(map_error(&wrap(429, "locked")), LOCKED_OUT);
+        assert_eq!(
+            map_error(&wrap(403, "forbidden")),
+            "Requiere rol Administrador"
+        );
+        assert_eq!(
+            map_error(&wrap(429, "locked")),
+            "Demasiados intentos fallidos: espera unos minutos antes de volver a intentarlo"
+        );
         assert_eq!(
             map_error(&wrap(
                 400,
                 "bind_password required when url or bind_dn changes"
             )),
-            BIND_PASSWORD_REQUIRED
+            "Al cambiar la URL o el DN de enlace hay que volver a escribir la contraseña de enlace"
         );
         let other = wrap(500, "boom");
         assert_eq!(map_error(&other), other);
@@ -758,11 +786,11 @@ mod tests {
         }
         assert_eq!(
             map_error(&wrap(400, "session_hours must be between 1 and 720")),
-            crate::ldap::HOURS_INVALID
+            "Las horas de sesión deben ser un número entero entre 1 y 720"
         );
         assert_eq!(
             map_error(&wrap(400, "plain ldap:// requires start_tls; x")),
-            crate::ldap::PLAIN_LDAP
+            "ldap:// sin StartTLS se rechaza (las contraseñas viajarían en claro): usa ldaps:// o activa StartTLS"
         );
         assert_eq!(
             map_error(&wrap(502, "directory test failed: dial tcp: i/o timeout")),
@@ -793,7 +821,7 @@ mod tests {
         );
         assert_eq!(
             map_error(&raw("too many failed login attempts")),
-            LOCKED_OUT
+            "Demasiados intentos fallidos: espera unos minutos antes de volver a intentarlo"
         );
     }
 
@@ -814,12 +842,15 @@ mod tests {
     fn enter_with_a_missing_field_shows_the_error_and_focuses_it() {
         let mut form = LoginForm::default();
         assert_eq!(press(&mut form, "enter"), LoginAction::Changed);
-        assert_eq!(form.message.as_ref().unwrap().text, USERNAME_REQUIRED);
+        assert_eq!(form.message.as_ref().unwrap().text, "Escribe el usuario");
         assert_eq!(form.form.active, USER);
         type_text(&mut form, "lf");
         assert_eq!(form.message, None);
         assert_eq!(press(&mut form, "enter"), LoginAction::Changed);
-        assert_eq!(form.message.as_ref().unwrap().text, PASSWORD_REQUIRED);
+        assert_eq!(
+            form.message.as_ref().unwrap().text,
+            "Escribe la contraseña"
+        );
         assert_eq!(form.form.active, PASSWORD);
         assert!(!form.busy);
     }
@@ -870,12 +901,15 @@ mod tests {
         );
         wipe(&mut password);
         assert!(password.is_empty());
-        form.fail(INVALID_CREDENTIALS);
+        form.fail("Usuario o contraseña incorrectos");
         assert!(!form.busy);
         assert_eq!(form.form.value(USER), "lf");
         assert_eq!(form.form.value(PASSWORD), "");
         assert_eq!(form.form.active, PASSWORD);
-        assert_eq!(form.message.as_ref().unwrap().text, INVALID_CREDENTIALS);
+        assert_eq!(
+            form.message.as_ref().unwrap().text,
+            "Usuario o contraseña incorrectos"
+        );
     }
 
     #[test]
@@ -904,7 +938,7 @@ mod tests {
         let tls = TlsConfig::default();
         assert_eq!(
             login("http://127.0.0.1:1", &tls, " ", "secreto".to_string()).unwrap_err(),
-            USERNAME_REQUIRED
+            "Escribe el usuario"
         );
     }
 
@@ -999,22 +1033,22 @@ mod tests {
             (
                 "401 Unauthorized",
                 r#"{"error":"invalid username or password"}"#,
-                INVALID_CREDENTIALS,
+                "Usuario o contraseña incorrectos",
             ),
             (
                 "403 Forbidden",
                 r#"{"error":"user is not in an allowed group"}"#,
-                NOT_IN_GROUP,
+                "El usuario no pertenece a un grupo autorizado",
             ),
             (
                 "503 Service Unavailable",
                 r#"{"error":"directory login is not configured"}"#,
-                NOT_CONFIGURED,
+                "El inicio de sesión con directorio no está configurado: usa el token de administrador",
             ),
             (
                 "429 Too Many Requests",
                 r#"{"error":"too many failed login attempts; try again later"}"#,
-                LOCKED_OUT,
+                "Demasiados intentos fallidos: espera unos minutos antes de volver a intentarlo",
             ),
             (
                 "502 Bad Gateway",
@@ -1062,7 +1096,7 @@ mod tests {
         )
         .unwrap_err();
         server.join().unwrap();
-        assert_eq!(map_error(&err), INVALID_CREDENTIALS);
+        assert_eq!(map_error(&err), "Usuario o contraseña incorrectos");
     }
 
     #[test]
@@ -1104,7 +1138,7 @@ mod tests {
         )
         .unwrap_err();
         server.join().unwrap();
-        assert_eq!(err, VIEWER_HINT);
+        assert_eq!(err, "Requiere rol Administrador");
     }
 
     #[test]
@@ -1116,5 +1150,96 @@ mod tests {
             request.starts_with("POST /api/auth/logout HTTP/1.1\r\n"),
             "{request}"
         );
+    }
+
+    #[test]
+    fn localized_messages_keep_spanish_and_provide_english() {
+        let entry = |table: &'static [(&'static str, &'static str)],
+                     key: &str|
+         -> Option<&'static str> {
+            table
+                .iter()
+                .find(|(entry_key, _)| *entry_key == key)
+                .map(|(_, value)| *value)
+        };
+        for (key, es, en) in [
+            (
+                "auth.viewer_hint",
+                "Requiere rol Administrador",
+                "Requires the Administrator role",
+            ),
+            ("auth.session_expired", "Sesión vencida", "Session expired"),
+            (
+                "auth.invalid_credentials",
+                "Usuario o contraseña incorrectos",
+                "Invalid username or password",
+            ),
+            (
+                "auth.not_in_group",
+                "El usuario no pertenece a un grupo autorizado",
+                "The user does not belong to an authorized group",
+            ),
+            (
+                "auth.not_configured",
+                "El inicio de sesión con directorio no está configurado: usa el token de administrador",
+                "Directory login is not configured: use the administrator token",
+            ),
+            (
+                "auth.locked_out",
+                "Demasiados intentos fallidos: espera unos minutos antes de volver a intentarlo",
+                "Too many failed attempts: wait a few minutes before trying again",
+            ),
+            (
+                "auth.username_required",
+                "Escribe el usuario",
+                "Enter the username",
+            ),
+            (
+                "auth.password_required",
+                "Escribe la contraseña",
+                "Enter the password",
+            ),
+            (
+                "auth.bind_password_required",
+                "Al cambiar la URL o el DN de enlace hay que volver a escribir la contraseña de enlace",
+                "After changing the URL or bind DN you must re-enter the bind password",
+            ),
+            (
+                "auth.token_not_found",
+                "No se encontró el token de administrador",
+                "Administrator token not found",
+            ),
+            (
+                "auth.token_rejected",
+                "El token de administrador no es válido",
+                "The administrator token is not valid",
+            ),
+        ] {
+            assert_eq!(entry(i18n::tables::auth::ES, key), Some(es), "{key} ES");
+            assert_eq!(entry(i18n::tables::auth::EN, key), Some(en), "{key} EN");
+        }
+        assert_eq!(viewer_hint(), "Requiere rol Administrador");
+        assert_eq!(session_expired(), "Sesión vencida");
+        assert_eq!(invalid_credentials(), "Usuario o contraseña incorrectos");
+        assert_eq!(
+            not_in_group(),
+            "El usuario no pertenece a un grupo autorizado"
+        );
+        assert_eq!(
+            not_configured(),
+            "El inicio de sesión con directorio no está configurado: usa el token de administrador"
+        );
+        assert_eq!(
+            locked_out(),
+            "Demasiados intentos fallidos: espera unos minutos antes de volver a intentarlo"
+        );
+        assert_eq!(username_required(), "Escribe el usuario");
+        assert_eq!(password_required(), "Escribe la contraseña");
+        assert_eq!(
+            bind_password_required(),
+            "Al cambiar la URL o el DN de enlace hay que volver a escribir la contraseña de enlace"
+        );
+        assert_eq!(token_not_found(), "No se encontró el token de administrador");
+        assert_eq!(token_rejected(), "El token de administrador no es válido");
     }
 }

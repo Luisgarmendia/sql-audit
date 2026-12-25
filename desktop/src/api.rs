@@ -22,8 +22,15 @@ use crate::logging;
 pub const DEFAULT_API_BASE: &str = "http://127.0.0.1:8080";
 pub const EVENT_PAGE_LIMIT: usize = 200;
 pub const DEFAULT_TOKEN_FILE: &str = "controld-data/admin.token";
+/// Deprecated Spanish-only text kept for modules outside this translation
+/// slice; localized consumers use [`unauthorized_message`].
 pub const UNAUTHORIZED_MESSAGE: &str =
     "No autorizado — define SQLAUDIT_TOKEN o apunta --token-file a controld-data/admin.token";
+
+/// Message returned by a 401 without a valid token.
+pub fn unauthorized_message() -> &'static str {
+    i18n::t("api.unauthorized_message")
+}
 
 /// Why a snapshot fetch failed. `Unauthorized` stops auto-refresh.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1110,14 +1117,6 @@ pub fn check_update_status(
 
 pub const UPDATE_INSTALLER_PATH: &str = "/api/update/installer";
 
-#[allow(dead_code)]
-const INSTALLER_FORBIDDEN: &str =
-    "No tienes permiso para descargar el instalador (requiere rol Administrador)";
-#[allow(dead_code)]
-const INSTALLER_NOT_OFFERED: &str = "El plano de control no ofrece el instalador de actualización";
-#[allow(dead_code)]
-const INSTALLER_UPSTREAM: &str = "No se pudo obtener el instalador del servidor de actualizaciones";
-
 /// Installer bytes plus the raw `Content-Disposition` of the response.
 pub struct PlatformInstaller {
     pub bytes: Vec<u8>,
@@ -1126,7 +1125,7 @@ pub struct PlatformInstaller {
 
 /// `GET /api/update/installer`: streams the platform installer. The endpoint
 /// is admin-only and may not exist on an older control plane, so its errors
-/// are mapped to a Spanish notice.
+/// are mapped to a localized notice.
 pub fn fetch_platform_installer(
     base: &str,
     token: &str,
@@ -1179,10 +1178,7 @@ pub fn platform_installer_filename(disposition: Option<&str>, latest_version: &s
 /// Localized text for the installer endpoint's known failures; anything else
 /// (an unreachable host is already localized) stays raw.
 pub fn platform_installer_error(message: &str) -> String {
-    if message.contains("HTTP 403")
-        || message == crate::auth::VIEWER_HINT
-        || message == i18n::t("auth.viewer_hint")
-    {
+    if message.contains("HTTP 403") || message == crate::auth::viewer_hint() {
         i18n::t("api.installer_forbidden").to_string()
     } else if message.contains("HTTP 404") {
         i18n::t("api.installer_not_offered").to_string()
@@ -1457,7 +1453,7 @@ fn filter_summary_part(key: &str, value: &Value) -> Option<String> {
     }
 }
 
-fn filter_key_label(key: &str) -> &str {
+pub fn filter_key_label(key: &str) -> &str {
     match key {
         "object" => i18n::t("api.filter_key_object"),
         "application" => i18n::t("api.filter_key_application"),
@@ -1500,17 +1496,17 @@ fn filter_operator_summary(value: &Value) -> Option<String> {
     Some(format!("{operator} {shown}"))
 }
 
-/// Text keys of an alarm rule filter, in form order, with their Spanish label.
-pub const RULE_FILTER_KEYS: [(&str, &str); 9] = [
-    ("object", "objeto"),
-    ("application", "aplicación"),
-    ("principal", "principal"),
-    ("action", "acción"),
-    ("category", "categoría"),
-    ("database", "base de datos"),
-    ("instance", "instancia"),
-    ("client_host", "host cliente"),
-    ("statement", "sentencia"),
+/// Text keys of an alarm rule filter, in form order.
+pub const RULE_FILTER_KEYS: [&str; 9] = [
+    "object",
+    "application",
+    "principal",
+    "action",
+    "category",
+    "database",
+    "instance",
+    "client_host",
+    "statement",
 ];
 
 /// Maximum number of values accepted by the `in` and `not_in` operators.
@@ -1520,7 +1516,9 @@ pub const FILTER_IN_LIMIT: usize = 20;
 pub const FILTER_CONDITIONS_LIMIT: usize = 8;
 
 /// Help shown next to negated operators.
-pub const FILTER_NEGATION_HELP: &str = "Una negación solo coincide si el campo existe";
+pub fn filter_negation_help() -> &'static str {
+    i18n::t("api.filter_negation_help")
+}
 
 /// Operator of one text filter condition. `None` means the condition is not
 /// constrained.
@@ -1677,7 +1675,10 @@ impl RuleFilterForm {
     pub fn from_filter(filter: &RuleFilter) -> Self {
         let mut form = Self::default();
         for (key, value) in &filter.0 {
-            if let Some(index) = RULE_FILTER_KEYS.iter().position(|(name, _)| name == key) {
+            if let Some(index) = RULE_FILTER_KEYS
+                .iter()
+                .position(|name| *name == key.as_str())
+            {
                 if let Some(mut conditions) = parse_text_matches(value) {
                     if let Some(first) = conditions.first().cloned() {
                         form.keys[index] = FilterKeyState {
@@ -1777,7 +1778,7 @@ impl RuleFilterForm {
     /// the preserved keys back in.
     pub fn to_filter(&self) -> Result<Value, String> {
         let mut map = self.preserved.clone();
-        for (index, (name, _)) in RULE_FILTER_KEYS.iter().enumerate() {
+        for (index, name) in RULE_FILTER_KEYS.iter().enumerate() {
             let label = filter_key_label(name);
             let conditions = self.conditions(index);
             if let Some((loaded, stored)) = &self.loaded[index] {
@@ -4256,7 +4257,7 @@ fn send_request_full(
             // A 401 is a rejected token, except the directory's "bad
             // credentials" answer (login and the settings test).
             if code == 401 && error_detail(&body) != crate::auth::SERVER_INVALID_CREDENTIALS {
-                let message = UNAUTHORIZED_MESSAGE.to_string();
+                let message = unauthorized_message().to_string();
                 logging::error(format!(
                     "API {method} {} -> HTTP 401: {}",
                     logging::redact_path(path),
@@ -5370,9 +5371,6 @@ pub fn fetch_time_zones(
 /// Largest "días en caliente" value the control plane accepts.
 pub const MAX_RETENTION_DAYS: i64 = 3650;
 
-pub const RETENTION_RANGE_MESSAGE: &str =
-    "Los días en caliente deben ser un número entero entre 0 y 3650 (0 = conservar todo)";
-
 /// Parses the editable hot days field (`0` keeps events forever).
 pub fn parse_retention_days(raw: &str) -> Result<i64, String> {
     raw.trim()
@@ -5976,7 +5974,7 @@ mod alert_rule_tests {
         assert_eq!(form.unshown(), ["acción", "future"]);
         let index = RULE_FILTER_KEYS
             .iter()
-            .position(|(name, _)| *name == "action")
+            .position(|name| *name == "action")
             .unwrap();
         *form.key_mut(index) = FilterKeyState {
             operator: FilterOperator::Eq,
@@ -6908,7 +6906,7 @@ mod tests {
         for (key, operator, value) in entries {
             let index = RULE_FILTER_KEYS
                 .iter()
-                .position(|(name, _)| name == key)
+                .position(|name| name == key)
                 .unwrap();
             *form.key_mut(index) = FilterKeyState {
                 operator: *operator,
@@ -7164,7 +7162,7 @@ mod tests {
     fn filter_form_edits_statement_like_other_text_keys() {
         let index = RULE_FILTER_KEYS
             .iter()
-            .position(|(name, _)| *name == "statement")
+            .position(|name| *name == "statement")
             .expect("statement is an editable filter key");
         for (operator, value) in [
             (FilterOperator::Eq, "SELECT 1"),
@@ -7226,7 +7224,7 @@ mod tests {
     fn statement_index() -> usize {
         RULE_FILTER_KEYS
             .iter()
-            .position(|(name, _)| *name == "statement")
+            .position(|name| *name == "statement")
             .expect("statement is an editable filter key")
     }
 
@@ -7266,7 +7264,7 @@ mod tests {
         assert!(FilterOperator::NotIn.uses_list());
         assert!(!FilterOperator::Contains.uses_list());
         assert_eq!(
-            FILTER_NEGATION_HELP,
+            filter_negation_help(),
             "Una negación solo coincide si el campo existe"
         );
     }
@@ -7546,7 +7544,7 @@ mod tests {
         assert_eq!(storage_update_body(7).unwrap(), json!({"retention_days":7}));
         assert_eq!(
             storage_update_body(-1).unwrap_err(),
-            RETENTION_RANGE_MESSAGE
+            "Los días en caliente deben ser un número entero entre 0 y 3650 (0 = conservar todo)"
         );
         assert_eq!(parse_retention_days(" 30 ").unwrap(), 30);
         assert_eq!(parse_retention_days("0").unwrap(), 0);
@@ -7638,23 +7636,23 @@ mod tests {
             platform_installer_error(
                 "El plano de control devolvió HTTP 403 para /api/update/installer: forbidden"
             ),
-            INSTALLER_FORBIDDEN
+            "No tienes permiso para descargar el instalador (requiere rol Administrador)"
         );
         assert_eq!(
-            platform_installer_error(crate::auth::VIEWER_HINT),
-            INSTALLER_FORBIDDEN
+            platform_installer_error(crate::auth::viewer_hint()),
+            "No tienes permiso para descargar el instalador (requiere rol Administrador)"
         );
         assert_eq!(
             platform_installer_error(
                 "El plano de control devolvió HTTP 404 para /api/update/installer"
             ),
-            INSTALLER_NOT_OFFERED
+            "El plano de control no ofrece el instalador de actualización"
         );
         assert_eq!(
             platform_installer_error(
                 "El plano de control devolvió HTTP 502 para /api/update/installer: bad gateway"
             ),
-            INSTALLER_UPSTREAM
+            "No se pudo obtener el instalador del servidor de actualizaciones"
         );
         let network = unreachable_message("http://127.0.0.1:8080");
         assert_eq!(platform_installer_error(&network), network);
@@ -9781,7 +9779,11 @@ mod search_archive_api_tests {
         assert_eq!(parse_retention_days(" 0 ").unwrap(), 0);
         for bad in ["3651", "-1", "", "1.5", "abc", "99999999999999999999"] {
             let err = parse_retention_days(bad).unwrap_err();
-            assert_eq!(err, RETENTION_RANGE_MESSAGE, "{bad}");
+            assert_eq!(
+                err,
+                "Los días en caliente deben ser un número entero entre 0 y 3650 (0 = conservar todo)",
+                "{bad}"
+            );
         }
         assert_eq!(
             storage_update_body(3650).unwrap(),
@@ -9789,11 +9791,11 @@ mod search_archive_api_tests {
         );
         assert_eq!(
             storage_update_body(3651).unwrap_err(),
-            RETENTION_RANGE_MESSAGE
+            "Los días en caliente deben ser un número entero entre 0 y 3650 (0 = conservar todo)"
         );
         assert_eq!(
             storage_update_body(-1).unwrap_err(),
-            RETENTION_RANGE_MESSAGE
+            "Los días en caliente deben ser un número entero entre 0 y 3650 (0 = conservar todo)"
         );
     }
 
@@ -10205,12 +10207,13 @@ mod integrity_api_tests {
         let tls = TlsConfig::default();
         let (base, server) = serve(vec![(401, r#"{"error":"unauthorized"}"#)]);
         let err = fetch_integrity_seals(&base, "tok", &tls, "sql-01").unwrap_err();
+        assert_eq!(err, unauthorized_message());
         assert_eq!(err, UNAUTHORIZED_MESSAGE);
         assert_eq!(server.join().unwrap().len(), 1);
 
         let (base, server) = serve(vec![(403, r#"{"error":"forbidden"}"#)]);
         let err = seal_integrity_now(&base, "tok", &tls, "sql-01").unwrap_err();
-        assert_eq!(err, crate::auth::VIEWER_HINT);
+        assert_eq!(err, crate::auth::viewer_hint());
         assert_eq!(server.join().unwrap().len(), 1);
 
         let (base, server) = serve(vec![(500, r#"{"error":"boom"}"#)]);
@@ -10221,7 +10224,47 @@ mod integrity_api_tests {
 
         let (base, server) = serve(vec![(403, r#"{"error":"forbidden"}"#)]);
         let err = fetch_integrity_reconciliation(&base, "tok", &tls, "sql-01").unwrap_err();
-        assert_eq!(err, crate::auth::VIEWER_HINT);
+        assert_eq!(err, crate::auth::viewer_hint());
         assert_eq!(server.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn localized_messages_keep_spanish_and_provide_english() {
+        let entry = |table: &'static [(&'static str, &'static str)],
+                     key: &str|
+         -> Option<&'static str> {
+            table
+                .iter()
+                .find(|(entry_key, _)| *entry_key == key)
+                .map(|(_, value)| *value)
+        };
+        for (key, es, en) in [
+            (
+                "api.unauthorized_message",
+                "No autorizado — define SQLAUDIT_TOKEN o apunta --token-file a controld-data/admin.token",
+                "Unauthorized — set SQLAUDIT_TOKEN or point --token-file to controld-data/admin.token",
+            ),
+            (
+                "api.filter_negation_help",
+                "Una negación solo coincide si el campo existe",
+                "A negation only matches when the field exists",
+            ),
+            ("api.filter_key_object", "objeto", "object"),
+            (
+                "api.filter_key_statement",
+                "sentencia",
+                "statement",
+            ),
+        ] {
+            assert_eq!(entry(i18n::tables::api::ES, key), Some(es), "{key} ES");
+            assert_eq!(entry(i18n::tables::api::EN, key), Some(en), "{key} EN");
+        }
+        assert_eq!(unauthorized_message(), UNAUTHORIZED_MESSAGE);
+        assert_eq!(
+            filter_negation_help(),
+            "Una negación solo coincide si el campo existe"
+        );
+        assert_eq!(filter_key_label("object"), "objeto");
+        assert_eq!(filter_key_label("statement"), "sentencia");
     }
 }

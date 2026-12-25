@@ -221,7 +221,7 @@ pub(super) fn seal_button_state(can_mutate: bool, busy: bool) -> (bool, &'static
 }
 
 pub(super) fn seal_admin_hint(can_mutate: bool) -> Option<&'static str> {
-    (!can_mutate).then_some(auth::VIEWER_HINT)
+    (!can_mutate).then_some(auth::viewer_hint())
 }
 
 pub(super) fn reconciliation_state(difference: i64) -> &'static str {
@@ -406,7 +406,7 @@ impl ControlPlane {
         };
         let Some(token) = self.token.clone() else {
             self.integrity.loading = false;
-            self.integrity.seals_error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
+            self.integrity.seals_error = Some(api::unauthorized_message().to_string());
             cx.notify();
             return;
         };
@@ -441,8 +441,8 @@ impl ControlPlane {
                 }
                 this.integrity.loading = false;
                 let unauthorized =
-                    matches!(&seals, Err(message) if message == api::UNAUTHORIZED_MESSAGE)
-                        || matches!(&reconciliation, Err(message) if message == api::UNAUTHORIZED_MESSAGE);
+                    matches!(&seals, Err(message) if message == api::unauthorized_message())
+                        || matches!(&reconciliation, Err(message) if message == api::unauthorized_message());
                 if unauthorized {
                     this.on_unauthorized();
                     return;
@@ -504,7 +504,7 @@ impl ControlPlane {
             return;
         };
         let Some(token) = self.token.clone() else {
-            self.integrity.apply_seal_error(api::UNAUTHORIZED_MESSAGE);
+            self.integrity.apply_seal_error(api::unauthorized_message());
             cx.notify();
             return;
         };
@@ -537,7 +537,7 @@ impl ControlPlane {
                             this.refresh_dashboard(cx);
                         }
                     }
-                    Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                    Err(message) if message == api::unauthorized_message() => {
                         this.integrity.seal_busy = false;
                         this.on_unauthorized();
                     }
@@ -563,7 +563,7 @@ impl ControlPlane {
             return;
         };
         let Some(token) = self.token.clone() else {
-            self.integrity.apply_verify_error(api::UNAUTHORIZED_MESSAGE);
+            self.integrity.apply_verify_error(api::unauthorized_message());
             cx.notify();
             return;
         };
@@ -602,7 +602,7 @@ impl ControlPlane {
                 }
                 match result {
                     Ok(value) => this.integrity.apply_verify_result(value),
-                    Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                    Err(message) if message == api::unauthorized_message() => {
                         this.integrity.verify_busy = false;
                         this.on_unauthorized();
                     }
@@ -1300,7 +1300,7 @@ mod tests {
         assert_eq!(seal_button_state(false, false), (false, "Sellar ahora"));
         assert_eq!(seal_button_state(true, true), (false, "Sellando…"));
         assert_eq!(seal_admin_hint(true), None);
-        assert_eq!(seal_admin_hint(false), Some(auth::VIEWER_HINT));
+        assert_eq!(seal_admin_hint(false), Some(auth::viewer_hint()));
     }
 
     #[test]

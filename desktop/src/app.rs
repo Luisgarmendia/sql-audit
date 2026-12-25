@@ -881,14 +881,16 @@ impl TextForm {
             .map(|operator| operator.label())
             .collect();
         let mut fields = vec![text_field(i18n::t("app.form.name"), "")];
-        for (index, (_, label)) in api::RULE_FILTER_KEYS.iter().enumerate() {
+        for (index, key) in api::RULE_FILTER_KEYS.iter().enumerate() {
+            let label = api::filter_key_label(key);
             fields.push(choice_field(
                 i18n::t_fmt("app.form.filter_label", &[("label", label)]),
                 filter_base.key(index).operator.label(),
                 &operator_labels,
             ));
         }
-        for (index, (_, label)) in api::RULE_FILTER_KEYS.iter().enumerate() {
+        for (index, key) in api::RULE_FILTER_KEYS.iter().enumerate() {
+            let label = api::filter_key_label(key);
             fields.push(text_field(
                 i18n::t_fmt("app.form.filter_value", &[("label", label)]),
                 filter_base.key(index).value.clone(),
@@ -934,7 +936,7 @@ impl TextForm {
             for condition in filter_base.extra(key) {
                 let position = filter_extra_keys.len();
                 filter_extra_keys.push(key);
-                let label = api::RULE_FILTER_KEYS[key].1;
+                let label = api::filter_key_label(api::RULE_FILTER_KEYS[key]);
                 let position_label = (position + 2).to_string();
                 fields.push(choice_field(
                     i18n::t_fmt(
@@ -1506,7 +1508,7 @@ impl TextForm {
             .unwrap_or(api::FilterOperator::Contains);
         let position = self.filter_extra_keys.len();
         self.filter_extra_keys.push(key);
-        let label = api::RULE_FILTER_KEYS[key].1;
+        let label = api::filter_key_label(api::RULE_FILTER_KEYS[key]);
         let labels = api::FilterOperator::ALL.map(api::FilterOperator::label);
         let position_label = (position + 2).to_string();
         self.fields.push(choice_field(
@@ -1532,7 +1534,7 @@ impl TextForm {
     /// Renumbers the extra-condition labels after a removal.
     fn relabel_filter_conditions(&mut self) {
         for (position, key) in self.filter_extra_keys.iter().enumerate() {
-            let label = api::RULE_FILTER_KEYS[*key].1;
+            let label = api::filter_key_label(api::RULE_FILTER_KEYS[*key]);
             let position_label = (position + 2).to_string();
             self.fields[RULE_FILTER_EXTRA_START + position * 2].label = i18n::t_fmt(
                 "app.form.filter_condition",
@@ -2609,7 +2611,7 @@ impl ControlPlane {
     fn send_update_apply(&mut self, target: String, cx: &mut Context<Self>) {
         let Some(token) = self.token.clone() else {
             self.update_apply
-                .failed(api::UNAUTHORIZED_MESSAGE.to_string());
+                .failed(api::unauthorized_message().to_string());
             cx.notify();
             return;
         };
@@ -2639,7 +2641,7 @@ impl ControlPlane {
                         ));
                         this.update_apply.accepted(accepted);
                     }
-                    Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                    Err(message) if message == api::unauthorized_message() => {
                         logging::error(i18n::t("app.log.apply_unauthorized"));
                         this.update_apply = UpdateApplyState::Idle;
                         this.on_unauthorized();
@@ -2681,7 +2683,7 @@ impl ControlPlane {
         ));
         let Some(token) = self.token.clone() else {
             self.installer_save
-                .failed(api::UNAUTHORIZED_MESSAGE.to_string());
+                .failed(api::unauthorized_message().to_string());
             cx.notify();
             return;
         };
@@ -2725,7 +2727,7 @@ impl ControlPlane {
                             );
                         }
                     }
-                    Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                    Err(message) if message == api::unauthorized_message() => {
                         logging::error(i18n::t("app.log.installer_download_unauthorized"));
                         this.installer_save.failed(message);
                         this.on_unauthorized();
@@ -2821,7 +2823,7 @@ impl ControlPlane {
     fn send_agent_update(&mut self, agent_id: String, cx: &mut Context<Self>) {
         let Some(token) = self.token.clone() else {
             if let Some(state) = self.agent_updates.get_mut(&agent_id) {
-                state.failed(api::UNAUTHORIZED_MESSAGE.to_string());
+                state.failed(api::unauthorized_message().to_string());
             }
             cx.notify();
             return;
@@ -2840,7 +2842,7 @@ impl ControlPlane {
                         this.agent_updates.remove(&agent_id);
                         this.refresh(cx);
                     }
-                    Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                    Err(message) if message == api::unauthorized_message() => {
                         this.agent_updates.remove(&agent_id);
                         this.on_unauthorized();
                     }
@@ -2894,7 +2896,7 @@ impl ControlPlane {
                 .spawn(async move { api::fetch_event_detail(&api_base, &token, &tls, &fetch_id) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if matches!(&result, Err(message) if message == api::UNAUTHORIZED_MESSAGE) {
+                if matches!(&result, Err(message) if message == api::unauthorized_message()) {
                     this.on_unauthorized();
                     cx.notify();
                     return;
@@ -4777,7 +4779,7 @@ impl ControlPlane {
             return;
         }
         let Some(token) = self.token.clone() else {
-            self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
+            self.set_notice(api::unauthorized_message(), theme().danger, cx);
             return;
         };
         self.set_notice(pending, theme().accent, cx);
@@ -4791,7 +4793,7 @@ impl ControlPlane {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(message) => this.set_notice(message, theme().success, cx),
-                    Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                    Err(message) if message == api::unauthorized_message() => {
                         this.on_unauthorized();
                     }
                     Err(message) => this.set_notice(message, theme().danger, cx),
@@ -4958,7 +4960,7 @@ impl ControlPlane {
         let Some(token) = self.token.clone() else {
             self.form_preview.loading = false;
             self.form_preview.preview = None;
-            self.form_preview.error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
+            self.form_preview.error = Some(api::unauthorized_message().to_string());
             cx.notify();
             return;
         };
@@ -5092,7 +5094,7 @@ impl ControlPlane {
         let Some(token) = self.token.clone() else {
             if let Some(saved) = self.saved_preview.as_mut() {
                 saved.state.loading = false;
-                saved.state.error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
+                saved.state.error = Some(api::unauthorized_message().to_string());
             }
             cx.notify();
             return;
@@ -5320,7 +5322,7 @@ impl ControlPlane {
         };
         let Some(token) = self.token.clone() else {
             self.form = Some(TextForm::edit_server(&instance));
-            self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
+            self.set_notice(api::unauthorized_message(), theme().danger, cx);
             return;
         };
         let id = instance.id.clone();
@@ -5540,7 +5542,7 @@ impl ControlPlane {
         cx: &mut Context<Self>,
     ) {
         let Some(token) = self.token.clone() else {
-            self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
+            self.set_notice(api::unauthorized_message(), theme().danger, cx);
             return;
         };
         self.set_notice(
@@ -5696,7 +5698,7 @@ impl ControlPlane {
         };
         let Some(token) = self.token.clone() else {
             backup::wipe(&mut passphrase);
-            self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
+            self.set_notice(api::unauthorized_message(), theme().danger, cx);
             return;
         };
         self.set_notice(i18n::t("app.backup.downloading"), theme().accent, cx);
@@ -5789,7 +5791,7 @@ impl ControlPlane {
                     .text_size(px(10.5))
                     .text_color(rgb(theme().warn))
                     .whitespace_normal()
-                    .child(backup::WARNING),
+                    .child(backup::warning()),
             );
         if let Some(error) = &state.error {
             panel = panel.child(
@@ -5975,7 +5977,7 @@ impl ControlPlane {
             }
         };
         let Some(token) = self.token.clone() else {
-            form.error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
+            form.error = Some(api::unauthorized_message().to_string());
             cx.notify();
             return;
         };
@@ -13651,7 +13653,7 @@ impl ControlPlane {
                     ""
                 };
                 let filter_help = i18n::t("app.form.help_filters");
-                let negation_help = api::FILTER_NEGATION_HELP;
+                let negation_help = api::filter_negation_help();
                 format!("{enabled_help}{target_help} · {filter_help} · {negation_help} · {silence_help}")
             }
             FormMode::AddServer | FormMode::EditServer => {
@@ -13843,7 +13845,7 @@ fn render_unauthorized_state(no_token: bool) -> Div {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(theme().danger))
                 .text_center()
-                .child(api::UNAUTHORIZED_MESSAGE),
+                .child(api::unauthorized_message()),
         );
     for line in unauthorized_lines(no_token, &searched) {
         state = state.child(
@@ -15148,7 +15150,7 @@ mod tests {
     fn rule_filter_key(name: &str) -> usize {
         api::RULE_FILTER_KEYS
             .iter()
-            .position(|(key, _)| *key == name)
+            .position(|key| *key == name)
             .expect("filter key exists")
     }
 

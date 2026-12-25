@@ -9,10 +9,9 @@ use crate::inputs::{KeyOutcome, MiniField, MiniForm};
 pub const MIN_PASSPHRASE_CHARS: usize = 12;
 pub const PASSPHRASE: usize = 0;
 pub const CONFIRM: usize = 1;
-pub const WARNING: &str =
-    "Sin esta contraseña la copia no se puede restaurar. No la guardamos en ningún lado.";
-pub const SHORT_MESSAGE: &str = "La contraseña debe tener al menos 12 caracteres";
-pub const MISMATCH_MESSAGE: &str = "Las contraseñas no coinciden";
+pub fn warning() -> &'static str {
+    i18n::t("backup.warning")
+}
 const SERVER_SHORT: &str = "passphrase must be at least 12 characters";
 
 /// Overwrites the string's bytes with zeros before emptying it.
@@ -38,7 +37,7 @@ pub fn request_body(passphrase: &str) -> Value {
     json!({ "passphrase": passphrase })
 }
 
-/// Maps the control plane's 400 to Spanish; any other error stays raw.
+/// Maps the control plane's 400 to localized text; any other error stays raw.
 pub fn map_error(message: &str) -> String {
     if message.contains("HTTP 400") && message.contains(SERVER_SHORT) {
         i18n::t("backup.short_message").to_string()
@@ -177,19 +176,22 @@ mod tests {
 
     #[test]
     fn validation_rules() {
-        assert_eq!(validate("short", "short"), Err(SHORT_MESSAGE.to_string()));
+        assert_eq!(
+            validate("short", "short"),
+            Err("La contraseña debe tener al menos 12 caracteres".to_string())
+        );
         assert_eq!(
             validate("elevenchars", "elevenchars"),
-            Err(SHORT_MESSAGE.to_string())
+            Err("La contraseña debe tener al menos 12 caracteres".to_string())
         );
         assert_eq!(
             validate("twelve-chars", "twelve-charz"),
-            Err(MISMATCH_MESSAGE.to_string())
+            Err("Las contraseñas no coinciden".to_string())
         );
         assert_eq!(validate("twelve-chars", "twelve-chars"), Ok(()));
         assert_eq!(
             validate("ñandú-ñandú", "ñandú-ñandú"),
-            Err(SHORT_MESSAGE.to_string())
+            Err("La contraseña debe tener al menos 12 caracteres".to_string())
         );
         assert_eq!(validate("ñandú-ñandú1", "ñandú-ñandú1"), Ok(()));
     }
@@ -197,7 +199,7 @@ mod tests {
     #[test]
     fn server_400_is_mapped_and_others_stay_raw() {
         let raw = "El plano de control devolvió HTTP 400 para /api/backup: passphrase must be at least 12 characters";
-        assert_eq!(map_error(raw), SHORT_MESSAGE);
+        assert_eq!(map_error(raw), "La contraseña debe tener al menos 12 caracteres");
         let other = "El plano de control devolvió HTTP 500 para /api/backup: boom";
         assert_eq!(map_error(other), other);
     }
@@ -226,7 +228,10 @@ mod tests {
     fn enter_validates_then_is_ready_and_tab_moves() {
         let mut form = BackupForm::new();
         assert_eq!(press(&mut form, "enter"), KeyAction::Changed);
-        assert_eq!(form.error.as_deref(), Some(SHORT_MESSAGE));
+        assert_eq!(
+            form.error.as_deref(),
+            Some("La contraseña debe tener al menos 12 caracteres")
+        );
         assert!(!form.locked);
         type_text(&mut form, "twelve-chars");
         assert_eq!(form.error, None);
@@ -234,7 +239,10 @@ mod tests {
         assert_eq!(form.form.active, CONFIRM);
         type_text(&mut form, "twelve-charz");
         press(&mut form, "enter");
-        assert_eq!(form.error.as_deref(), Some(MISMATCH_MESSAGE));
+        assert_eq!(
+            form.error.as_deref(),
+            Some("Las contraseñas no coinciden")
+        );
         let active = form.form.active;
         form.form.fields[active]
             .editor()
@@ -272,5 +280,29 @@ mod tests {
         let mut copy = passphrase;
         wipe(&mut copy);
         assert!(copy.is_empty());
+    }
+
+    #[test]
+    fn warning_keeps_spanish_and_provides_english() {
+        let entry = |table: &'static [(&'static str, &'static str)],
+                     key: &str|
+         -> Option<&'static str> {
+            table
+                .iter()
+                .find(|(entry_key, _)| *entry_key == key)
+                .map(|(_, value)| *value)
+        };
+        assert_eq!(
+            entry(i18n::tables::backup::ES, "backup.warning"),
+            Some("Sin esta contraseña la copia no se puede restaurar. No la guardamos en ningún lado.")
+        );
+        assert_eq!(
+            entry(i18n::tables::backup::EN, "backup.warning"),
+            Some("Without this passphrase the backup cannot be restored. We never store it anywhere.")
+        );
+        assert_eq!(
+            warning(),
+            "Sin esta contraseña la copia no se puede restaurar. No la guardamos en ningún lado."
+        );
     }
 }

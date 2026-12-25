@@ -89,15 +89,6 @@ fn plain_ldap() -> &'static str {
 fn hours_invalid() -> &'static str {
     i18n::t("ldap.hours_invalid")
 }
-/// Kept as a constant for `auth.rs` (outside this module's translation
-/// surface); `plain_ldap` is the localized text used here.
-#[allow(dead_code)]
-pub(crate) const PLAIN_LDAP: &str =
-    "ldap:// sin StartTLS se rechaza (las contraseñas viajarían en claro): usa ldaps:// o activa StartTLS";
-/// Kept as a constant for `auth.rs`; `hours_invalid` is the localized text.
-#[allow(dead_code)]
-pub(crate) const HOURS_INVALID: &str =
-    "Las horas de sesión deben ser un número entero entre 1 y 720";
 pub fn server_label() -> &'static str {
     i18n::t("ldap.field_server")
 }
@@ -144,7 +135,10 @@ impl Security {
             .into_iter()
             .find(|security| {
                 security.label() == label
-                    || (*security == Security::Ldaps && label == "LDAPS (recomendado)")
+                    || (*security == Security::Ldaps
+                        && i18n::tables::ldap::ES.iter().any(|(key, value)| {
+                            *key == "ldap.security_ldaps" && *value == label
+                        }))
             })
             .unwrap_or(Security::Ldaps)
     }
@@ -242,7 +236,7 @@ pub fn derive_base_dn(server: &str) -> Option<String> {
 /// Longest group query the API accepts, in characters.
 const MAX_GROUP_QUERY: usize = 128;
 
-/// Spanish text for each stable `code` of the test and group-search errors.
+/// Localized text for each stable `code` of the test and group-search errors.
 fn code_message(code: &str) -> Option<&'static str> {
     Some(match code {
         "query_too_short" => group_query_short(),
@@ -250,7 +244,7 @@ fn code_message(code: &str) -> Option<&'static str> {
         "not_configured" => i18n::t("ldap.err_not_configured"),
         "credentials_required" => i18n::t("ldap.err_credentials_required"),
         "ambiguous_user" => i18n::t("ldap.err_ambiguous_user"),
-        "invalid_credentials" => auth::INVALID_CREDENTIALS,
+        "invalid_credentials" => auth::invalid_credentials(),
         "not_in_group" => i18n::t("ldap.err_not_in_group"),
         "unreachable" => i18n::t("ldap.err_unreachable"),
         "tls" => i18n::t("ldap.err_tls"),
@@ -1438,12 +1432,12 @@ mod tests {
     fn validation_rejects_plain_ldap_missing_url_and_bad_hours() {
         let mut d = draft();
         d.custom_url = "ldap://dc.example.com".to_string();
-        assert_eq!(validate(&d), Err(PLAIN_LDAP.to_string()));
+        assert_eq!(validate(&d), Err(plain_ldap().to_string()));
         d.security = Security::StartTls;
         assert_eq!(validate(&d), Ok(()));
         d.custom_url = "LDAP://dc".to_string();
         d.security = Security::Ldaps;
-        assert_eq!(validate(&d), Err(PLAIN_LDAP.to_string()));
+        assert_eq!(validate(&d), Err(plain_ldap().to_string()));
         let mut d = draft();
         d.server.clear();
         assert_eq!(validate(&d), Err(url_required().to_string()));
@@ -1452,7 +1446,7 @@ mod tests {
         for bad in ["", "0", "-1", "x", "1.5", "721"] {
             let mut d = draft();
             d.session_hours = bad.to_string();
-            assert_eq!(validate(&d), Err(HOURS_INVALID.to_string()), "{bad:?}");
+            assert_eq!(validate(&d), Err(hours_invalid().to_string()), "{bad:?}");
         }
     }
 
@@ -1464,11 +1458,11 @@ mod tests {
         );
         assert_eq!(
             test_body("", "pw"),
-            Err(auth::USERNAME_REQUIRED.to_string())
+            Err(auth::username_required().to_string())
         );
         assert_eq!(
             test_body("lf", ""),
-            Err(auth::PASSWORD_REQUIRED.to_string())
+            Err(auth::password_required().to_string())
         );
     }
 
@@ -1481,7 +1475,7 @@ mod tests {
         assert_eq!(user.text(), "Luis (lf) · rol Lector");
         assert_eq!(
             parse_test_response(br#"{"error":"invalid username or password"}"#),
-            Err(auth::INVALID_CREDENTIALS.to_string())
+            Err(auth::invalid_credentials().to_string())
         );
         assert_eq!(
             parse_test_response(br#"{"error":"ldap: dial tcp: timeout"}"#),
@@ -1544,7 +1538,7 @@ mod tests {
         type_text(&mut form, "ldap://dc");
         assert_eq!(form.begin_save(), None);
         assert!(!form.saving);
-        assert_eq!(form.message.as_ref().unwrap().text, PLAIN_LDAP);
+        assert_eq!(form.message.as_ref().unwrap().text, plain_ldap());
     }
 
     #[test]

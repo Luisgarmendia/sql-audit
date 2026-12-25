@@ -74,6 +74,10 @@ pub static ES: &[(&str, &str)] = &[
     ("api.summary_success", "éxito"),
     ("api.summary_failed", "fallido"),
     ("api.and_separator", " y "),
+    (
+        "api.filter_negation_help",
+        "Una negación solo coincide si el campo existe",
+    ),
     ("api.filter_key_object", "objeto"),
     ("api.filter_key_application", "aplicación"),
     ("api.filter_key_principal", "principal"),
@@ -170,6 +174,10 @@ pub static ES: &[(&str, &str)] = &[
     (
         "api.invalid_timeline",
         "Respuesta de línea de tiempo no válida: {err}",
+    ),
+    (
+        "api.unauthorized_message",
+        "No autorizado — define SQLAUDIT_TOKEN o apunta --token-file a controld-data/admin.token",
     ),
     (
         "api.unreachable",
@@ -409,6 +417,10 @@ pub static EN: &[(&str, &str)] = &[
     ("api.summary_success", "success"),
     ("api.summary_failed", "failed"),
     ("api.and_separator", " and "),
+    (
+        "api.filter_negation_help",
+        "A negation only matches when the field exists",
+    ),
     ("api.filter_key_object", "object"),
     ("api.filter_key_application", "application"),
     ("api.filter_key_principal", "principal"),
@@ -506,6 +518,10 @@ pub static EN: &[(&str, &str)] = &[
         "Invalid row-count and duration response: {err}",
     ),
     ("api.invalid_timeline", "Invalid timeline response: {err}"),
+    (
+        "api.unauthorized_message",
+        "Unauthorized — set SQLAUDIT_TOKEN or point --token-file to controld-data/admin.token",
+    ),
     (
         "api.unreachable",
         "The control plane is not reachable at {base} — on this host start the service: sc start SqlAuditPlatformControl",

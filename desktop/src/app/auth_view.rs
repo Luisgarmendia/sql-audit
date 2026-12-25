@@ -38,7 +38,7 @@ impl ControlPlane {
         if auth::can_mutate(self.session.as_ref()) {
             return false;
         }
-        self.transient_notice(auth::VIEWER_HINT, theme().warn, cx);
+        self.transient_notice(auth::viewer_hint(), theme().warn, cx);
         true
     }
 
@@ -50,8 +50,8 @@ impl ControlPlane {
             return;
         }
         let message = match &self.session {
-            Some(session) if session.method == auth::Method::Ldap => auth::SESSION_EXPIRED,
-            _ => auth::TOKEN_REJECTED,
+            Some(session) if session.method == auth::Method::Ldap => auth::session_expired(),
+            _ => auth::token_rejected(),
         };
         self.drop_session(Some(message));
     }
@@ -115,7 +115,7 @@ impl ControlPlane {
             .as_ref()
             .is_some_and(|session| session.is_expired(Utc::now()));
         if expired && self.token.is_some() {
-            self.drop_session(Some(auth::SESSION_EXPIRED));
+            self.drop_session(Some(auth::session_expired()));
         }
     }
 
@@ -225,7 +225,7 @@ impl ControlPlane {
                         this.refresh_me(cx);
                     }
                     Err(message) => {
-                        let hint = message == auth::NOT_CONFIGURED;
+                        let hint = message == auth::not_configured();
                         this.login.fail(message);
                         if let Some(shown) = this.login.message.as_mut() {
                             // Not an error of the user: points to the token.
@@ -265,7 +265,7 @@ impl ControlPlane {
                 let paths = api::token_search_paths().join(", ");
                 self.login.set_error(i18n::t_fmt(
                     "auth_view.token_not_found_paths",
-                    &[("message", auth::TOKEN_NOT_FOUND), ("paths", &paths)],
+                    &[("message", auth::token_not_found()), ("paths", &paths)],
                 ));
                 cx.notify();
             }
@@ -577,7 +577,7 @@ impl ControlPlane {
                 .py(px(6.0))
                 .text_size(px(11.0))
                 .text_color(rgb(theme().warn))
-                .child(auth::VIEWER_HINT),
+                .child(auth::viewer_hint()),
         )
     }
 }
