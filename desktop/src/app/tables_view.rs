@@ -1356,7 +1356,7 @@ impl ControlPlane {
         let Some(token) = self.token.clone() else {
             if let Some(panel) = self.tables.procedure_panels.get_mut(&key) {
                 panel.loading = false;
-                panel.error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
+                panel.error = Some(api::unauthorized_message().to_string());
             }
             cx.notify();
             return;
@@ -1449,7 +1449,7 @@ impl ControlPlane {
                         this.tables.row_counts = Some(rows);
                         this.tables.row_counts_error = None;
                     }
-                    Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                    Err(message) if message == api::unauthorized_message() => {
                         this.on_unauthorized();
                     }
                     Err(message) => this.tables.row_counts_error = Some(message),
@@ -1471,7 +1471,7 @@ impl ControlPlane {
             return;
         }
         let Some(token) = self.token.clone() else {
-            self.tables.row_counts_save_error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
+            self.tables.row_counts_save_error = Some(api::unauthorized_message().to_string());
             cx.notify();
             return;
         };
@@ -1543,7 +1543,7 @@ impl ControlPlane {
                         }
                         this.fetch_row_counts(cx);
                     }
-                    Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                    Err(message) if message == api::unauthorized_message() => {
                         this.on_unauthorized();
                     }
                     Err(message) => {
@@ -1566,7 +1566,7 @@ impl ControlPlane {
             return;
         }
         let Some(token) = self.token.clone() else {
-            self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
+            self.set_notice(api::unauthorized_message(), theme().danger, cx);
             return;
         };
         let filename =
@@ -1606,7 +1606,7 @@ impl ControlPlane {
                         this.open_save_chooser(filename.clone(), PendingSave::Script { text }, cx);
                     }
                 }
-                Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                Err(message) if message == api::unauthorized_message() => {
                     this.on_unauthorized();
                     cx.notify();
                 }
@@ -1747,7 +1747,7 @@ impl ControlPlane {
         self.tables.summary_loading = true;
         let Some(token) = self.token.clone() else {
             self.tables.summary_loading = false;
-            self.tables.summary_error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
+            self.tables.summary_error = Some(api::unauthorized_message().to_string());
             cx.notify();
             return;
         };
@@ -2221,7 +2221,7 @@ impl ControlPlane {
         let Some(token) = self.token.clone() else {
             if let Some(form) = self.tables.follow_form.as_mut() {
                 form.submitting = false;
-                form.error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
+                form.error = Some(api::unauthorized_message().to_string());
             }
             cx.notify();
             return;
@@ -2253,7 +2253,7 @@ impl ControlPlane {
                     );
                     this.refresh_databases_view(cx);
                 }
-                Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                Err(message) if message == api::unauthorized_message() => {
                     this.tables.follow_form = None;
                     this.on_unauthorized();
                 }
@@ -2292,7 +2292,7 @@ impl ControlPlane {
             }
         };
         let Some(token) = self.token.clone() else {
-            self.tables.procedure_form.error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
+            self.tables.procedure_form.error = Some(api::unauthorized_message().to_string());
             cx.notify();
             return;
         };
@@ -2324,7 +2324,7 @@ impl ControlPlane {
                     );
                     this.refresh_databases_view(cx);
                 }
-                Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                Err(message) if message == api::unauthorized_message() => {
                     this.tables.procedure_form.submitting = false;
                     this.on_unauthorized();
                 }

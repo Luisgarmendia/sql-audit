@@ -122,7 +122,7 @@ impl ControlPlane {
             return;
         }
         let Some(token) = self.token.clone() else {
-            self.smtp.set_error(api::UNAUTHORIZED_MESSAGE);
+            self.smtp.set_error(api::unauthorized_message());
             cx.notify();
             return;
         };
@@ -159,7 +159,7 @@ impl ControlPlane {
             return;
         }
         let Some(token) = self.token.clone() else {
-            self.smtp.set_error(api::UNAUTHORIZED_MESSAGE);
+            self.smtp.set_error(api::unauthorized_message());
             cx.notify();
             return;
         };

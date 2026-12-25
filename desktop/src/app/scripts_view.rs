@@ -119,7 +119,7 @@ impl ControlPlane {
         };
         let Some(token) = self.token.clone() else {
             state.loading = false;
-            state.error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
+            state.error = Some(api::unauthorized_message().to_string());
             return;
         };
         state.loading = true;
@@ -190,7 +190,7 @@ impl ControlPlane {
             return;
         }
         let Some(token) = self.token.clone() else {
-            self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
+            self.set_notice(api::unauthorized_message(), theme().danger, cx);
             return;
         };
         let Some(state) = self.scripts.as_mut() else {

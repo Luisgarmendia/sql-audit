@@ -100,7 +100,7 @@ impl ControlPlane {
     /// server and service account are used by the control plane).
     fn ldap_search_groups(&mut self, cx: &mut Context<Self>) {
         let Some(token) = self.token.clone() else {
-            self.ldap.set_error(api::UNAUTHORIZED_MESSAGE);
+            self.ldap.set_error(api::unauthorized_message());
             cx.notify();
             return;
         };
@@ -129,7 +129,7 @@ impl ControlPlane {
             return;
         }
         let Some(token) = self.token.clone() else {
-            self.ldap.set_error(api::UNAUTHORIZED_MESSAGE);
+            self.ldap.set_error(api::unauthorized_message());
             cx.notify();
             return;
         };
@@ -170,7 +170,7 @@ impl ControlPlane {
             return;
         }
         let Some(token) = self.token.clone() else {
-            self.ldap.set_error(api::UNAUTHORIZED_MESSAGE);
+            self.ldap.set_error(api::unauthorized_message());
             cx.notify();
             return;
         };

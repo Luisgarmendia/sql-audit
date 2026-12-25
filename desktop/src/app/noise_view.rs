@@ -493,7 +493,7 @@ impl ControlPlane {
         cx: &mut Context<Self>,
     ) {
         let Some(token) = self.token.clone() else {
-            self.apply_preview(seq, PreviewState::Failed(api::UNAUTHORIZED_MESSAGE.into()));
+            self.apply_preview(seq, PreviewState::Failed(api::unauthorized_message().into()));
             cx.notify();
             return;
         };
@@ -602,7 +602,7 @@ impl ControlPlane {
         self.notice = None;
         cx.notify();
         let Some(token) = self.token.clone() else {
-            self.apply_preview(seq, PreviewState::Failed(api::UNAUTHORIZED_MESSAGE.into()));
+            self.apply_preview(seq, PreviewState::Failed(api::unauthorized_message().into()));
             return;
         };
         let api_base = self.api_base.clone();
@@ -663,7 +663,7 @@ impl ControlPlane {
     /// it is previewed again.
     fn enable_rule(&mut self, previewed: ExclusionRule, cx: &mut Context<Self>) {
         let Some(token) = self.token.clone() else {
-            self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
+            self.set_notice(api::unauthorized_message(), theme().danger, cx);
             return;
         };
         let seq = self.noise.preview_seq;
@@ -1069,7 +1069,7 @@ impl ControlPlane {
             }
         };
         let Some(token) = self.token.clone() else {
-            rule_form.error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
+            rule_form.error = Some(api::unauthorized_message().to_string());
             cx.notify();
             return;
         };

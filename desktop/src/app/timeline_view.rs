@@ -191,7 +191,7 @@ impl ControlPlane {
         }
         let Some(token) = self.token.clone() else {
             self.timeline.loading = false;
-            self.timeline.error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
+            self.timeline.error = Some(api::unauthorized_message().to_string());
             cx.notify();
             return;
         };

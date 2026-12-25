@@ -22,11 +22,6 @@ use crate::logging;
 pub const DEFAULT_API_BASE: &str = "http://127.0.0.1:8080";
 pub const EVENT_PAGE_LIMIT: usize = 200;
 pub const DEFAULT_TOKEN_FILE: &str = "controld-data/admin.token";
-/// Deprecated Spanish-only text kept for modules outside this translation
-/// slice; localized consumers use [`unauthorized_message`].
-pub const UNAUTHORIZED_MESSAGE: &str =
-    "No autorizado — define SQLAUDIT_TOKEN o apunta --token-file a controld-data/admin.token";
-
 /// Message returned by a 401 without a valid token.
 pub fn unauthorized_message() -> &'static str {
     i18n::t("api.unauthorized_message")
@@ -10208,7 +10203,6 @@ mod integrity_api_tests {
         let (base, server) = serve(vec![(401, r#"{"error":"unauthorized"}"#)]);
         let err = fetch_integrity_seals(&base, "tok", &tls, "sql-01").unwrap_err();
         assert_eq!(err, unauthorized_message());
-        assert_eq!(err, UNAUTHORIZED_MESSAGE);
         assert_eq!(server.join().unwrap().len(), 1);
 
         let (base, server) = serve(vec![(403, r#"{"error":"forbidden"}"#)]);
@@ -10259,7 +10253,10 @@ mod integrity_api_tests {
             assert_eq!(entry(i18n::tables::api::ES, key), Some(es), "{key} ES");
             assert_eq!(entry(i18n::tables::api::EN, key), Some(en), "{key} EN");
         }
-        assert_eq!(unauthorized_message(), UNAUTHORIZED_MESSAGE);
+        assert_eq!(
+            unauthorized_message(),
+            "No autorizado — define SQLAUDIT_TOKEN o apunta --token-file a controld-data/admin.token"
+        );
         assert_eq!(
             filter_negation_help(),
             "Una negación solo coincide si el campo existe"

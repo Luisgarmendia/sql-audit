@@ -510,7 +510,7 @@ impl ControlPlane {
             return;
         }
         let Some(token) = self.token.clone() else {
-            panel.error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
+            panel.error = Some(api::unauthorized_message().to_string());
             cx.notify();
             return;
         };

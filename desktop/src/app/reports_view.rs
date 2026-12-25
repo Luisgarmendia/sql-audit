@@ -1794,7 +1794,7 @@ impl ControlPlane {
                         this.set_notice(i18n::t("reports_view.decision_saved"), theme().success, cx);
                         this.refresh_reports(cx);
                     }
-                    Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                    Err(message) if message == api::unauthorized_message() => {
                         this.on_unauthorized();
                     }
                     Err(message) => {
@@ -1850,7 +1850,7 @@ impl ControlPlane {
                         this.set_notice(i18n::t("reports_view.decision_deleted"), theme().success, cx);
                         this.refresh_reports(cx);
                     }
-                    Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                    Err(message) if message == api::unauthorized_message() => {
                         this.on_unauthorized();
                     }
                     Err(message) => this.set_notice(message, theme().danger, cx),
@@ -1888,7 +1888,7 @@ impl ControlPlane {
         cx: &mut Context<Self>,
     ) {
         let Some(token) = self.token.clone() else {
-            self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
+            self.set_notice(api::unauthorized_message(), theme().danger, cx);
             return;
         };
         self.set_notice(i18n::t("reports_view.downloading"), theme().accent, cx);
@@ -1912,7 +1912,7 @@ impl ControlPlane {
                         theme().success,
                         cx,
                     ),
-                    Err(message) if message == api::UNAUTHORIZED_MESSAGE => this.on_unauthorized(),
+                    Err(message) if message == api::unauthorized_message() => this.on_unauthorized(),
                     Err(message) => this.set_notice(message, theme().danger, cx),
                 }
                 cx.notify();

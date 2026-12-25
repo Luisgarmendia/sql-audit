@@ -300,7 +300,7 @@ impl ControlPlane {
         cx: &mut Context<Self>,
     ) {
         let Some(token) = self.token.clone() else {
-            self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
+            self.set_notice(api::unauthorized_message(), theme().danger, cx);
             return;
         };
         self.archive.key_busy = true;

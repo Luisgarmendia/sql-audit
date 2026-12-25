@@ -455,7 +455,7 @@ impl ControlPlane {
                 .spawn(async move { job(&api_base, &token, &tls) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if matches!(&result, Err(message) if message == api::UNAUTHORIZED_MESSAGE) {
+                if matches!(&result, Err(message) if message == api::unauthorized_message()) {
                     this.on_unauthorized();
                     cx.notify();
                     return;
@@ -656,7 +656,7 @@ impl ControlPlane {
         cx: &mut Context<Self>,
     ) {
         let Some(token) = self.token.clone() else {
-            self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
+            self.set_notice(api::unauthorized_message(), theme().danger, cx);
             return;
         };
         self.set_notice(i18n::t("incident_view.exporting"), theme().accent, cx);
@@ -734,7 +734,7 @@ impl ControlPlane {
             }
         };
         let Some(token) = self.token.clone() else {
-            self.set_notice(api::UNAUTHORIZED_MESSAGE, theme().danger, cx);
+            self.set_notice(api::unauthorized_message(), theme().danger, cx);
             return;
         };
         panel.note_busy = true;
@@ -752,7 +752,7 @@ impl ControlPlane {
                 )
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if matches!(&result, Err(message) if message == api::UNAUTHORIZED_MESSAGE) {
+                if matches!(&result, Err(message) if message == api::unauthorized_message()) {
                     this.on_unauthorized();
                     cx.notify();
                     return;

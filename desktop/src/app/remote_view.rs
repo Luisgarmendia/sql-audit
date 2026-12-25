@@ -433,7 +433,7 @@ impl ControlPlane {
                 panel.confirm = None;
                 match result {
                     Ok(_) => {}
-                    Err(error) if error.message == api::UNAUTHORIZED_MESSAGE => {
+                    Err(error) if error.message == api::unauthorized_message() => {
                         this.on_unauthorized();
                         cx.notify();
                         return;

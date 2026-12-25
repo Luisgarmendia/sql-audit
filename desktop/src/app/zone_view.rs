@@ -287,7 +287,7 @@ impl ControlPlane {
                             Some((true, i18n::t("zone_view.saved").to_string()));
                         this.apply_zone(Some(zone), cx);
                     }
-                    Err(error) if error == api::UNAUTHORIZED_MESSAGE => this.on_unauthorized(),
+                    Err(error) if error == api::unauthorized_message() => this.on_unauthorized(),
                     Err(error) => {
                         this.zone.message = Some((
                             false,

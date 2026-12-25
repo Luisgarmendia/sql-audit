@@ -105,7 +105,7 @@ impl ControlPlane {
         };
         let Some(token) = self.token.clone() else {
             panel.loading = false;
-            panel.error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
+            panel.error = Some(api::unauthorized_message().to_string());
             return;
         };
         panel.loading = true;
@@ -134,7 +134,7 @@ impl ControlPlane {
                 if result
                     .as_ref()
                     .err()
-                    .is_some_and(|message| message == api::UNAUTHORIZED_MESSAGE)
+                    .is_some_and(|message| message == api::unauthorized_message())
                 {
                     this.on_unauthorized();
                     cx.notify();
@@ -206,7 +206,7 @@ impl ControlPlane {
             }
         };
         let Some(token) = self.token.clone() else {
-            form.error = Some(api::UNAUTHORIZED_MESSAGE.to_string());
+            form.error = Some(api::unauthorized_message().to_string());
             cx.notify();
             return;
         };
@@ -244,7 +244,7 @@ impl ControlPlane {
                     );
                     this.refresh(cx);
                 }
-                Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
+                Err(message) if message == api::unauthorized_message() => {
                     this.revoke_form = None;
                     this.on_unauthorized();
                     cx.notify();
