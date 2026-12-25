@@ -5,6 +5,27 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.53] - 2026-12-25
+
+### Antes de actualizar
+
+- Haga una copia de seguridad.
+- Actualice el servidor y las consolas; esta versión no cambia el agente ni trae migración de base de datos nueva (la última sigue siendo la 0042).
+- La banda «Requiere atención» del dashboard aparece con el servidor y las consolas actualizados; una consola anterior con un servidor nuevo ignora el campo nuevo sin romperse.
+
+### Novedades
+
+- Panel de atención en el dashboard (web y escritorio): banda «Requiere atención» con agentes sin conexión o degradados (cobertura en riesgo o excedida, reglas de exclusión degradadas, error de lectura o auditoría detenida), integridad de sellos, entregas de avisos fallidas y cambios de línea base; muestra «todo en orden» cuando no hay hallazgos.
+- Widgets de integridad (último sello, horas faltantes e instancias inválidas), entregas fallidas, cambios de línea base y aviso de ventanas de mantenimiento activas (de la instancia indicada o globales).
+- El filtro de instancia del dashboard ahora acota también la flota, los incidentes, el inventario faltante y las versiones de agentes; la API del dashboard suma el objeto `attention` de forma compatible.
+
+### Mejoras
+
+- Navegación por teclado en los ítems accionables de atención del escritorio (J/K o flechas, Tab, Enter/Espacio) y en la web, con accesos a Agentes, Integridad, Configuración (canales y entregas) y Alarmas › Ventanas de mantenimiento según la vista existente.
+- **Limitación:** el escritorio no tiene vistas propias de integridad ni de ventanas de mantenimiento; esos hallazgos se muestran como información sin enlace desde el Panel.
+- **Limitación:** las entregas fallidas se cuentan de forma global aunque haya filtro de instancia, porque la entrega no guarda la instancia.
+- **Limitación:** los hallazgos de agentes y las ventanas de mantenimiento activas reflejan el estado actual (no el rango elegido); integridad, entregas y línea base usan el rango del dashboard.
+
 ## [0.1.52] - 2026-12-25
 
 ### Antes de actualizar
