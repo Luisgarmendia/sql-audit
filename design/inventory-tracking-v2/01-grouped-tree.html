@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bases de datos · por instancia · SQL Audit</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg:#0b0f14; --surface:#11161d; --surface-2:#161d26; --surface-3:#1c2531;
+    --border:#243040; --border-subtle:#1a222d;
+    --text:#e6edf5; --muted:#93a4b8; --muted-strong:#b7c5d6;
+    --accent:#4c9aff; --accent-soft:#152a44; --accent-border:#2b4b74;
+    --ok:#4ade80; --warn:#f2c14e; --danger:#ff7b72; --danger-soft:#331a1d; --danger-border:#5c2a2e;
+    --cat-login:#7cb7ff; --cat-ddl:#c3a6ff; --cat-dml:#5eead4; --cat-permission:#f5c26b; --cat-admin:#ff9a92;
+    --sans: ui-sans-serif, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.45 var(--sans); }
+  button, input, select { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+
+  /* ---------- shell actual: topbar (52px) + contenido ---------- */
+  .topbar { display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 6px 12px; background: var(--surface); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 5; }
+  .icon-btn { display: inline-grid; place-items: center; width: 30px; height: 28px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface-2); color: var(--muted); cursor: pointer; }
+  .icon-btn:hover { color: var(--text); background: var(--surface-3); }
+  .top-title { font-size: 13px; font-weight: 650; white-space: nowrap; }
+  .top-meta { color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .top-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+
+  .view { padding: 10px 14px 26px; max-width: 1500px; }
+  .view-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .view-title { margin: 0; font-size: 11px; font-weight: 700; letter-spacing: .09em; color: var(--muted); }
+  .view-title b { color: var(--text); font-weight: 700; letter-spacing: .02em; margin-left: 6px; font-size: 12px; }
+  .view-sub { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+  .tz { margin-left: auto; color: var(--muted); font-size: 11.5px; }
+
+  .toolbar { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin: 10px 0 6px; }
+  .f { display: flex; flex-direction: column; gap: 3px; }
+  .f-label { color: var(--muted); font-size: 11px; }
+  .input { height: 28px; padding: 0 8px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 5px; color: var(--text); min-width: 190px; }
+  .input::placeholder { color: var(--muted); }
+  select.input { min-width: 150px; appearance: auto; }
+  .summary { color: var(--muted-strong); font-size: 12px; margin: 6px 0 8px; display: flex; gap: 8px; flex-wrap: wrap; }
+  .summary b { color: var(--text); font-weight: 600; }
+
+  /* ---------- tabla densa (table.deck) como el resto de vistas ---------- */
+  .table-wrap { border: 1px solid var(--border); border-radius: 7px; overflow: auto; background: var(--surface); }
+  table.deck { width: 100%; border-collapse: collapse; font-size: 12px; }
+  table.deck th { position: sticky; top: 0; background: var(--surface-2); color: var(--muted); font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  table.deck td { padding: 7px 10px; border-bottom: 1px solid var(--border-subtle); vertical-align: middle; }
+  table.deck tr:last-child td { border-bottom: 0; }
+  table.deck .num { text-align: right; font-variant-numeric: tabular-nums; }
+  table.deck .muted { color: var(--muted); }
+  .db-row { cursor: pointer; }
+  .db-row:hover td { background: var(--surface-2); }
+  .db-row.selected td { background: var(--accent-soft); }
+  .db-row.selected td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
+  .db-name { font-weight: 600; color: var(--text); display: flex; align-items: center; gap: 7px; }
+  .chev { display: inline-block; width: 9px; color: var(--muted); font-size: 10px; }
+  .db-row.selected .chev { transform: rotate(90deg); color: var(--accent); }
+
+  .group-row td { background: #0e141b; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 8px 10px; }
+  tr:first-child .group-row td { border-top: 0; }
+  .group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; cursor: pointer; }
+  .group .inst { font-weight: 700; letter-spacing: .01em; }
+  .group .info { color: var(--muted); font-size: 11.5px; }
+  .group .right { margin-left: auto; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11.5px; }
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); margin-right: 4px; vertical-align: middle; }
+  .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.bad { background: var(--danger); }
+  details.inst > summary { list-style: none; }
+  details.inst > summary::-webkit-details-marker { display: none; }
+
+  .chip { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; padding: 1px 7px; border-radius: 999px; border: 1px solid; white-space: nowrap; }
+  .chip.read { color: var(--cat-dml); border-color: rgba(45,212,191,.38); background: rgba(45,212,191,.1); }
+  .chip.noperm { color: var(--cat-permission); border-color: rgba(242,193,78,.38); background: rgba(242,193,78,.1); }
+  .chip.offline { color: var(--cat-admin); border-color: rgba(255,123,114,.38); background: rgba(255,123,114,.1); }
+  .chip.system { color: var(--muted); border-color: var(--border); background: var(--surface-2); }
+  .chip.unreported { color: var(--cat-login); border-color: rgba(124,183,255,.35); background: rgba(76,154,255,.1); }
+  .chip.followed { color: var(--cat-dml); border-color: rgba(45,212,191,.38); background: rgba(45,212,191,.1); }
+  .chip.pending { color: var(--warn); border-color: rgba(242,193,78,.35); background: rgba(242,193,78,.08); }
+
+  .btn { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border-radius: 5px; border: 1px solid var(--border); background: var(--surface-2); color: var(--muted-strong); cursor: pointer; white-space: nowrap; font-size: 12px; }
+  .btn:hover { background: var(--surface-3); border-color: var(--accent-border); color: var(--text); }
+  .btn.primary { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+  .btn.small { height: 24px; padding: 0 8px; }
+  .btn.danger { color: var(--danger); }
+  .actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+  .hint-cell { color: var(--muted); font-size: 11px; margin-top: 2px; max-width: 420px; white-space: normal; }
+  .inline-actions { display: flex; gap: 6px; margin-top: 5px; flex-wrap: wrap; }
+
+  /* ---------- detalle de la base (fila expandida) ---------- */
+  .detail-row td { background: #0d1218; padding: 0; border-bottom: 1px solid var(--border); }
+  .detail { padding: 10px 14px 14px 30px; display: grid; gap: 12px; }
+  .detail-tabs { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .detail-tabs h4 { margin: 0; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+  .detail-tabs .meta { color: var(--muted); font-size: 11.5px; }
+  .subgrid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(280px, .8fr); gap: 12px; align-items: start; }
+  @media (max-width: 1080px) { .subgrid { grid-template-columns: 1fr; } }
+
+  .box { border: 1px solid var(--border); border-radius: 7px; background: var(--surface); overflow: hidden; }
+  .box-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; background: var(--surface-2); border-bottom: 1px solid var(--border); }
+  .box-head h5 { margin: 0; font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+  .box-head .right { margin-left: auto; display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 11px; }
+  .box table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .box td, .box th { padding: 6px 10px; border-bottom: 1px solid var(--border-subtle); text-align: left; }
+  .box tr:last-child td { border-bottom: 0; }
+  .box th { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; font-weight: 600; background: #121922; }
+  .obj { font-family: var(--mono); font-size: 12px; }
+  .obj .s { color: var(--muted); }
+  .box-note { padding: 7px 10px; color: var(--muted); font-size: 11.5px; border-top: 1px solid var(--border-subtle); background: #0e141b; }
+  .box-note b { color: var(--muted-strong); }
+
+  .form-row { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; padding: 9px 10px; }
+  .form-row .f { flex: 1 1 130px; }
+  .form-row .input { width: 100%; min-width: 0; }
+  .form-row .f.narrow { flex: 0 0 90px; }
+
+  .kpis { display: grid; grid-template-columns: repeat(3, 1fr); border-bottom: 1px solid var(--border-subtle); }
+  .kpi { padding: 7px 10px; border-right: 1px solid var(--border-subtle); }
+  .kpi:last-child { border-right: 0; }
+  .kpi .v { font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .kpi .l { color: var(--muted); font-size: 11px; }
+  .bars { display: flex; align-items: flex-end; gap: 2px; height: 26px; padding: 6px 10px 0; }
+  .bars i { flex: 1; background: rgba(94,234,212,.32); border-radius: 2px 2px 0 0; min-height: 2px; }
+  .bars i.hot { background: var(--cat-dml); }
+  .bar-cap { display: flex; justify-content: space-between; padding: 3px 10px 6px; color: var(--muted); font-size: 10.5px; }
+  .ok { color: var(--ok); } .bad { color: var(--danger); }
+
+  .foot { display: flex; gap: 14px; align-items: center; padding: 5px 12px; border-top: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 12px; position: sticky; bottom: 0; }
+  .foot .dot { margin-right: 6px; }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <button class="icon-btn" type="button" aria-label="Abrir menú de navegación">☰</button>
+  <span class="top-title">Bases de datos · global</span>
+  <span class="top-meta">instancias 2 · agentes 0 en línea · 1 sin conexión · 450 eventos en el ámbito</span>
+  <div class="top-actions">
+    <button class="icon-btn" type="button" aria-label="comandos" title="⌘K">⌘K</button>
+    <button class="icon-btn" type="button" aria-label="Administrator">◉</button>
+  </div>
+</header>
+
+<main class="view">
+  <div class="view-head">
+    <h1 class="view-title">BASES DE DATOS · 9<b>bases agrupadas por instancia</b></h1>
+    <p class="view-sub">haz clic en una instancia para ver sus bases, y en una base para abrir sus tablas y procedimientos · usa «Ver eventos» para abrir el registro de auditoría</p>
+    <span class="tz">Horas en America/Tegucigalpa</span>
+  </div>
+
+  <div class="toolbar" role="search">
+    <label class="f"><span class="f-label">buscar</span><input class="input" type="search" placeholder="buscar instancia o base" aria-label="Buscar instancia o base"></label>
+    <label class="f"><span class="f-label">estado</span>
+      <select class="input" aria-label="Filtrar por estado"><option>todas</option><option>leída</option><option>no legibles</option><option>sistema</option><option>sin informar</option></select>
+    </label>
+  </div>
+  <div class="summary"><span><b>1</b> leídas</span><span>·</span><span><b>5</b> no legibles</span><span>·</span><span><b>2</b> de sistema</span><span>·</span><span><b>1</b> sin informar</span></div>
+
+  <div class="table-wrap">
+    <table class="deck" aria-label="Bases de datos agrupadas por instancia">
+      <thead>
+        <tr>
+          <th>Base de datos</th><th>Estado</th><th class="num">Tablas</th><th class="num">Columnas</th><th>Actualizado</th><th class="num">Eventos</th><th>Último evento</th><th style="text-align:right">Acciones</th>
+        </tr>
+      </thead>
+      <tbody>
+                              <tr class="group-row" data-group="g0" role="button" tabindex="0" aria-expanded="true">
+              <td colspan="8">
+                <div class="group">
+                  <span class="chev" aria-hidden="true">▾</span><span class="inst">ZAMO-DEV-02</span>
+                  <span class="info">8 bases · 1 leída · 1 seguimiento</span>
+                  <span class="right"><span><span class="dot bad"></span>sin conexión</span><span>v0.1.43</span></span>
+                </div>
+              </td>
+            </tr>
+          
+          <tr data-group="g0" class="db-row">
+            <td><span class="db-name"><span class="chev">▸</span>Contabilidad</span></td>
+            <td><span class="chip noperm">sin permiso</span></td>
+            <td class="num muted">—</td><td class="num muted">—</td><td class="muted">—</td><td class="num muted">—</td><td class="muted">—</td>
+            <td><div class="actions"><button class="btn small" type="button">Ver eventos</button></div></td>
+          </tr>
+          <tr>
+            <td colspan="8"><div class="hint-cell" style="padding-left:20px">Genera el script de permisos, ejecútalo en SQL Server y después usa «Leer bases ahora».</div><div class="inline-actions" style="padding-left:20px"><button class="btn small" type="button">Script de permisos</button><button class="btn small" type="button">Leer bases ahora</button></div></td>
+          </tr>
+
+          <tr data-group="g0" class="db-row">
+            <td><span class="db-name"><span class="chev">▸</span>Historico2019</span></td>
+            <td><span class="chip offline">fuera de línea</span></td>
+            <td class="num muted">—</td><td class="num muted">—</td><td class="muted">—</td><td class="num muted">—</td><td class="muted">—</td>
+            <td><div class="actions"><button class="btn small" type="button">Ver eventos</button></div></td>
+          </tr>
+
+          <tr data-group="g0" class="db-row">
+            <td><span class="db-name"><span class="chev">▸</span>Nomina</span></td>
+            <td><span class="chip noperm">sin permiso</span></td>
+            <td class="num muted">—</td><td class="num muted">—</td><td class="muted">—</td><td class="num muted">—</td><td class="muted">—</td>
+            <td><div class="actions"><button class="btn small" type="button">Ver eventos</button></div></td>
+          </tr>
+          <tr data-group="g0" class="db-row"><td><span class="db-name"><span class="chev">▸</span>Pruebas</span></td><td><span class="chip offline">error de lectura</span></td><td class="num muted">—</td><td class="num muted">—</td><td class="muted">—</td><td class="num muted">—</td><td class="muted">—</td><td><div class="actions"><button class="btn small" type="button">Ver eventos</button></div></td></tr>
+          <tr data-group="g0" class="db-row"><td><span class="db-name"><span class="chev">▸</span>RRHH</span></td><td><span class="chip noperm">sin permiso</span></td><td class="num muted">—</td><td class="num muted">—</td><td class="muted">—</td><td class="num muted">—</td><td class="muted">—</td><td><div class="actions"><button class="btn small" type="button">Ver eventos</button></div></td></tr>
+          <tr data-group="g0" class="db-row"><td><span class="db-name"><span class="chev">▸</span>master</span></td><td><span class="chip system">sistema</span></td><td class="num muted">—</td><td class="num muted">—</td><td class="muted">—</td><td class="num muted">—</td><td class="muted">—</td><td><div class="actions"><button class="btn small" type="button">Ver eventos</button></div></td></tr>
+          <tr data-group="g0" class="db-row"><td><span class="db-name"><span class="chev">▸</span>msdb</span></td><td><span class="chip system">sistema</span></td><td class="num muted">—</td><td class="num muted">—</td><td class="muted">—</td><td class="num muted">—</td><td class="muted">—</td><td><div class="actions"><button class="btn small" type="button">Ver eventos</button></div></td></tr>
+
+          <tr data-group="g0" class="db-row selected" aria-expanded="true">
+            <td><span class="db-name"><span class="chev">▸</span>Ventas</span></td>
+            <td><span class="chip read">leída</span></td>
+            <td class="num">34</td><td class="num">212</td><td class="muted">hace 12 min</td><td class="num">2</td><td class="muted">hace 3 h</td>
+            <td><div class="actions"><button class="btn small" type="button">Ver eventos</button></div></td>
+          </tr>
+
+          <tr data-group="g0" class="detail-row">
+            <td colspan="8">
+              <div class="detail">
+                <div class="detail-tabs">
+                  <h4>Tablas y procedimientos de Ventas</h4>
+                  <span class="meta">ZAMO-DEV-02 · SQL Server 2022 · 34 tablas</span>
+                  <span class="meta" style="margin-left:auto">categorías auditadas:</span>
+                  <span class="chip" style="color:var(--cat-login);border-color:rgba(124,183,255,.38)">login</span>
+                  <span class="chip" style="color:var(--cat-permission);border-color:rgba(245,194,107,.36)">permisos</span>
+                  <span class="chip" style="color:var(--cat-ddl);border-color:rgba(195,166,255,.38)">ddl</span>
+                  <span class="chip" style="color:var(--cat-dml);border-color:rgba(94,234,212,.35)">dml</span></div>
+
+                <div class="subgrid">
+                  <div>
+                    <div class="box">
+                      <div class="box-head"><h5>Tablas de Ventas</h5><span class="meta muted">34</span>
+                        <span class="right"><label class="f"><input class="input" style="height:24px;min-width:140px" type="search" placeholder="filtrar tablas…" aria-label="Filtrar tablas"></label></span>
+                      </div>
+                      <table aria-label="Tablas de Ventas">
+                        <thead><tr><th>Tabla</th><th class="num">Columnas</th><th>Seguimiento</th><th></th></tr></thead>
+                        <tbody>
+                          <tr><td><span class="obj"><span class="s">dbo.</span>Clientes</span></td><td class="num">12</td><td><span class="chip followed">siguiendo</span> <span class="muted">1,284 eventos 24 h</span></td><td style="text-align:right"><button class="btn small" type="button">Ver eventos</button> <button class="btn small danger" type="button">Dejar</button></td></tr>
+                          <tr><td><span class="obj"><span class="s">dbo.</span>Facturas</span></td><td class="num">9</td><td><span class="chip followed">siguiendo</span> <span class="muted">sin eventos aún</span></td><td style="text-align:right"><button class="btn small" type="button">Ver eventos</button> <button class="btn small danger" type="button">Dejar</button></td></tr>
+                          <tr><td><span class="obj"><span class="s">dbo.</span>Pedidos</span></td><td class="num">14</td><td class="muted">—</td><td style="text-align:right"><button class="btn small" type="button">Seguir</button></td></tr>
+                          <tr><td><span class="obj"><span class="s">dbo.</span>DetallePedido</span></td><td class="num">8</td><td class="muted">—</td><td style="text-align:right"><button class="btn small" type="button">Seguir</button></td></tr>
+                          <tr><td><span class="obj"><span class="s">RRHH.</span>Empleados</span> <span class="chip" style="color:var(--cat-permission);border-color:rgba(245,194,107,.36)">clasificada</span></td><td class="num">18</td><td class="muted">—</td><td style="text-align:right"><button class="btn small" type="button">Seguir</button></td></tr>
+                        </tbody>
+                      </table>
+                      <div class="box-note">Seguir una tabla <b>no crea scripts ni toca la auditoría de SQL Server</b>: muestra sus eventos de la auditoría general. Si falta la categoría <b>dml</b> o <b>ddl</b>, se indica aquí.</div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div class="box" style="border-color:var(--accent-border)">
+                      <div class="box-head"><h5>Procedimientos seguidos</h5><span class="muted">1</span><span class="right"><span class="chip followed">siguiendo</span></span></div>
+                      <div style="padding:8px 10px 0"><span class="obj"><span class="s">dbo.</span>sp_ActualizaVentas</span> <span class="muted">· ejecuciones de la auditoría general</span></div>
+                      <div class="kpis">
+                        <div class="kpi"><div class="v">128</div><div class="l">ejecuciones 24 h</div></div>
+                        <div class="kpi"><div class="v">3 min</div><div class="l">última ejecución</div></div>
+                        <div class="kpi"><div class="v">2</div><div class="l">cuentas</div></div>
+                      </div>
+                      <div class="bars" aria-hidden="true"><i style="height:20%"></i><i style="height:35%"></i><i style="height:18%"></i><i style="height:42%"></i><i style="height:60%"></i><i style="height:38%"></i><i style="height:74%"></i><i class="hot" style="height:100%"></i><i style="height:64%"></i><i style="height:48%"></i><i style="height:55%"></i><i class="hot" style="height:88%"></i><i style="height:40%"></i><i style="height:52%"></i><i style="height:30%"></i><i style="height:46%"></i><i class="hot" style="height:95%"></i><i style="height:58%"></i><i style="height:44%"></i><i style="height:66%"></i><i style="height:50%"></i><i style="height:39%"></i><i style="height:62%"></i><i class="hot" style="height:80%"></i></div>
+                      <div class="bar-cap"><span>hace 24 h</span><span>ejecuciones por hora</span><span>ahora</span></div>
+                      <table aria-label="Últimas ejecuciones">
+                        <tbody>
+                          <tr><td class="muted">hace 3 min</td><td class="obj">Usr_RespotServer</td><td class="muted">Reporting</td><td class="ok">éxito</td></tr>
+                          <tr><td class="muted">hace 9 min</td><td class="obj">Usr_RespotServer</td><td class="muted">Reporting</td><td class="ok">éxito</td></tr>
+                          <tr><td class="muted">hace 16 min</td><td class="obj">CORP\jperez</td><td class="muted">SSMS</td><td class="bad">falló</td></tr>
+                        </tbody>
+                      </table>
+                      <div class="box-head" style="border-top:1px solid var(--border);border-bottom:0">
+                        <div class="actions"><button class="btn small primary" type="button">Ver todos los eventos</button><button class="btn small danger" type="button">Dejar de seguir</button></div>
+                      </div>
+                    </div>
+
+                    <div class="box" style="margin-top:12px">
+                      <div class="box-head"><h5>Seguir un procedimiento</h5></div>
+                      <form class="form-row" aria-label="Seguir un procedimiento almacenado">
+                        <div class="f narrow"><label class="f-label" for="p-schema">Esquema</label><input class="input" id="p-schema" value="dbo"></div>
+                        <div class="f"><label class="f-label" for="p-name">Procedimiento</label><input class="input" id="p-name" placeholder="sp_CierraMes"></div>
+                        <button class="btn primary" type="submit">Seguir</button>
+                      </form>
+                      <div class="box-note">Por su nombre (<span class="obj">esquema.procedimiento</span>). Las ejecuciones (<span class="chip" style="color:var(--cat-dml)">EXECUTE</span>) llegan de la auditoría general; no hay que ejecutar nada en el servidor.</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </td>
+          </tr>
+        
+                              <tr class="group-row" data-group="g1" role="button" tabindex="0" aria-expanded="false">
+              <td colspan="8">
+                <div class="group">
+                  <span class="chev" aria-hidden="true">▸</span><span class="inst">zamo-dev-rh-01</span>
+                  <span class="info">1 base · 1 sin informar</span>
+                  <span class="right"><span><span class="dot warn"></span>sin agente</span><span>sin inventario</span></span>
+                </div>
+              </td>
+            </tr>
+                    <tr class="db-row" data-group="g1" style="display:none"><td><span class="db-name"><span class="chev">▸</span>master</span></td><td><span class="chip unreported">sin informar</span></td><td class="num muted">—</td><td class="num muted">—</td><td class="muted">—</td><td class="num">448</td><td class="muted">hace 2 h</td><td><div class="actions"><button class="btn small" type="button">Ver eventos</button></div></td></tr>
+              </tbody>
+    </table>
+  </div>
+</main>
+
+<footer class="foot">
+  <span><span class="dot ok"></span>conectado · http://127.0.0.1:8080</span>
+  <span style="margin-left:auto">bases de datos · 9 filas · agrupada por instancia</span>
+</footer>
+<script>
+document.querySelectorAll(".group-row").forEach(function(r){
+  function toggle(){var g=r.getAttribute("data-group");var open=r.getAttribute("aria-expanded")!=="true";r.setAttribute("aria-expanded",open);var ch=r.querySelector(".chev");if(ch)ch.textContent=open?"▾":"▸";document.querySelectorAll("[data-group=\""+g+"\"]").forEach(function(el){if(el!==r)el.style.display=open?"":"none";});}
+  r.addEventListener("click",toggle);r.addEventListener("keydown",function(e){if(e.key==="Enter"||e.key===" "){e.preventDefault();toggle();}});
+});
+</script>
+</body>
+</html>

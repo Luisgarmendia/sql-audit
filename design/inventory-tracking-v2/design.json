@@ -1,0 +1,14 @@
+{
+  "title": "Bases de datos agrupada por instancia y seguimiento de procedimientos",
+  "brief": "Bases de datos actual (tabla plana con buscador y estado) agrupada por instancia, con la base expandida mostrando tablas y procedimientos, y seguimiento de procedimientos por su EXECUTE desde la auditoría general.",
+  "feature": "odd/tasks/inventory-tracking-v2.md",
+  "artboards": [
+    {
+      "file": "01-grouped-tree.html",
+      "title": "Tabla agrupada por instancia · Ventas abierta · procedimiento seguido",
+      "tradeoff": "Conserva la tabla, el buscador, los filtros y las columnas de la pantalla actual; solo agrega filas de grupo por instancia y el detalle de la base (tablas + procedimientos).",
+      "width": 1440,
+      "height": 900
+    }
+  ]
+}
