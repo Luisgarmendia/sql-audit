@@ -3,6 +3,7 @@
 
 use serde_json::{json, Value};
 
+use crate::i18n;
 use crate::inputs::{KeyOutcome, MiniField, MiniForm};
 
 pub const MIN_PASSPHRASE_CHARS: usize = 12;
@@ -24,10 +25,10 @@ pub fn wipe(text: &mut String) {
 /// Checks length (>= 12 characters) and that both entries match.
 pub fn validate(passphrase: &str, confirm: &str) -> Result<(), String> {
     if passphrase.chars().count() < MIN_PASSPHRASE_CHARS {
-        return Err(SHORT_MESSAGE.to_string());
+        return Err(i18n::t("backup.short_message").to_string());
     }
     if passphrase != confirm {
-        return Err(MISMATCH_MESSAGE.to_string());
+        return Err(i18n::t("backup.mismatch_message").to_string());
     }
     Ok(())
 }
@@ -40,7 +41,7 @@ pub fn request_body(passphrase: &str) -> Value {
 /// Maps the control plane's 400 to Spanish; any other error stays raw.
 pub fn map_error(message: &str) -> String {
     if message.contains("HTTP 400") && message.contains(SERVER_SHORT) {
-        SHORT_MESSAGE.to_string()
+        i18n::t("backup.short_message").to_string()
     } else {
         message.to_string()
     }
@@ -86,8 +87,8 @@ impl BackupForm {
     pub fn new() -> Self {
         Self {
             form: MiniForm::new(vec![
-                MiniField::text("Contraseña", "").secret(),
-                MiniField::text("Confirmar", "").secret(),
+                MiniField::text(i18n::t("backup.field_passphrase"), "").secret(),
+                MiniField::text(i18n::t("backup.field_confirm"), "").secret(),
             ]),
             error: None,
             locked: false,

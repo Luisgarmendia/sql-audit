@@ -11,6 +11,8 @@ use std::sync::{Mutex, OnceLock};
 
 use chrono::Utc;
 
+use crate::i18n;
+
 pub const LOG_FILE_NAME: &str = "desktop.log";
 pub const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 pub const MAX_LOG_FILES: usize = 3;
@@ -40,7 +42,10 @@ pub fn init() -> PathBuf {
         file: Mutex::new(file),
     };
     let _ = LOGGER.set(logger);
-    info(format!("archivo de log: {}", log_path().display()));
+    info(i18n::t_fmt(
+        "logging.log_file",
+        &[("path", &log_path().display().to_string())],
+    ));
     dir
 }
 
@@ -115,7 +120,7 @@ pub fn data_dir() -> PathBuf {
 pub fn current_user() -> String {
     env_value("USERNAME")
         .or_else(|| env_value("USER"))
-        .unwrap_or_else(|| "desconocido".to_string())
+        .unwrap_or_else(|| i18n::t("logging.unknown_user").to_string())
 }
 
 pub fn info(message: impl AsRef<str>) {
@@ -464,8 +469,8 @@ pub enum LogAction {
 impl LogAction {
     pub fn label(self) -> &'static str {
         match self {
-            LogAction::OpenFolder => "Abrir carpeta de logs",
-            LogAction::OpenFile => "Abrir el log",
+            LogAction::OpenFolder => i18n::t("logging.open_folder"),
+            LogAction::OpenFile => i18n::t("logging.open_file"),
         }
     }
 }
@@ -487,7 +492,12 @@ pub fn open_command(action: LogAction, dir: &Path, file: &Path, os: &str) -> (St
 /// Opens the log folder or file with the desktop shell.
 pub fn open(action: LogAction) -> Result<(), String> {
     let dir = log_dir();
-    fs::create_dir_all(&dir).map_err(|err| format!("no se pudo crear {}: {err}", dir.display()))?;
+    fs::create_dir_all(&dir).map_err(|err| {
+        i18n::t_fmt(
+            "logging.create_dir_failed",
+            &[("path", &dir.display().to_string()), ("err", &err.to_string())],
+        )
+    })?;
     let file = dir.join(LOG_FILE_NAME);
     let action = match action {
         LogAction::OpenFile if !file.exists() => LogAction::OpenFolder,
@@ -511,7 +521,7 @@ pub fn install_panic_hook() {
         } else if let Some(message) = info.payload().downcast_ref::<String>() {
             message.clone()
         } else {
-            "panic sin mensaje".to_string()
+            i18n::t("logging.panic_no_message").to_string()
         };
         let location = info
             .location()
@@ -523,8 +533,11 @@ pub fn install_panic_hook() {
                     location.column()
                 )
             })
-            .unwrap_or_else(|| "ubicación desconocida".to_string());
-        error(format!("panic: {message} en {location}"));
+            .unwrap_or_else(|| i18n::t("logging.panic_unknown_location").to_string());
+        error(i18n::t_fmt(
+            "logging.panic_line",
+            &[("message", &message), ("location", &location)],
+        ));
         previous(info);
     }));
 }

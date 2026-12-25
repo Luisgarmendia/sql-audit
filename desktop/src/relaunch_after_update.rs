@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::i18n;
+
 /// Private flag that switches `sqlaudit-tui` into the hidden helper mode.
 pub const RELAUNCH_FLAG: &str = "--relaunch-after-update";
 /// Helper binary installed next to `sql-audit-desktop.exe`.
@@ -47,13 +49,13 @@ impl RelaunchArgs {
     ) -> Result<Self, String> {
         let desktop_exe = desktop_exe.into();
         if old_pid == 0 {
-            return Err("el PID anterior debe ser mayor que 0".to_string());
+            return Err(i18n::t("relaunch.old_pid_invalid").to_string());
         }
         if desktop_exe.as_os_str().is_empty() || desktop_exe.to_string_lossy().trim().is_empty() {
-            return Err("falta la ruta del ejecutable del escritorio".to_string());
+            return Err(i18n::t("relaunch.desktop_exe_missing").to_string());
         }
         if started_unix_ms == 0 {
-            return Err("la marca de tiempo debe ser mayor que 0".to_string());
+            return Err(i18n::t("relaunch.started_timestamp_invalid").to_string());
         }
         Ok(Self {
             old_pid,
@@ -84,16 +86,17 @@ pub fn parse_helper_args(args: &[String]) -> Result<Option<RelaunchArgs>, String
         return Ok(None);
     }
     if args.len() != 5 {
-        return Err(format!(
-            "{RELAUNCH_FLAG} requiere 3 argumentos: <pid> <exe> <ms>"
+        return Err(i18n::t_fmt(
+            "relaunch.helper_args_usage",
+            &[("flag", RELAUNCH_FLAG)],
         ));
     }
     let old_pid = args[2]
         .parse::<u32>()
-        .map_err(|_| format!("PID inválido: {}", args[2]))?;
+        .map_err(|_| i18n::t_fmt("relaunch.invalid_pid", &[("value", &args[2])]))?;
     let started_unix_ms = args[4]
         .parse::<u64>()
-        .map_err(|_| format!("marca de tiempo inválida: {}", args[4]))?;
+        .map_err(|_| i18n::t_fmt("relaunch.invalid_timestamp", &[("value", &args[4])]))?;
     RelaunchArgs::new(old_pid, PathBuf::from(&args[3]), started_unix_ms).map(Some)
 }
 
@@ -292,9 +295,9 @@ pub fn desktop_trigger(
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .ok_or_else(|| {
-            format!(
-                "el ejecutable actual no tiene carpeta: {}",
-                current_exe.display()
+            i18n::t_fmt(
+                "relaunch.current_exe_no_folder",
+                &[("path", &current_exe.display().to_string())],
             )
         })?;
     let helper = parent.join(HELPER_EXE_NAME);
@@ -324,7 +327,15 @@ pub fn spawn_helper_process(helper: &Path, args: &RelaunchArgs) -> Result<(), St
     helper_command(helper, args)
         .spawn()
         .map(|_| ())
-        .map_err(|error| format!("no se pudo iniciar {}: {error}", helper.display()))
+        .map_err(|error| {
+            i18n::t_fmt(
+                "relaunch.spawn_failed",
+                &[
+                    ("helper", &helper.display().to_string()),
+                    ("error", &error.to_string()),
+                ],
+            )
+        })
 }
 
 /// Computes the trigger and calls `spawn` once. Used by the desktop apply flow
@@ -338,8 +349,8 @@ pub fn trigger_relaunch_helper<F>(
 where
     F: FnOnce(&Path, &RelaunchArgs) -> Result<(), String>,
 {
-    let current_exe =
-        current_exe.ok_or_else(|| "no se pudo determinar el ejecutable actual".to_string())?;
+    let current_exe = current_exe
+        .ok_or_else(|| i18n::t("relaunch.current_exe_unknown").to_string())?;
     let (helper, args) = desktop_trigger(current_exe, old_pid, started_unix_ms)?;
     spawn(&helper, &args)
 }
@@ -390,9 +401,9 @@ fn observe(phase: Phase, args: &RelaunchArgs) -> Observation {
 /// once per call.
 pub fn launch_desktop(exe: &Path) -> Result<(), String> {
     if !exe.is_file() {
-        return Err(format!(
-            "no se encontró el ejecutable del escritorio: {}",
-            exe.display()
+        return Err(i18n::t_fmt(
+            "relaunch.desktop_exe_not_found",
+            &[("path", &exe.display().to_string())],
         ));
     }
     Command::new(exe)
@@ -401,7 +412,12 @@ pub fn launch_desktop(exe: &Path) -> Result<(), String> {
         .stderr(Stdio::null())
         .spawn()
         .map(|_| ())
-        .map_err(|error| format!("no se pudo abrir {}: {error}", exe.display()))
+        .map_err(|error| {
+            i18n::t_fmt(
+                "relaunch.open_failed",
+                &[("path", &exe.display().to_string()), ("error", &error.to_string())],
+            )
+        })
 }
 
 #[cfg(test)]

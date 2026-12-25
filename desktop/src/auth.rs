@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 
 use crate::api::{self, FetchError, TlsConfig};
 use crate::backup::wipe;
+use crate::i18n;
 use crate::inputs::{KeyOutcome, MiniField, MiniForm};
 
 pub const LOGIN_PATH: &str = "/api/auth/login";
@@ -60,8 +61,8 @@ impl Role {
 
     pub fn label(self) -> &'static str {
         match self {
-            Role::Admin => "Administrador",
-            Role::Viewer => "Lector",
+            Role::Admin => i18n::t("auth.role_admin"),
+            Role::Viewer => i18n::t("auth.role_viewer"),
         }
     }
 }
@@ -83,8 +84,8 @@ impl Method {
 
     pub fn label(self) -> &'static str {
         match self {
-            Method::Ldap => "Directorio (LDAP)",
-            Method::AdminToken => "Token de administrador",
+            Method::Ldap => i18n::t("auth.method_ldap"),
+            Method::AdminToken => i18n::t("auth.method_admin_token"),
         }
     }
 }
@@ -120,7 +121,7 @@ impl Session {
         Self {
             user: User {
                 username: "admin".to_string(),
-                display_name: "Administrador".to_string(),
+                display_name: i18n::t("auth.admin_display_name").to_string(),
                 role: Role::Admin,
             },
             method: Method::AdminToken,
@@ -204,17 +205,26 @@ fn parse_expiry(raw: Option<&str>) -> Result<Option<DateTime<Utc>>, String> {
         None => Ok(None),
         Some(raw) => DateTime::parse_from_rfc3339(raw)
             .map(|time| Some(time.with_timezone(&Utc)))
-            .map_err(|err| format!("Fecha de vencimiento no válida ({raw}): {err}")),
+            .map_err(|err| {
+                i18n::t_fmt(
+                    "auth.expiry_invalid",
+                    &[("raw", raw), ("err", &err.to_string())],
+                )
+            }),
     }
 }
 
 /// Parses `POST /api/auth/login`; the token is returned apart from the session
 /// and an empty one is an error.
 pub fn parse_login_response(body: &[u8]) -> Result<(String, Session), String> {
-    let raw: RawLogin = serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de inicio de sesión no válida: {err}"))?;
+    let raw: RawLogin = serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt(
+            "auth.login_response_invalid",
+            &[("err", &err.to_string())],
+        )
+    })?;
     if raw.token.trim().is_empty() {
-        return Err("Respuesta de inicio de sesión sin token".to_string());
+        return Err(i18n::t("auth.login_response_no_token").to_string());
     }
     let session = Session {
         user: raw.user.into_user(),
@@ -226,8 +236,9 @@ pub fn parse_login_response(body: &[u8]) -> Result<(String, Session), String> {
 
 /// Parses `GET /api/auth/me`.
 pub fn parse_me(body: &[u8]) -> Result<Session, String> {
-    let raw: RawMe = serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de sesión no válida: {err}"))?;
+    let raw: RawMe = serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt("auth.me_response_invalid", &[("err", &err.to_string())])
+    })?;
     Ok(Session {
         user: raw.user.into_user(),
         method: Method::parse(&raw.method),
@@ -240,10 +251,10 @@ pub fn parse_me(body: &[u8]) -> Result<Session, String> {
 pub fn login_body(username: &str, password: &str) -> Result<Value, String> {
     let username = username.trim();
     if username.is_empty() {
-        return Err(USERNAME_REQUIRED.to_string());
+        return Err(i18n::t("auth.username_required").to_string());
     }
     if password.is_empty() {
-        return Err(PASSWORD_REQUIRED.to_string());
+        return Err(i18n::t("auth.password_required").to_string());
     }
     Ok(json!({ "username": username, "password": password }))
 }
@@ -261,64 +272,49 @@ pub fn wipe_passwords(body: &mut Value) {
 pub const SERVER_INVALID_CREDENTIALS: &str = "invalid username or password";
 
 /// Server error strings (login, directory settings and test) and their
-/// Spanish text; checked in order against the raw message.
+/// i18n keys; checked in order against the raw message.
 const KNOWN_ERRORS: &[(&str, &str)] = &[
-    ("directory login is not configured", NOT_CONFIGURED),
-    (SERVER_INVALID_CREDENTIALS, INVALID_CREDENTIALS),
-    ("user is not in an allowed group", NOT_IN_GROUP),
-    (
-        "directory unavailable",
-        "El directorio no está disponible: revisa la conexión con el servidor de directorio",
-    ),
-    (
-        "directory is not configured",
-        "El directorio no está configurado: guarda la URL y el DN base antes de probar",
-    ),
+    ("directory login is not configured", "auth.not_configured"),
+    (SERVER_INVALID_CREDENTIALS, "auth.invalid_credentials"),
+    ("user is not in an allowed group", "auth.not_in_group"),
+    ("directory unavailable", "auth.dir_unavailable"),
+    ("directory is not configured", "auth.dir_not_configured"),
     (
         "username and password are required",
-        "Escribe el usuario y la contraseña",
+        "auth.username_password_required",
     ),
     (
         "directory settings storage is not available",
-        "El servidor no puede guardar la configuración del directorio (almacenamiento no disponible)",
+        "auth.dir_storage_unavailable",
     ),
     (
         "bind_password required when url or bind_dn changes",
-        BIND_PASSWORD_REQUIRED,
+        "auth.bind_password_required",
     ),
-    (
-        "url must be ldaps://",
-        "La URL debe ser ldaps://host[:puerto], o ldap://host[:puerto] con StartTLS",
-    ),
-    ("plain ldap:// requires start_tls", crate::ldap::PLAIN_LDAP),
+    ("url must be ldaps://", "auth.url_must_be_ldaps"),
+    ("plain ldap:// requires start_tls", "auth.plain_ldap"),
     (
         "user_filter must contain {username}",
-        "El filtro de usuario debe contener {username}",
+        "auth.user_filter_username",
     ),
     (
         "ca_pem must contain a PEM certificate",
-        "La CA debe contener un certificado en formato PEM",
+        "auth.ca_pem_required",
     ),
     (
         "session_hours must be between 1 and 720",
-        crate::ldap::HOURS_INVALID,
+        "auth.session_hours_invalid",
     ),
     (
         "base_dn is required when enabled",
-        "El DN base es obligatorio para habilitar el directorio",
+        "auth.base_dn_required",
     ),
     (
         "admin_group_dn or viewer_group_dn is required when enabled",
-        "Indica al menos un grupo (administradores o lectores) para habilitar el directorio",
+        "auth.groups_required",
     ),
-    (
-        "invalid JSON body",
-        "Petición no válida: JSON incorrecto o campo desconocido",
-    ),
-    (
-        "request body too large",
-        "La petición es demasiado grande",
-    ),
+    ("invalid JSON body", "auth.invalid_json_body"),
+    ("request body too large", "auth.request_too_large"),
 ];
 
 /// Seconds of the `Retry-After: N` the API layer appends to a 429 message.
@@ -345,28 +341,28 @@ pub fn wait_text(seconds: u64) -> String {
 /// Lockout text, with the wait when the server said how long.
 pub fn locked_out_message(retry_after: Option<u64>) -> String {
     match retry_after {
-        Some(seconds) => format!(
-            "Demasiados intentos fallidos: espera {} antes de volver a intentarlo",
-            wait_text(seconds)
-        ),
-        None => LOCKED_OUT.to_string(),
+        Some(seconds) => {
+            let wait = wait_text(seconds);
+            i18n::t_fmt("auth.locked_out_wait", &[("wait", &wait)])
+        }
+        None => i18n::t("auth.locked_out").to_string(),
     }
 }
 
-/// Spanish text for the API errors the login and directory screens know;
+/// Localized text for the API errors the login and directory screens know;
 /// anything else stays raw.
 pub fn map_error(raw: &str) -> String {
     if raw.contains("HTTP 429") || raw.contains("too many failed login attempts") {
         return locked_out_message(retry_after_seconds(raw));
     }
     if raw.contains("HTTP 403") && raw.contains("forbidden") {
-        return VIEWER_HINT.to_string();
+        return i18n::t("auth.viewer_hint").to_string();
     }
     if let Some((_, detail)) = raw.split_once("directory test failed: ") {
-        return format!("Falló la prueba del directorio: {detail}");
+        return i18n::t_fmt("auth.directory_test_failed", &[("detail", detail)]);
     }
     match KNOWN_ERRORS.iter().find(|(needle, _)| raw.contains(needle)) {
-        Some((_, text)) => (*text).to_string(),
+        Some((_, key)) => i18n::t(key).to_string(),
         None => raw.to_string(),
     }
 }
@@ -387,7 +383,7 @@ pub fn login(
     match result {
         // A 401 on login is always "bad credentials".
         Err(message) if message == api::UNAUTHORIZED_MESSAGE => {
-            Err(INVALID_CREDENTIALS.to_string())
+            Err(i18n::t("auth.invalid_credentials").to_string())
         }
         Err(message) => Err(map_error(&message)),
         Ok(bytes) => parse_login_response(&bytes),
@@ -436,8 +432,8 @@ impl Default for LoginForm {
     fn default() -> Self {
         Self {
             form: MiniForm::new(vec![
-                MiniField::text("Usuario", ""),
-                MiniField::text("Contraseña", "").secret(),
+                MiniField::text(i18n::t("auth.field_username"), ""),
+                MiniField::text(i18n::t("auth.field_password"), "").secret(),
             ]),
             busy: false,
             message: None,

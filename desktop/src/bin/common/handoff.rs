@@ -10,6 +10,8 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use sql_audit_desktop::i18n;
+
 /// The only argument the elevated copy receives.
 pub const FLAG: &str = "--elevated-handoff=";
 const FILE_PREFIX: &str = "sqlaudit-handoff-";
@@ -19,7 +21,8 @@ pub fn encode(args: &[String]) -> Vec<u8> {
 }
 
 pub fn decode(bytes: &[u8]) -> Result<Vec<String>, String> {
-    serde_json::from_slice(bytes).map_err(|e| format!("invalid handoff data: {e}"))
+    serde_json::from_slice(bytes)
+        .map_err(|e| i18n::t_fmt("handoff.invalid_data", &[("error", &e.to_string())]))
 }
 
 /// Quotes one argument per the MSVCRT / `CommandLineToArgvW` rules.
@@ -141,7 +144,7 @@ pub fn write(dir: &Path, args: &[String]) -> io::Result<PathBuf> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let mut last = io::Error::other("no handoff file name available");
+    let mut last = io::Error::other(i18n::t("handoff.no_filename"));
     for attempt in 0..16u32 {
         let name = format!(
             "{FILE_PREFIX}{}-{nanos:x}-{attempt}.json",
@@ -178,9 +181,9 @@ const ATTR_REPARSE_POINT: u32 = 0x400;
 #[cfg_attr(not(windows), allow(dead_code))]
 fn reject_attrs(attrs: u32) -> Result<(), &'static str> {
     if attrs & ATTR_REPARSE_POINT != 0 {
-        Err("handoff path is a reparse point")
+        Err(i18n::t("handoff.reparse_point"))
     } else if attrs & ATTR_DIRECTORY != 0 {
-        Err("handoff path is a directory")
+        Err(i18n::t("handoff.is_directory"))
     } else {
         Ok(())
     }
@@ -400,7 +403,7 @@ fn read_and_delete(path: &Path) -> (io::Result<Vec<u8>>, io::Result<()>) {
         Ok(_) => (
             Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "handoff path is not a regular file",
+                i18n::t("handoff.not_regular_file"),
             )),
             Ok(()),
         ),
@@ -453,12 +456,19 @@ fn delete_owned_file(path: &Path) {
 /// points and directories are rejected without being followed.
 pub fn take(path: &Path) -> Result<Vec<String>, String> {
     if !is_handoff_file(path) {
-        return Err(format!("not a handoff file: {}", path.display()));
+        return Err(i18n::t_fmt(
+            "handoff.not_handoff_file",
+            &[("path", &path.display().to_string())],
+        ));
     }
     let (read, removed) = read_and_delete(path);
-    let bytes = read.map_err(|e| format!("cannot read handoff file: {e}"))?;
+    let bytes = read.map_err(|e| {
+        i18n::t_fmt("handoff.read_failed", &[("error", &e.to_string())])
+    })?;
     let args = decode(&bytes)?;
-    removed.map_err(|e| format!("cannot delete handoff file: {e}"))?;
+    removed.map_err(|e| {
+        i18n::t_fmt("handoff.delete_failed", &[("error", &e.to_string())])
+    })?;
     Ok(args)
 }
 

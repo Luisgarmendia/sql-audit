@@ -16,6 +16,7 @@ use crate::alerts::{parse_templates, AlarmTemplate, RuleConditions};
 use ureq::rustls;
 
 use crate::format;
+use crate::i18n;
 use crate::logging;
 
 pub const DEFAULT_API_BASE: &str = "http://127.0.0.1:8080";
@@ -53,11 +54,11 @@ impl RangePreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            RangePreset::All => "Todo el tiempo",
-            RangePreset::Last15m => "Últimos 15 minutos",
-            RangePreset::Last1h => "Última hora",
-            RangePreset::Last24h => "Últimas 24 horas",
-            RangePreset::Last7d => "Últimos 7 días",
+            RangePreset::All => i18n::t("api.range_all"),
+            RangePreset::Last15m => i18n::t("api.range_last_15m"),
+            RangePreset::Last1h => i18n::t("api.range_last_1h"),
+            RangePreset::Last24h => i18n::t("api.range_last_24h"),
+            RangePreset::Last7d => i18n::t("api.range_last_7d"),
         }
     }
 
@@ -120,18 +121,18 @@ impl PreviewRange {
             PreviewRange::Last24h => "24 h",
             PreviewRange::Last7d => "7 d",
             PreviewRange::Last30d => "30 d",
-            PreviewRange::All => "Todo",
+            PreviewRange::All => i18n::t("api.range_all_short"),
         }
     }
 
-    /// Human-readable window for the preview headline ("en …").
+    /// Human-readable window for the preview headline ("in …").
     pub fn window_label(self) -> &'static str {
         match self {
-            PreviewRange::Last1h => "la última hora",
-            PreviewRange::Last24h => "las últimas 24 h",
-            PreviewRange::Last7d => "los últimos 7 días",
-            PreviewRange::Last30d => "los últimos 30 días",
-            PreviewRange::All => "todo el tiempo",
+            PreviewRange::Last1h => i18n::t("api.preview_window_1h"),
+            PreviewRange::Last24h => i18n::t("api.preview_window_24h"),
+            PreviewRange::Last7d => i18n::t("api.preview_window_7d"),
+            PreviewRange::Last30d => i18n::t("api.preview_window_30d"),
+            PreviewRange::All => i18n::t("api.preview_window_all"),
         }
     }
 
@@ -736,7 +737,7 @@ impl TableRange {
             TableRange::Last24h => "24h",
             TableRange::Last7d => "7d",
             TableRange::Last30d => "30d",
-            TableRange::All => "Todo",
+            TableRange::All => i18n::t("api.range_all_short"),
         }
     }
 
@@ -897,13 +898,9 @@ impl Agent {
 /// message; empty for codes without one.
 pub fn health_reason_fallback(code: &str) -> &'static str {
     match code {
-        "exclusions_degraded" => {
-            "reglas de exclusión reducidas; se reintentará aplicar el conjunto completo"
-        }
-        "coverage_at_risk" => "cobertura de auditoría en riesgo: el agente va retrasado",
-        "coverage_exceeded" => {
-            "cobertura de auditoría superada: el agente puede estar perdiendo eventos"
-        }
+        "exclusions_degraded" => i18n::t("api.health_exclusions_degraded"),
+        "coverage_at_risk" => i18n::t("api.health_coverage_at_risk"),
+        "coverage_exceeded" => i18n::t("api.health_coverage_exceeded"),
         _ => "",
     }
 }
@@ -930,8 +927,8 @@ pub fn optional_version_label(version: Option<&str>) -> Option<String> {
 
 pub fn control_plane_version_line(version: Option<&str>) -> String {
     match optional_version_label(version) {
-        Some(label) => format!("plano de control {label}"),
-        None => "versión del plano de control desconocida".to_string(),
+        Some(label) => i18n::t_fmt("api.control_plane_version", &[("version", &label)]),
+        None => i18n::t("api.control_plane_version_unknown").to_string(),
     }
 }
 
@@ -941,8 +938,11 @@ pub fn update_badge(agent: &Agent) -> Option<String> {
         return None;
     }
     match optional_version_label(agent.latest_version.as_deref()) {
-        Some(latest) => Some(format!("actualización disponible → {latest}")),
-        None => Some("actualización disponible".to_string()),
+        Some(latest) => Some(i18n::t_fmt(
+            "api.update_available_with_version",
+            &[("version", &latest)],
+        )),
+        None => Some(i18n::t("api.update_available").to_string()),
     }
 }
 
@@ -1016,9 +1016,9 @@ impl UpdateStatus {
         let last = self.last_apply.as_ref().filter(|l| l.result == "failed")?;
         let reason = last.error.trim();
         Some(if reason.is_empty() {
-            "última instalación falló".to_string()
+            i18n::t("api.last_apply_failed").to_string()
         } else {
-            format!("última instalación falló: {reason}")
+            i18n::t_fmt("api.last_apply_failed_reason", &[("reason", reason)])
         })
     }
 
@@ -1054,8 +1054,12 @@ impl UpdateStatus {
 
     /// Compact sidebar notice, only while an update is offered.
     pub fn sidebar_notice(&self) -> Option<String> {
-        self.offered_latest()
-            .map(|latest| format!("Actualización disponible → {}", version_label(latest)))
+        self.offered_latest().map(|latest| {
+            i18n::t_fmt(
+                "api.sidebar_update_available",
+                &[("version", &version_label(latest))],
+            )
+        })
     }
 
     /// `checked_at` line: an explicit never-checked state, else the age and
@@ -1063,15 +1067,16 @@ impl UpdateStatus {
     pub fn checked_label(&self, now: DateTime<Utc>) -> String {
         let checked = self.checked_at.trim();
         if checked.is_empty() {
-            return "sin comprobar todavía".to_string();
+            return i18n::t("api.checked_never").to_string();
         }
         if crate::format::parse_time(checked).is_none() {
-            return format!("comprobado {checked}");
+            return i18n::t_fmt("api.checked_raw", &[("checked", checked)]);
         }
-        format!(
-            "comprobado {} · {}",
-            crate::format::format_relative(checked, now),
-            crate::format::format_exact(checked)
+        let relative = crate::format::format_relative(checked, now);
+        let exact = crate::format::format_exact(checked);
+        i18n::t_fmt(
+            "api.checked_at",
+            &[("relative", &relative), ("exact", &exact)],
         )
     }
 }
@@ -1105,9 +1110,12 @@ pub fn check_update_status(
 
 pub const UPDATE_INSTALLER_PATH: &str = "/api/update/installer";
 
+#[allow(dead_code)]
 const INSTALLER_FORBIDDEN: &str =
     "No tienes permiso para descargar el instalador (requiere rol Administrador)";
+#[allow(dead_code)]
 const INSTALLER_NOT_OFFERED: &str = "El plano de control no ofrece el instalador de actualización";
+#[allow(dead_code)]
 const INSTALLER_UPSTREAM: &str = "No se pudo obtener el instalador del servidor de actualizaciones";
 
 /// Installer bytes plus the raw `Content-Disposition` of the response.
@@ -1135,16 +1143,18 @@ pub fn fetch_platform_installer(
     )
     .map_err(|message| {
         let message = platform_installer_error(&message.message);
-        logging::error(format!(
-            "instalador de actualización: {}",
-            logging::short_error(&message, 300)
+        logging::error(i18n::t_fmt(
+            "api.log_installer_error",
+            &[("message", &logging::short_error(&message, 300))],
         ));
         message
     })?;
-    logging::info(format!(
-        "instalador de actualización: HTTP {} · {} bytes",
-        response.status,
-        response.bytes.len()
+    logging::info(i18n::t_fmt(
+        "api.log_installer_info",
+        &[
+            ("status", &response.status.to_string()),
+            ("bytes", &response.bytes.len().to_string()),
+        ],
     ));
     Ok(PlatformInstaller {
         bytes: response.bytes,
@@ -1166,15 +1176,18 @@ pub fn platform_installer_filename(disposition: Option<&str>, latest_version: &s
     }
 }
 
-/// Spanish text for the installer endpoint's known failures; anything else
-/// (an unreachable host is already Spanish) stays raw.
+/// Localized text for the installer endpoint's known failures; anything else
+/// (an unreachable host is already localized) stays raw.
 pub fn platform_installer_error(message: &str) -> String {
-    if message.contains("HTTP 403") || message == crate::auth::VIEWER_HINT {
-        INSTALLER_FORBIDDEN.to_string()
+    if message.contains("HTTP 403")
+        || message == crate::auth::VIEWER_HINT
+        || message == i18n::t("auth.viewer_hint")
+    {
+        i18n::t("api.installer_forbidden").to_string()
     } else if message.contains("HTTP 404") {
-        INSTALLER_NOT_OFFERED.to_string()
+        i18n::t("api.installer_not_offered").to_string()
     } else if message.contains("HTTP 502") {
-        INSTALLER_UPSTREAM.to_string()
+        i18n::t("api.installer_upstream").to_string()
     } else {
         message.to_string()
     }
@@ -1205,8 +1218,12 @@ pub fn apply_update(base: &str, token: &str, tls: &TlsConfig) -> Result<UpdateAp
         None,
         UPDATE_APPLY_TIMEOUT,
     )?;
-    serde_json::from_slice(&body)
-        .map_err(|err| format!("Respuesta no válida del plano de control en {base}: {err}"))
+    serde_json::from_slice(&body).map_err(|err| {
+        i18n::t_fmt(
+            "api.invalid_response_base",
+            &[("base", base), ("err", &err.to_string())],
+        )
+    })
 }
 
 /// `POST /api/agents/{id}/update`: the control plane recorded the target the
@@ -1238,8 +1255,12 @@ pub fn update_agent(
         None,
         ACTION_TIMEOUT,
     )?;
-    serde_json::from_slice(&body)
-        .map_err(|err| format!("Respuesta no válida del plano de control en {base}: {err}"))
+    serde_json::from_slice(&body).map_err(|err| {
+        i18n::t_fmt(
+            "api.invalid_response_base",
+            &[("base", base), ("err", &err.to_string())],
+        )
+    })
 }
 
 /// Whether one remote action can be ordered now, and why not.
@@ -1329,8 +1350,13 @@ pub fn request_agent_order(
         Some(&json!({ "action": action })),
         ACTION_TIMEOUT,
     )?;
-    serde_json::from_slice(&body)
-        .map_err(|err| format!("Respuesta no válida del plano de control en {base}: {err}").into())
+    serde_json::from_slice(&body).map_err(|err| {
+        i18n::t_fmt(
+            "api.invalid_response_base",
+            &[("base", base), ("err", &err.to_string())],
+        )
+        .into()
+    })
 }
 
 /// Event filter of an alarm rule: a JSON object. It keeps every key it was
@@ -1384,7 +1410,7 @@ impl RuleFilter {
             }
         }
         if parts.is_empty() {
-            "cualquier evento".to_string()
+            i18n::t("api.any_event").to_string()
         } else {
             parts.join(" · ")
         }
@@ -1399,12 +1425,17 @@ fn filter_summary_part(key: &str, value: &Value) -> Option<String> {
                 return None;
             }
             Some(match key {
-                "instance" => format!("instancia={text}"),
-                "database" => format!("bd={text}"),
+                "instance" => i18n::t_fmt("api.summary_instance", &[("value", text)]),
+                "database" => i18n::t_fmt("api.summary_database", &[("value", text)]),
                 _ => text.to_string(),
             })
         }
-        Value::Bool(success) => Some(if *success { "éxito" } else { "fallido" }.to_string()),
+        Value::Bool(success) => Some(if *success {
+            i18n::t("api.summary_success")
+        } else {
+            i18n::t("api.summary_failed")
+        }
+        .to_string()),
         Value::Object(_) => Some(format!(
             "{} {}",
             filter_key_label(key),
@@ -1415,7 +1446,11 @@ fn filter_summary_part(key: &str, value: &Value) -> Option<String> {
             if parts.is_empty() {
                 None
             } else {
-                Some(format!("{} {}", filter_key_label(key), parts.join(" y ")))
+                Some(format!(
+                    "{} {}",
+                    filter_key_label(key),
+                    parts.join(i18n::t("api.and_separator"))
+                ))
             }
         }
         _ => None,
@@ -1423,10 +1458,18 @@ fn filter_summary_part(key: &str, value: &Value) -> Option<String> {
 }
 
 fn filter_key_label(key: &str) -> &str {
-    RULE_FILTER_KEYS
-        .iter()
-        .find(|(name, _)| *name == key)
-        .map_or(key, |(_, label)| label)
+    match key {
+        "object" => i18n::t("api.filter_key_object"),
+        "application" => i18n::t("api.filter_key_application"),
+        "principal" => i18n::t("api.filter_key_principal"),
+        "action" => i18n::t("api.filter_key_action"),
+        "category" => i18n::t("api.filter_key_category"),
+        "database" => i18n::t("api.filter_key_database"),
+        "instance" => i18n::t("api.filter_key_instance"),
+        "client_host" => i18n::t("api.filter_key_client_host"),
+        "statement" => i18n::t("api.filter_key_statement"),
+        _ => key,
+    }
 }
 
 /// One operator object of a text filter value, e.g. `contains DROP`.
@@ -1516,18 +1559,18 @@ impl FilterOperator {
 
     pub fn label(self) -> &'static str {
         match self {
-            FilterOperator::None => "sin filtro",
-            FilterOperator::Eq => "igual",
-            FilterOperator::Contains => "contiene",
-            FilterOperator::Prefix => "empieza con",
-            FilterOperator::Suffix => "termina con",
-            FilterOperator::Ne => "distinto",
-            FilterOperator::NotContains => "no contiene",
-            FilterOperator::NotPrefix => "no empieza con",
-            FilterOperator::NotSuffix => "no termina con",
-            FilterOperator::In => "en lista",
-            FilterOperator::NotIn => "no en lista",
-            FilterOperator::ContainsAny => "contiene alguno de",
+            FilterOperator::None => i18n::t("api.operator_none"),
+            FilterOperator::Eq => i18n::t("api.operator_eq"),
+            FilterOperator::Contains => i18n::t("api.operator_contains"),
+            FilterOperator::Prefix => i18n::t("api.operator_prefix"),
+            FilterOperator::Suffix => i18n::t("api.operator_suffix"),
+            FilterOperator::Ne => i18n::t("api.operator_not_equal"),
+            FilterOperator::NotContains => i18n::t("api.operator_not_contains"),
+            FilterOperator::NotPrefix => i18n::t("api.operator_not_prefix"),
+            FilterOperator::NotSuffix => i18n::t("api.operator_not_suffix"),
+            FilterOperator::In => i18n::t("api.operator_in"),
+            FilterOperator::NotIn => i18n::t("api.operator_not_in"),
+            FilterOperator::ContainsAny => i18n::t("api.operator_contains_any"),
         }
     }
 
@@ -1734,7 +1777,8 @@ impl RuleFilterForm {
     /// the preserved keys back in.
     pub fn to_filter(&self) -> Result<Value, String> {
         let mut map = self.preserved.clone();
-        for (index, (name, label)) in RULE_FILTER_KEYS.iter().enumerate() {
+        for (index, (name, _)) in RULE_FILTER_KEYS.iter().enumerate() {
+            let label = filter_key_label(name);
             let conditions = self.conditions(index);
             if let Some((loaded, stored)) = &self.loaded[index] {
                 if *loaded == conditions {
@@ -1743,30 +1787,35 @@ impl RuleFilterForm {
                 }
             }
             if !conditions.is_empty() && self.preserved.contains_key(*name) {
-                return Err(format!(
-                    "El filtro «{label}» ya tiene una condición que este formulario no muestra; no se puede cambiar aquí"
+                return Err(i18n::t_fmt(
+                    "api.filter_preserved_conflict",
+                    &[("label", label)],
                 ));
             }
             if conditions.is_empty() {
                 if self.array[index] {
-                    return Err(format!(
-                        "El filtro «{label}» necesita al menos una condición"
+                    return Err(i18n::t_fmt(
+                        "api.filter_condition_required",
+                        &[("label", label)],
                     ));
                 }
                 continue;
             }
             if conditions.len() > FILTER_CONDITIONS_LIMIT {
-                return Err(format!(
-                    "El filtro «{label}» admite como máximo {FILTER_CONDITIONS_LIMIT} condiciones"
+                let limit = FILTER_CONDITIONS_LIMIT.to_string();
+                return Err(i18n::t_fmt(
+                    "api.filter_max_conditions",
+                    &[("label", label), ("limit", &limit)],
                 ));
             }
             let mut seen: Vec<FilterOperator> = Vec::new();
             let mut objects = Vec::new();
             for condition in &conditions {
                 if seen.contains(&condition.operator) {
-                    return Err(format!(
-                        "El filtro «{label}» repite el operador «{}»",
-                        condition.operator.label()
+                    let operator = condition.operator.label();
+                    return Err(i18n::t_fmt(
+                        "api.filter_duplicate_operator",
+                        &[("label", label), ("operator", operator)],
                     ));
                 }
                 seen.push(condition.operator);
@@ -1855,7 +1904,7 @@ fn condition_value(condition: &FilterCondition, label: &str) -> Result<Value, St
 fn required_filter_value(value: &str, label: &str) -> Result<String, String> {
     let value = value.trim();
     if value.is_empty() {
-        Err(format!("El filtro «{label}» necesita un valor"))
+        Err(i18n::t_fmt("api.filter_value_required", &[("label", label)]))
     } else {
         Ok(value.to_string())
     }
@@ -1869,13 +1918,16 @@ fn list_values(value: &str, label: &str) -> Result<Vec<String>, String> {
         .map(str::to_string)
         .collect();
     if values.is_empty() {
-        return Err(format!(
-            "El filtro «{label}» necesita al menos un valor en la lista"
+        return Err(i18n::t_fmt(
+            "api.filter_list_required",
+            &[("label", label)],
         ));
     }
     if values.len() > FILTER_IN_LIMIT {
-        return Err(format!(
-            "El filtro «{label}» admite como máximo {FILTER_IN_LIMIT} valores"
+        let limit = FILTER_IN_LIMIT.to_string();
+        return Err(i18n::t_fmt(
+            "api.filter_max_values",
+            &[("label", label), ("limit", &limit)],
         ));
     }
     Ok(values)
@@ -2113,23 +2165,33 @@ pub fn event_detail_path(id: &str) -> String {
 }
 
 pub fn parse_event_detail(body: &[u8]) -> Result<EventDetail, String> {
-    serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de detalle de evento no válida: {err}"))
+    serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt("api.invalid_event_detail", &[("err", &err.to_string())])
+    })
 }
 
 pub fn parse_incident_detail(body: &[u8]) -> Result<IncidentDetail, String> {
-    serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de detalle de incidencia no válida: {err}"))
+    serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt("api.invalid_incident_detail", &[("err", &err.to_string())])
+    })
 }
 
 pub fn parse_incident_breakdown(body: &[u8]) -> Result<IncidentBreakdown, String> {
-    serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de desglose de incidencia no válida: {err}"))
+    serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt(
+            "api.invalid_incident_breakdown",
+            &[("err", &err.to_string())],
+        )
+    })
 }
 
 pub fn parse_incident_events(body: &[u8]) -> Result<EventsResponse, String> {
-    serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de eventos relacionados no válida: {err}"))
+    serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt(
+            "api.invalid_incident_events",
+            &[("err", &err.to_string())],
+        )
+    })
 }
 
 pub const INCIDENT_EVENTS_PAGE: usize = 50;
@@ -2161,12 +2223,11 @@ pub fn incident_events_path(id: &str, offset: usize, csv: bool) -> String {
 pub fn validate_incident_note(text: &str) -> Result<String, String> {
     let text = text.trim();
     if text.is_empty() {
-        return Err("La nota no puede estar vacía".to_string());
+        return Err(i18n::t("api.note_empty").to_string());
     }
     if text.chars().count() > MAX_INCIDENT_NOTE_CHARS {
-        return Err(format!(
-            "La nota no puede superar {MAX_INCIDENT_NOTE_CHARS} caracteres"
-        ));
+        let limit = MAX_INCIDENT_NOTE_CHARS.to_string();
+        return Err(i18n::t_fmt("api.note_too_long", &[("limit", &limit)]));
     }
     Ok(text.to_string())
 }
@@ -2197,11 +2258,11 @@ impl IncidentStatus {
 
     pub fn label(self) -> &'static str {
         match self {
-            IncidentStatus::Active => "abiertas + reconocidas",
-            IncidentStatus::Open => "abiertas",
-            IncidentStatus::Ack => "reconocidas",
-            IncidentStatus::Resolved => "resueltas",
-            IncidentStatus::All => "todas",
+            IncidentStatus::Active => i18n::t("api.incident_status_active"),
+            IncidentStatus::Open => i18n::t("api.incident_status_open"),
+            IncidentStatus::Ack => i18n::t("api.incident_status_ack"),
+            IncidentStatus::Resolved => i18n::t("api.incident_status_resolved"),
+            IncidentStatus::All => i18n::t("api.incident_status_all"),
         }
     }
 
@@ -2319,23 +2380,23 @@ impl DashRange {
         }
     }
 
-    /// Compact range button label (`24h`, `7d`, `30d`, `Todo`).
+    /// Compact range button label (`24h`, `7d`, `30d`, `All`).
     pub fn label(self) -> &'static str {
         match self {
             DashRange::Last24h => "24h",
             DashRange::Last7d => "7d",
             DashRange::Last30d => "30d",
-            DashRange::All => "Todo",
+            DashRange::All => i18n::t("api.range_all_short"),
         }
     }
 
-    /// Header and empty-state window label (`últimas 24 h`, ..., `todo el tiempo`).
+    /// Header and empty-state window label (`last 24 h`, ..., `all time`).
     pub fn window_label(self) -> &'static str {
         match self {
-            DashRange::Last24h => "últimas 24 h",
-            DashRange::Last7d => "últimos 7 d",
-            DashRange::Last30d => "últimos 30 d",
-            DashRange::All => "todo el tiempo",
+            DashRange::Last24h => i18n::t("api.window_24h"),
+            DashRange::Last7d => i18n::t("api.window_7d"),
+            DashRange::Last30d => i18n::t("api.window_30d"),
+            DashRange::All => i18n::t("api.window_all"),
         }
     }
 
@@ -2689,8 +2750,8 @@ impl DashboardDelta {
             DeltaTrend::Up => format!("↑ +{} %", self.percent.unwrap_or(0)),
             DeltaTrend::Down => format!("↓ {} %", self.percent.unwrap_or(0)),
             DeltaTrend::Flat => "→ 0 %".to_string(),
-            DeltaTrend::NoPrevious => "→ sin comparación".to_string(),
-            DeltaTrend::NoBase => "→ sin base".to_string(),
+            DeltaTrend::NoPrevious => i18n::t("api.delta_no_previous").to_string(),
+            DeltaTrend::NoBase => i18n::t("api.delta_no_base").to_string(),
         }
     }
 }
@@ -3093,12 +3154,15 @@ pub struct TlsConfig {
 impl TlsConfig {
     /// Loads a PEM bundle of extra trusted roots. Errors name the bad path.
     pub fn from_ca_file(path: &str) -> Result<Self, String> {
-        let pem = std::fs::read(path)
-            .map_err(|err| format!("no se pudo cargar el certificado CA {path}: {err}"))?;
-        let certs = parse_ca_pem(&pem)
-            .map_err(|err| format!("no se pudo cargar el certificado CA {path}: {err}"))?;
-        let config = build_custom_tls_config(certs)
-            .map_err(|err| format!("no se pudo cargar el certificado CA {path}: {err}"))?;
+        let load_error = |err: &dyn std::fmt::Display| {
+            i18n::t_fmt(
+                "api.ca_file_load_failed",
+                &[("path", path), ("err", &err.to_string())],
+            )
+        };
+        let pem = std::fs::read(path).map_err(|err| load_error(&err))?;
+        let certs = parse_ca_pem(&pem).map_err(|err| load_error(&err))?;
+        let config = build_custom_tls_config(certs).map_err(|err| load_error(&err))?;
         Ok(Self {
             custom: Some(config),
             insecure: false,
@@ -3195,10 +3259,12 @@ fn parse_ca_pem(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, String> {
     let mut reader = BufReader::new(pem);
     let mut certs = Vec::new();
     for item in rustls_pemfile::certs(&mut reader) {
-        certs.push(item.map_err(|err| format!("PEM no válido: {err}"))?);
+        certs.push(item.map_err(|err| {
+            i18n::t_fmt("api.invalid_pem", &[("err", &err.to_string())])
+        })?);
     }
     if certs.is_empty() {
-        return Err("no se encontraron certificados PEM".to_string());
+        return Err(i18n::t("api.no_pem_certs").to_string());
     }
     Ok(certs)
 }
@@ -3220,14 +3286,16 @@ fn build_custom_tls_config(
     let (valid, invalid) = roots.add_parsable_certificates(certs);
     if valid == 0 {
         return Err(if invalid > 0 {
-            "no hay certificados CA válidos en el archivo PEM".to_string()
+            i18n::t("api.no_valid_ca_certs").to_string()
         } else {
-            "no se encontraron certificados PEM".to_string()
+            i18n::t("api.no_pem_certs").to_string()
         });
     }
     let config = rustls::ClientConfig::builder_with_provider(ring_crypto_provider().into())
         .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
-        .map_err(|err| format!("configuración TLS no válida: {err}"))?
+        .map_err(|err| {
+            i18n::t_fmt("api.invalid_tls_config", &[("err", &err.to_string())])
+        })?
         .with_root_certificates(roots)
         .with_no_client_auth();
     Ok(Arc::new(config))
@@ -3291,14 +3359,22 @@ pub fn row_counts_put_body(instance_id: &str, database_name: &str, enabled: bool
 }
 
 pub fn parse_row_counts(body: &[u8]) -> Result<Vec<RowCountDatabase>, String> {
-    let response: RowCountsResponse = serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de filas y duración no válida: {err}"))?;
+    let response: RowCountsResponse = serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt(
+            "api.invalid_row_counts",
+            &[("err", &err.to_string())],
+        )
+    })?;
     Ok(response.items)
 }
 
 pub fn parse_row_counts_put(body: &[u8]) -> Result<RowCountPutResponse, String> {
-    serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de filas y duración no válida: {err}"))
+    serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt(
+            "api.invalid_row_counts",
+            &[("err", &err.to_string())],
+        )
+    })
 }
 
 pub fn incidents_path(rule_id: Option<&str>, status: &str) -> String {
@@ -3376,8 +3452,9 @@ pub fn timeline_path(query: &TimelineQuery) -> String {
 }
 
 pub fn parse_timeline(body: &[u8]) -> Result<TimelineResponse, String> {
-    serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de línea de tiempo no válida: {err}"))
+    serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt("api.invalid_timeline", &[("err", &err.to_string())])
+    })
 }
 
 pub fn fetch_timeline(
@@ -3511,9 +3588,7 @@ pub fn database_names_for(databases: &[Database], instance: Option<&str>) -> Vec
 }
 
 pub fn unreachable_message(base: &str) -> String {
-    format!(
-        "El plano de control no está accesible en {base} — en este host inicia el servicio: sc start SqlAuditPlatformControl"
-    )
+    i18n::t_fmt("api.unreachable", &[("base", base)])
 }
 
 /// The `error` text of a JSON error body, else the trimmed body.
@@ -3599,16 +3674,19 @@ fn http_error_message(code: u16, path: &str, body: &str, retry_after: Option<&st
     }
     if code == 403 && detail == "forbidden" {
         // The viewer role hit a mutating or secret-revealing endpoint.
-        return crate::auth::VIEWER_HINT.to_string();
+        return i18n::t("auth.viewer_hint").to_string();
     }
     if detail.is_empty() {
-        format!("El plano de control devolvió HTTP {code} para {path}")
+        i18n::t_fmt("api.http_error", &[("code", &code.to_string()), ("path", path)])
     } else {
-        format!("El plano de control devolvió HTTP {code} para {path}: {detail}")
+        i18n::t_fmt(
+            "api.http_error_detail",
+            &[("code", &code.to_string()), ("path", path), ("detail", &detail)],
+        )
     }
 }
 
-/// "en uso por…" text of a 409 on deleting a channel that rules or the
+/// "in use by…" text of a 409 on deleting a channel that rules or the
 /// health notifications still use (`used_by` of the answer).
 fn used_by_message(body: &str) -> Option<String> {
     let value: Value = serde_json::from_str(body).ok()?;
@@ -3620,21 +3698,21 @@ fn used_by_message(body: &str) -> Option<String> {
             "rule" => {
                 let name = item.get("name").and_then(Value::as_str).unwrap_or("");
                 Some(if name.is_empty() {
-                    "regla".to_string()
+                    i18n::t("api.used_by_rule").to_string()
                 } else {
-                    format!("regla «{name}»")
+                    i18n::t_fmt("api.used_by_rule_named", &[("name", name)])
                 })
             }
-            "health" => Some("salud de la auditoría".to_string()),
+            "health" => Some(i18n::t("api.used_by_health").to_string()),
             _ => None,
         })
         .collect();
     if parts.is_empty() {
         return None;
     }
-    Some(format!(
-        "El canal está en uso por: {}. Quítalo de ahí antes de eliminarlo.",
-        parts.join(", ")
+    Some(i18n::t_fmt(
+        "api.channel_in_use",
+        &[("items", &parts.join(", "))],
     ))
 }
 
@@ -3662,18 +3740,27 @@ fn request_json<T: DeserializeOwned>(
         .set("Authorization", &format!("Bearer {token}"));
     match request.call() {
         Ok(response) => response.into_json::<T>().map_err(|err| {
-            let message = format!("Respuesta no válida del plano de control en {base}: {err}");
-            logging::error(format!(
-                "API {method} {} -> respuesta no válida: {}",
-                logging::redact_path(path),
-                logging::short_error(&message, 300)
+            let message = i18n::t_fmt(
+                "api.invalid_response_base",
+                &[("base", base), ("err", &err.to_string())],
+            );
+            let shown_path = logging::redact_path(path);
+            let short = logging::short_error(&message, 300);
+            logging::error(i18n::t_fmt(
+                "api.log_invalid_response",
+                &[
+                    ("method", method),
+                    ("path", &shown_path),
+                    ("error", &short),
+                ],
             ));
             (FetchError::Other(message), None)
         }),
         Err(ureq::Error::Status(401, _)) => {
-            logging::error(format!(
-                "API {method} {} -> HTTP 401: no autorizado",
-                logging::redact_path(path)
+            let shown_path = logging::redact_path(path);
+            logging::error(i18n::t_fmt(
+                "api.log_unauthorized",
+                &[("method", method), ("path", &shown_path)],
             ));
             Err((FetchError::Unauthorized, Some(401)))
         }
@@ -3685,19 +3772,31 @@ fn request_json<T: DeserializeOwned>(
                 &response.into_string().unwrap_or_default(),
                 retry_after.as_deref(),
             );
-            logging::error(format!(
-                "API {method} {} -> HTTP {code}: {}",
-                logging::redact_path(path),
-                logging::short_error(&message, 300)
+            let shown_path = logging::redact_path(path);
+            let short = logging::short_error(&message, 300);
+            let code_text = code.to_string();
+            logging::error(i18n::t_fmt(
+                "api.log_http_error",
+                &[
+                    ("method", method),
+                    ("path", &shown_path),
+                    ("code", &code_text),
+                    ("error", &short),
+                ],
             ));
             Err((FetchError::Other(message), Some(code)))
         }
         Err(_) => {
             let message = unreachable_message(base);
-            logging::error(format!(
-                "API {method} {} -> sin conexión: {}",
-                logging::redact_path(path),
-                logging::short_error(&message, 300)
+            let shown_path = logging::redact_path(path);
+            let short = logging::short_error(&message, 300);
+            logging::error(i18n::t_fmt(
+                "api.log_offline",
+                &[
+                    ("method", method),
+                    ("path", &shown_path),
+                    ("error", &short),
+                ],
             ));
             Err((FetchError::Other(message), None))
         }
@@ -3865,23 +3964,36 @@ pub fn integrity_verify_path(instance_id: &str, from: Option<&str>, to: Option<&
 pub const INTEGRITY_SEAL_PATH: &str = "/api/integrity/seal";
 
 pub fn parse_integrity_seals(body: &[u8]) -> Result<Vec<IntegritySeal>, String> {
-    serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de sellos de integridad no válida: {err}"))
+    serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt("api.invalid_integrity_seals", &[("err", &err.to_string())])
+    })
 }
 
 pub fn parse_integrity_seal_created(body: &[u8]) -> Result<IntegritySealCreated, String> {
-    serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de sellado de integridad no válida: {err}"))
+    serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt(
+            "api.invalid_integrity_seal_created",
+            &[("err", &err.to_string())],
+        )
+    })
 }
 
 pub fn parse_integrity_verify(body: &[u8]) -> Result<IntegrityVerifyResult, String> {
-    serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de verificación de integridad no válida: {err}"))
+    serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt(
+            "api.invalid_integrity_verify",
+            &[("err", &err.to_string())],
+        )
+    })
 }
 
 pub fn parse_integrity_reconciliation(body: &[u8]) -> Result<IntegrityReconciliation, String> {
-    serde_json::from_slice(body)
-        .map_err(|err| format!("Respuesta de reconciliación de integridad no válida: {err}"))
+    serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt(
+            "api.invalid_integrity_reconciliation",
+            &[("err", &err.to_string())],
+        )
+    })
 }
 
 /// `GET /api/integrity/seals?instance_id=<id>` (viewer readable).
@@ -4114,11 +4226,21 @@ fn send_request_full(
                 .take(512 * 1024 * 1024)
                 .read_to_end(&mut bytes)
                 .map_err(|err| {
-                    let message = format!("Error al leer la respuesta de {path}: {err}");
-                    logging::error(format!(
-                        "API {method} {} -> HTTP {status}: {}",
-                        logging::redact_path(path),
-                        logging::short_error(&message, 300)
+                    let message = i18n::t_fmt(
+                        "api.read_response_failed",
+                        &[("path", path), ("err", &err.to_string())],
+                    );
+                    let shown_path = logging::redact_path(path);
+                    let short = logging::short_error(&message, 300);
+                    let status_text = status.to_string();
+                    logging::error(i18n::t_fmt(
+                        "api.log_http_status",
+                        &[
+                            ("method", method),
+                            ("path", &shown_path),
+                            ("status", &status_text),
+                            ("error", &short),
+                        ],
                     ));
                     message
                 })?;
@@ -4143,10 +4265,17 @@ fn send_request_full(
                 return Err(message.into());
             }
             let message = http_error_message(code, path, &body, retry_after.as_deref());
-            logging::error(format!(
-                "API {method} {} -> HTTP {code}: {}",
-                logging::redact_path(path),
-                logging::short_error(&message, 300)
+            let shown_path = logging::redact_path(path);
+            let short = logging::short_error(&message, 300);
+            let code_text = code.to_string();
+            logging::error(i18n::t_fmt(
+                "api.log_http_error",
+                &[
+                    ("method", method),
+                    ("path", &shown_path),
+                    ("code", &code_text),
+                    ("error", &short),
+                ],
             ));
             Err(ApiError {
                 message,
@@ -4156,10 +4285,15 @@ fn send_request_full(
         }
         Err(_) => {
             let message = unreachable_message(base);
-            logging::error(format!(
-                "API {method} {} -> sin conexión: {}",
-                logging::redact_path(path),
-                logging::short_error(&message, 300)
+            let shown_path = logging::redact_path(path);
+            let short = logging::short_error(&message, 300);
+            logging::error(i18n::t_fmt(
+                "api.log_offline",
+                &[
+                    ("method", method),
+                    ("path", &shown_path),
+                    ("error", &short),
+                ],
             ));
             Err(message.into())
         }
@@ -4220,7 +4354,10 @@ pub fn fetch_instance_detail(
     let path = instance_update_path(id);
     let bytes = send_request(base, token, tls, "GET", &path, None, ACTION_TIMEOUT)?;
     let detail: InstanceDetail = serde_json::from_slice(&bytes).map_err(|err| {
-        format!("Respuesta de detalle de instancia no válida del plano de control en {base}: {err}")
+        i18n::t_fmt(
+            "api.invalid_instance_detail_base",
+            &[("base", base), ("err", &err.to_string())],
+        )
     })?;
     Ok(detail.into())
 }
@@ -4372,7 +4509,10 @@ pub fn saved_preview_path(id: &str, range: PreviewRange) -> String {
 
 fn parse_preview(base: &str, bytes: &[u8]) -> Result<AlarmPreview, String> {
     serde_json::from_slice(bytes).map_err(|err| {
-        format!("Respuesta de vista previa no válida del plano de control en {base}: {err}")
+        i18n::t_fmt(
+            "api.invalid_preview_base",
+            &[("base", base), ("err", &err.to_string())],
+        )
     })
 }
 
@@ -4462,18 +4602,23 @@ pub fn table_summary_path(
 /// applies the same rules for `database_name`, `schema_name` and `table_name`.
 pub fn validate_followed_identifier(label: &str, value: &str) -> Result<(), String> {
     if value.is_empty() {
-        return Err(format!("El {label} no puede estar vacío"));
+        return Err(i18n::t_fmt("api.identifier_empty", &[("label", label)]));
     }
     if value.len() > MAX_FOLLOWED_IDENTIFIER_BYTES {
-        return Err(format!(
-            "El {label} es demasiado largo (máximo {MAX_FOLLOWED_IDENTIFIER_BYTES} bytes)"
+        let limit = MAX_FOLLOWED_IDENTIFIER_BYTES.to_string();
+        return Err(i18n::t_fmt(
+            "api.identifier_too_long",
+            &[("label", label), ("limit", &limit)],
         ));
     }
     if value.chars().any(|c| c < ' ' || c == '\u{7f}') {
-        return Err(format!("El {label} contiene caracteres de control"));
+        return Err(i18n::t_fmt("api.identifier_control", &[("label", label)]));
     }
     if value.contains(']') {
-        return Err(format!("El {label} no puede contener ]"));
+        return Err(i18n::t_fmt(
+            "api.identifier_bracket",
+            &[("label", label)],
+        ));
     }
     Ok(())
 }
@@ -4491,11 +4636,11 @@ pub fn followed_object_body(
 ) -> Result<Value, String> {
     let object_type = object_type.trim().to_ascii_lowercase();
     if object_type != FOLLOWED_OBJECT_TABLE && object_type != FOLLOWED_OBJECT_PROCEDURE {
-        return Err("El tipo de objeto debe ser table o procedure".to_string());
+        return Err(i18n::t("api.object_type_invalid").to_string());
     }
     let label = label.trim();
     if label.chars().count() > MAX_FOLLOWED_LABEL_RUNES {
-        return Err("La etiqueta debe tener como máximo 64 caracteres".to_string());
+        return Err(i18n::t("api.label_too_long").to_string());
     }
     Ok(json!({
         "instance_id": instance_id,
@@ -4536,9 +4681,15 @@ pub fn followed_procedure_body(
     let database_name = database_name.trim();
     let schema_name = schema_name.trim();
     let procedure_name = procedure_name.trim();
-    validate_followed_identifier("la base de datos", database_name)?;
-    validate_followed_identifier("el esquema", schema_name)?;
-    validate_followed_identifier("el nombre del procedimiento", procedure_name)?;
+    validate_followed_identifier(
+        i18n::t("api.identifier_label_database"),
+        database_name,
+    )?;
+    validate_followed_identifier(i18n::t("api.identifier_label_schema"), schema_name)?;
+    validate_followed_identifier(
+        i18n::t("api.identifier_label_procedure"),
+        procedure_name,
+    )?;
     let mut body = followed_object_body(
         instance_id,
         database_name,
@@ -4757,7 +4908,7 @@ pub fn set_rule_silence(
 /// The S5 template: repeated failed logins per principal and instance.
 pub fn template_rule_body() -> Value {
     json!({
-        "name": "Ráfaga de inicios de sesión fallidos",
+        "name": i18n::t("api.template_failed_login_burst"),
         "filter": { "category": "login", "action": "LOGIN_FAILED" },
         "group_by": ["principal", "instance_id"],
         "threshold": 5,
@@ -4794,7 +4945,7 @@ fn parse_port_field(port: &str) -> Result<Option<u16>, String> {
     }
     match port.parse::<u16>() {
         Ok(value) if value > 0 => Ok(Some(value)),
-        _ => Err("El puerto debe ser un número entre 1 y 65535".to_string()),
+        _ => Err(i18n::t("api.port_invalid").to_string()),
     }
 }
 
@@ -4802,7 +4953,7 @@ fn validate_sql_auth(sql_auth: &str) -> Result<Option<String>, String> {
     match sql_auth {
         "" => Ok(None),
         "windows" | "sql" => Ok(Some(sql_auth.to_string())),
-        _ => Err("La autenticación SQL debe ser windows o sql".to_string()),
+        _ => Err(i18n::t("api.sql_auth_invalid").to_string()),
     }
 }
 
@@ -4817,7 +4968,7 @@ fn parse_categories_field(raw: &str) -> Result<Option<Vec<String>>, String> {
             category.as_str(),
             "login" | "ddl" | "dml" | "permission" | "admin"
         ) {
-            return Err(format!("Categoría desconocida \"{category}\""));
+            return Err(i18n::t_fmt("api.unknown_category", &[("category", &category)]));
         }
         if !out.contains(&category) {
             out.push(category);
@@ -4837,10 +4988,10 @@ pub fn instance_body(fields: &[String; FORM_FIELD_COUNT]) -> Result<Value, Strin
     let [name, id, host, port, environment, sql_auth, sql_username, _, audit_path, categories] =
         fields.each_ref().map(|f| f.trim());
     if name.is_empty() {
-        return Err("El nombre es obligatorio".to_string());
+        return Err(i18n::t("api.name_required").to_string());
     }
     if host.is_empty() {
-        return Err("El host es obligatorio".to_string());
+        return Err(i18n::t("api.host_required").to_string());
     }
     let port = parse_port_field(port)?;
     let sql_auth = validate_sql_auth(sql_auth)?;
@@ -4882,10 +5033,10 @@ pub fn instance_update_body(fields: &[String; FORM_FIELD_COUNT]) -> Result<Value
     let [name, _, host, port, environment, sql_auth, sql_username, _, audit_path, categories] =
         fields.each_ref().map(|f| f.trim());
     if name.is_empty() {
-        return Err("El nombre es obligatorio".to_string());
+        return Err(i18n::t("api.name_required").to_string());
     }
     if host.is_empty() {
-        return Err("El host es obligatorio".to_string());
+        return Err(i18n::t("api.host_required").to_string());
     }
     let port = parse_port_field(port)?;
     let sql_auth = validate_sql_auth(sql_auth)?;
@@ -4938,12 +5089,13 @@ struct RuleShape {
 fn rule_shape(draft: &RuleDraft) -> Result<RuleShape, String> {
     let filter = draft.filter.to_filter()?;
     if draft.group_by.is_empty() {
-        return Err("Agrupar por necesita al menos un campo".to_string());
+        return Err(i18n::t("api.group_by_required").to_string());
     }
     for field in &draft.group_by {
         if !GROUP_BY_FIELDS.contains(&field.as_str()) {
-            return Err(format!(
-                "El campo de agrupación \"{field}\" no está permitido"
+            return Err(i18n::t_fmt(
+                "api.group_by_invalid_field",
+                &[("field", field)],
             ));
         }
     }
@@ -4953,18 +5105,18 @@ fn rule_shape(draft: &RuleDraft) -> Result<RuleShape, String> {
         .parse::<i64>()
         .ok()
         .filter(|v| *v >= 1)
-        .ok_or_else(|| "El umbral debe ser un número entero >= 1".to_string())?;
+        .ok_or_else(|| i18n::t("api.threshold_invalid").to_string())?;
     let window_minutes = draft
         .window_minutes
         .trim()
         .parse::<i64>()
         .ok()
         .filter(|v| *v >= 1)
-        .ok_or_else(|| "La ventana (minutos) debe ser un número entero >= 1".to_string())?;
+        .ok_or_else(|| i18n::t("api.window_invalid").to_string())?;
     let window_seconds = window_minutes
         .checked_mul(60)
         .filter(|v| *v >= 1)
-        .ok_or_else(|| "La ventana (minutos) es demasiado grande".to_string())?;
+        .ok_or_else(|| i18n::t("api.window_too_large").to_string())?;
     Ok(RuleShape {
         filter,
         group_by: draft.group_by.clone(),
@@ -4977,7 +5129,7 @@ fn rule_shape(draft: &RuleDraft) -> Result<RuleShape, String> {
 pub fn rule_body(draft: &RuleDraft) -> Result<Value, String> {
     let name = draft.name.trim();
     if name.is_empty() {
-        return Err("El nombre es obligatorio".to_string());
+        return Err(i18n::t("api.name_required").to_string());
     }
     let shape = rule_shape(draft)?;
     let silence_raw = draft.silence_minutes.trim();
@@ -4988,7 +5140,7 @@ pub fn rule_body(draft: &RuleDraft) -> Result<Value, String> {
             .parse::<i64>()
             .ok()
             .filter(|v| *v >= 0)
-            .ok_or_else(|| "El silencio (minutos) debe ser un número entero >= 0".to_string())?
+            .ok_or_else(|| i18n::t("api.silence_invalid").to_string())?
     };
     let mut channel_ids: Vec<String> = Vec::new();
     for id in &draft.channel_ids {
@@ -4998,7 +5150,8 @@ pub fn rule_body(draft: &RuleDraft) -> Result<Value, String> {
         }
     }
     if channel_ids.len() > MAX_RULE_CHANNELS {
-        return Err("Una regla admite como máximo 50 canales".to_string());
+        let limit = MAX_RULE_CHANNELS.to_string();
+        return Err(i18n::t_fmt("api.rule_max_channels", &[("limit", &limit)]));
     }
     Ok(json!({
         "name": name,
@@ -5056,8 +5209,12 @@ pub fn installer_filename(instance_id: &str, os: &str) -> String {
 
 /// Creates `folder` (and missing parents) if needed.
 pub fn ensure_folder(folder: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(folder)
-        .map_err(|err| format!("No se pudo crear la carpeta {}: {err}", folder.display()))
+    std::fs::create_dir_all(folder).map_err(|err| {
+        i18n::t_fmt(
+            "api.create_folder_failed",
+            &[("path", &folder.display().to_string()), ("err", &err.to_string())],
+        )
+    })
 }
 
 /// Writes `bytes` to `path` (creating its parent folder when missing) through a
@@ -5077,7 +5234,10 @@ pub fn save_to_path(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     let tmp = path.with_file_name(tmp_name);
     if let Err(err) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path)) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("No se pudo guardar {}: {err}", path.display()));
+        return Err(i18n::t_fmt(
+            "api.save_failed",
+            &[("path", &path.display().to_string()), ("err", &err.to_string())],
+        ));
     }
     Ok(path.to_path_buf())
 }
@@ -5147,7 +5307,7 @@ impl ZoneAnswer {
             .collect::<Option<Vec<_>>>();
         periods
             .and_then(|periods| format::Zone::new(self.timezone, periods))
-            .ok_or_else(|| "Respuesta no válida de la zona horaria".to_string())
+            .ok_or_else(|| i18n::t("api.invalid_timezone_response").to_string())
     }
 }
 
@@ -5182,8 +5342,12 @@ pub fn update_platform_zone(
         Some(&body),
         ACTION_TIMEOUT,
     )?;
-    serde_json::from_slice::<ZoneAnswer>(&bytes)
-        .map_err(|err| format!("Respuesta no válida de la zona horaria: {err}"))?
+    serde_json::from_slice::<ZoneAnswer>(&bytes).map_err(|err| {
+        i18n::t_fmt(
+            "api.invalid_timezone_response_err",
+            &[("err", &err.to_string())],
+        )
+    })?
         .zone()
 }
 
@@ -5215,13 +5379,13 @@ pub fn parse_retention_days(raw: &str) -> Result<i64, String> {
         .parse::<i64>()
         .ok()
         .filter(|value| (0..=MAX_RETENTION_DAYS).contains(value))
-        .ok_or_else(|| RETENTION_RANGE_MESSAGE.to_string())
+        .ok_or_else(|| i18n::t("api.retention_range").to_string())
 }
 
 /// Builds the `PATCH /api/storage` body, rejecting values the API refuses.
 pub fn storage_update_body(retention_days: i64) -> Result<Value, String> {
     if !(0..=MAX_RETENTION_DAYS).contains(&retention_days) {
-        return Err(RETENTION_RANGE_MESSAGE.to_string());
+        return Err(i18n::t("api.retention_range").to_string());
     }
     Ok(json!({ "retention_days": retention_days }))
 }
@@ -5248,7 +5412,10 @@ pub fn update_storage_retention(
         retention_days: i64,
     }
     let parsed: RetentionResponse = serde_json::from_slice(&bytes).map_err(|err| {
-        format!("Respuesta de retención no válida del plano de control en {base}: {err}")
+        i18n::t_fmt(
+            "api.invalid_retention_response",
+            &[("base", base), ("err", &err.to_string())],
+        )
     })?;
     Ok(parsed.retention_days)
 }
@@ -5326,10 +5493,10 @@ impl ReportKind {
 
     pub fn label(self) -> &'static str {
         match self {
-            ReportKind::Principal => "Usuario",
-            ReportKind::Instance => "Instancia",
-            ReportKind::Risk => "Actividad para revisar",
-            ReportKind::Trends => "Tendencias",
+            ReportKind::Principal => i18n::t("api.report_kind_principal"),
+            ReportKind::Instance => i18n::t("api.report_kind_instance"),
+            ReportKind::Risk => i18n::t("api.report_kind_risk"),
+            ReportKind::Trends => i18n::t("api.report_kind_trends"),
         }
     }
 }
@@ -5755,8 +5922,9 @@ pub fn create_report_decision(
         Some(body),
         ACTION_TIMEOUT,
     )?;
-    serde_json::from_slice(&bytes)
-        .map_err(|err| format!("Respuesta no válida del plano de control: {err}"))
+    serde_json::from_slice(&bytes).map_err(|err| {
+        i18n::t_fmt("api.invalid_response", &[("err", &err.to_string())])
+    })
 }
 
 pub fn delete_report_decision(

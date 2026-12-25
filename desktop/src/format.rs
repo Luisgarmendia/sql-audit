@@ -5,6 +5,8 @@ use std::time::SystemTime;
 
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDateTime, NaiveTime, Utc};
 
+use crate::i18n;
+
 pub fn parse_time(value: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(value)
         .ok()
@@ -105,20 +107,20 @@ pub fn format_log_time(unix_ms: i64, timestamp: &str) -> String {
     }
 }
 
-fn spanish_month_abbr(month: u32) -> &'static str {
+fn month_abbr(month: u32) -> &'static str {
     match month {
-        1 => "ene",
-        2 => "feb",
-        3 => "mar",
-        4 => "abr",
-        5 => "may",
-        6 => "jun",
-        7 => "jul",
-        8 => "ago",
-        9 => "sep",
-        10 => "oct",
-        11 => "nov",
-        12 => "dic",
+        1 => i18n::t("format.month_jan"),
+        2 => i18n::t("format.month_feb"),
+        3 => i18n::t("format.month_mar"),
+        4 => i18n::t("format.month_apr"),
+        5 => i18n::t("format.month_may"),
+        6 => i18n::t("format.month_jun"),
+        7 => i18n::t("format.month_jul"),
+        8 => i18n::t("format.month_aug"),
+        9 => i18n::t("format.month_sep"),
+        10 => i18n::t("format.month_oct"),
+        11 => i18n::t("format.month_nov"),
+        12 => i18n::t("format.month_dec"),
         _ => "",
     }
 }
@@ -129,26 +131,37 @@ pub fn format_relative(value: &str, now: DateTime<Utc>) -> String {
     };
     let seconds = now.signed_duration_since(time).num_seconds().max(0);
     if seconds < 5 {
-        "justo ahora".to_string()
+        i18n::t("format.relative_now").to_string()
     } else if seconds < 60 {
-        format!("hace {seconds} s")
+        i18n::t_fmt(
+            "format.relative_seconds",
+            &[("seconds", &seconds.to_string())],
+        )
     } else if seconds < 3600 {
-        format!("hace {} min", seconds / 60)
+        i18n::t_fmt(
+            "format.relative_minutes",
+            &[("minutes", &(seconds / 60).to_string())],
+        )
     } else if seconds < 86_400 {
-        format!("hace {} h", seconds / 3600)
+        i18n::t_fmt(
+            "format.relative_hours",
+            &[("hours", &(seconds / 3600).to_string())],
+        )
     } else {
         let days = seconds / 86_400;
         if days == 1 {
-            "ayer".to_string()
+            i18n::t("format.relative_yesterday").to_string()
         } else if days < 30 {
-            format!("hace {days} d")
+            i18n::t_fmt("format.relative_days", &[("days", &days.to_string())])
         } else {
             let date = local_time(time);
-            format!(
-                "{} {} {}",
-                date.day(),
-                spanish_month_abbr(date.month()),
-                date.year()
+            i18n::t_fmt(
+                "format.date_dmy",
+                &[
+                    ("day", &date.day().to_string()),
+                    ("month", month_abbr(date.month())),
+                    ("year", &date.year().to_string()),
+                ],
             )
         }
     }
@@ -167,25 +180,43 @@ pub fn format_exact(value: &str) -> String {
 
 pub fn format_freshness(updated: Option<SystemTime>, now: SystemTime) -> String {
     let Some(updated) = updated else {
-        return "Sin actualizar todavía".to_string();
+        return i18n::t("format.freshness_never").to_string();
     };
     let seconds = now.duration_since(updated).unwrap_or_default().as_secs();
     if seconds == 0 {
-        "Actualizado ahora mismo".to_string()
+        i18n::t("format.freshness_now").to_string()
     } else if seconds < 60 {
-        format!("Actualizado hace {seconds} s")
+        i18n::t_fmt(
+            "format.freshness_seconds",
+            &[("seconds", &seconds.to_string())],
+        )
     } else if seconds < 3600 {
         let minutes = seconds / 60;
         let rest = seconds % 60;
         if rest == 0 {
-            format!("Actualizado hace {minutes} min")
+            i18n::t_fmt(
+                "format.freshness_minutes",
+                &[("minutes", &minutes.to_string())],
+            )
         } else {
-            format!("Actualizado hace {minutes} min {rest} s")
+            i18n::t_fmt(
+                "format.freshness_minutes_seconds",
+                &[
+                    ("minutes", &minutes.to_string()),
+                    ("rest", &rest.to_string()),
+                ],
+            )
         }
     } else if seconds < 86_400 {
-        format!("Actualizado hace {} h", seconds / 3600)
+        i18n::t_fmt(
+            "format.freshness_hours",
+            &[("hours", &(seconds / 3600).to_string())],
+        )
     } else {
-        format!("Actualizado hace {} d", seconds / 86_400)
+        i18n::t_fmt(
+            "format.freshness_days",
+            &[("days", &(seconds / 86_400).to_string())],
+        )
     }
 }
 
@@ -209,7 +240,7 @@ pub fn format_bucket_label(t: &str, bucket_seconds: i64) -> String {
         // The server cuts days in UTC: name the platform day holding most.
         let shift = ChronoDuration::hours(if zone_name().is_some() { 12 } else { 0 });
         let day = local_time(time + shift);
-        format!("{:02} {}", day.day(), spanish_month_abbr(day.month()))
+        format!("{:02} {}", day.day(), month_abbr(day.month()))
     } else if bucket_seconds >= 3600 {
         local_time(time).format("%d %H:%M").to_string()
     } else {
@@ -259,11 +290,13 @@ pub fn format_bucket_tooltip(t: &str, end: &str, bucket_seconds: i64) -> String 
 /// A `YYYY-MM-DD` calendar day, as written: no zone applies to it.
 pub fn format_calendar_day(day: &str) -> String {
     match chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d") {
-        Ok(date) => format!(
-            "{:02} {} {}",
-            date.day(),
-            spanish_month_abbr(date.month()),
-            date.year()
+        Ok(date) => i18n::t_fmt(
+            "format.date_dmy",
+            &[
+                ("day", &format!("{:02}", date.day())),
+                ("month", month_abbr(date.month())),
+                ("year", &date.year().to_string()),
+            ],
         ),
         Err(_) => day.to_string(),
     }
@@ -279,29 +312,49 @@ pub fn axis_label_indexes(count: usize) -> Vec<usize> {
 
 pub fn format_showing(shown: usize, total: i64) -> String {
     if shown == 0 {
-        format!("Mostrando 0 de {}", total.max(0))
+        i18n::t_fmt(
+            "format.showing_zero",
+            &[("total", &total.max(0).to_string())],
+        )
     } else {
-        format!("Mostrando 1–{shown} de {}", total.max(shown as i64))
+        i18n::t_fmt(
+            "format.showing_range",
+            &[
+                ("shown", &shown.to_string()),
+                ("total", &total.max(shown as i64).to_string()),
+            ],
+        )
     }
 }
 
-/// Spanish pagination summary for the Audit log, e.g.
+/// Pagination summary for the Audit log, e.g.
 /// `1–200 de 5.230 · página 1/27`. Returns `None` when there are no events.
 pub fn format_event_page(offset: usize, limit: usize, total: i64) -> Option<String> {
     if total <= 0 || limit == 0 {
         return None;
     }
-    let total = total as usize;
-    let offset = offset.min(((total - 1) / limit) * limit);
+    let total_count = total as usize;
+    let offset = offset.min(((total_count - 1) / limit) * limit);
     let start = offset + 1;
-    let end = offset.saturating_add(limit).min(total);
+    let end = offset.saturating_add(limit).min(total_count);
     let page = offset / limit + 1;
-    let pages = total.div_ceil(limit);
-    Some(format!(
-        "{}–{} de {} · página {page}/{pages}",
-        format_count_dot(start),
-        format_count_dot(end),
-        format_count_dot(total),
+    let pages = total_count.div_ceil(limit);
+    let number = |value: usize| {
+        if i18n::current() == i18n::Lang::En {
+            format_count(value as i64)
+        } else {
+            format_count_dot(value)
+        }
+    };
+    Some(i18n::t_fmt(
+        "format.event_page",
+        &[
+            ("start", &number(start)),
+            ("end", &number(end)),
+            ("total", &number(total_count)),
+            ("page", &page.to_string()),
+            ("pages", &pages.to_string()),
+        ],
     ))
 }
 
@@ -314,7 +367,13 @@ pub fn format_threshold(threshold: i64, window_seconds: i64) -> String {
     } else {
         format!("{window_seconds}s")
     };
-    format!("≥{threshold} en {window}")
+    i18n::t_fmt(
+        "format.threshold",
+        &[
+            ("threshold", &threshold.to_string()),
+            ("window", &window),
+        ],
+    )
 }
 
 /// Compact duration such as `45 s`, `5 min`, `1 h 5 min` or `1 d 1 h`.
