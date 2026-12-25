@@ -1,7 +1,6 @@
 //! SQL Server Audit source: polls `sys.fn_get_audit_file` after a persisted cursor.
 
-use crate::audit_health::parse_error_code;
-use crate::audit_health::SharedPollHealth;
+use crate::audit_health::{parse_error_code, CoverageFacts, SharedPollHealth};
 use crate::categories::SharedCategories;
 use crate::exclusions::{
     build_predicates, uses_host_name, RuleSource, SharedExclusions, SELF_APPLICATION,
@@ -811,6 +810,9 @@ impl SqlServerSource {
             .iter()
             .filter(|e| e.raw.contains("\"unreadable\":["))
             .count() as u64;
+        if let Some(health) = &self.health {
+            health.record_delivered(&self.cfg.audit_path, &staged.events);
+        }
         self.cursor = staged.next.clone();
         self.pending = None;
         self.unsaved = false;
@@ -1008,6 +1010,18 @@ impl SqlServerSource {
             .poll(self, cursor, batch, &instance_id, &categories)
             .await;
         self.tracker = tracker;
+        if let (Ok(result), Some(health)) = (&poll, &self.health) {
+            if let Some(coverage) = result.coverage {
+                health.set_coverage(
+                    &self.cfg.audit_path,
+                    CoverageFacts {
+                        audit_files: coverage.audit_files,
+                        oldest_file_unix_ms: coverage.oldest_file_unix_ms,
+                        total_file_bytes: coverage.total_file_bytes,
+                    },
+                );
+            }
+        }
         if let Some(health) = &self.health {
             health.set_degraded(&self.cfg.audit_path, self.fit.degraded());
         }
@@ -2648,6 +2662,43 @@ mod tests {
         let s2 = source(dir.path(), CONN).unwrap();
         assert_eq!(s2.cursor.sequence, 5);
         assert!(!s2.needs_init);
+    }
+
+    #[test]
+    fn committing_events_counts_delivered_rows_per_audit_file_in_health() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = source(dir.path(), CONN).unwrap();
+        let health = SharedPollHealth::default();
+        s.use_health(health.clone());
+        let event = AuditEvent {
+            raw: r#"{"file_name":"C:\\a\\x.sqlaudit"}"#.into(),
+            ..Default::default()
+        };
+        s.pending = Some(Staged {
+            next: Cursor {
+                sequence: 2,
+                ..Cursor::default()
+            },
+            events: vec![event.clone(), event],
+        });
+        s.commit().unwrap();
+        let built = crate::audit_health::build_health(
+            &health.snapshot(),
+            &Ok(crate::audit_health::SqlHealth::default()),
+            NaiveDate::from_ymd_opt(2024, 3, 1)
+                .unwrap()
+                .and_hms_opt(10, 0, 0)
+                .unwrap(),
+        );
+        assert_eq!(built.len(), 1);
+        assert_eq!(
+            built[0]
+                .file_progress
+                .iter()
+                .map(|p| (p.file_name.as_str(), p.rows_delivered))
+                .collect::<Vec<_>>(),
+            [("C:\\a\\x.sqlaudit", 2)]
+        );
     }
 
     #[test]

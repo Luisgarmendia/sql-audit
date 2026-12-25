@@ -22,7 +22,7 @@ Proactive warning before audit coverage can be lost, reconciliation between what
 
 ## Tasks
 
-- T1 proto + agent: coverage fields, file progress, degraded_message + RuleFit retry, tests, docs (grpc). Route: proto/agent writer.
+- [x] T1 proto + agent: coverage fields, file progress, degraded_message + RuleFit retry, tests, docs (grpc). Route: proto/agent writer. Done: AuditHealth fields 11-17 with FileProgress (Go pb regenerated with buf); coverage from the folder listing and `sys.server_file_audits` limits; per-file delivered rows in memory (cap 200 per path, busy/newest first); `degraded_message` separated from `last_error_*` and RuleFit full retry backoff 10 min doubling to 60 min; tests and grpc/audit-ingestion docs.
 - T2 control-plane: migration 0040, ingest/store fields+progress, health reasons+notifications, integrity seals job/API/verify/export, reconciliation API, docs, tests. Route: Go writer.
 - T3 web + desktop: new health codes and coverage texts. Route: web and desktop writers.
 - T4 Independent verifier; T5 notes, CI, publish v0.1.50.

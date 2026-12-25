@@ -64,7 +64,13 @@ The shared wire contract is documented in [the gRPC audit API](../../api/grpc-au
   a baseline snapshot at startup and every 6 hours
   (`agent/crates/agent-core/src/sqlserver_baseline.rs:BASELINE_INTERVAL`) and
   certificate renewal when 30 days or less remain
-  (`agent/crates/agent-core/src/renewal.rs:RENEWAL_WINDOW`).
+  (`agent/crates/agent-core/src/renewal.rs:RENEWAL_WINDOW`). Each heartbeat
+  also carries per-path coverage (file count, oldest creation, total bytes,
+  configured max size and rollover), per-file delivered rows since start (up
+  to 200 files per path, busiest/newest first) and `degraded_message` for
+  reduced exclusion rules (warning-level, retried in full after 10 minutes,
+  doubling to 60 minutes); see
+  [Data](data.md#coverage-delivered-progress-and-degraded-exclusions).
 
 Use cases:
 

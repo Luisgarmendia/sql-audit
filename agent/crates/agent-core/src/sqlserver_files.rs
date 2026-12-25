@@ -14,6 +14,7 @@
 use crate::pb::{AuditEvent, Category};
 use crate::sqlserver_cursor::{file_key, Cursor, Facts, FileState, Stage};
 use crate::sqlserver_paging::{settle, Pager, ReadError, Records};
+use chrono::NaiveDateTime;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The most files no audit writes that one poll identifies, and the most it
@@ -84,6 +85,40 @@ pub(crate) struct Listed {
     pub facts: Option<Facts>,
 }
 
+/// Coverage facts measured from one folder listing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Coverage {
+    pub audit_files: u32,
+    pub oldest_file_unix_ms: i64,
+    pub total_file_bytes: i64,
+}
+
+fn created_unix_ms(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let text = text.strip_suffix('Z').unwrap_or(text);
+    NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f")
+        .or_else(|_| NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S"))
+        .ok()
+        .map(|time| time.and_utc().timestamp_millis())
+}
+
+fn coverage_of(listing: &Listing) -> Coverage {
+    let mut oldest: Option<i64> = None;
+    let mut total_file_bytes = 0i64;
+    for file in &listing.files {
+        let Some(facts) = &file.facts else { continue };
+        total_file_bytes = total_file_bytes.saturating_add(facts.size.max(0));
+        if let Some(created) = created_unix_ms(&facts.created) {
+            oldest = Some(oldest.map_or(created, |old| old.min(created)));
+        }
+    }
+    Coverage {
+        audit_files: u32::try_from(listing.files.len()).unwrap_or(u32::MAX),
+        oldest_file_unix_ms: oldest.unwrap_or(0),
+        total_file_bytes,
+    }
+}
+
 /// What SQL Server says about the audit path at one poll.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Listing {
@@ -130,6 +165,8 @@ pub(crate) struct Poll {
     pub error: Option<String>,
     /// The listing came back with no file at all.
     pub empty: bool,
+    /// Coverage facts of the listing this poll read, when it listed the folder.
+    pub coverage: Option<Coverage>,
 }
 
 /// The read state that does not need to survive a restart.
@@ -367,6 +404,9 @@ impl Tracker {
             next: cursor.clone(),
             ..Poll::default()
         };
+        if let Ok(listing) = &listing {
+            poll.coverage = Some(coverage_of(listing));
+        }
         match folder.server_names().await {
             Ok(names) => {
                 for name in names {
@@ -627,5 +667,67 @@ impl Tracker {
         poll.next.done = Vec::new();
         poll.next.floor.clone_from(&poll.next.last);
         Ok(poll)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::NaiveDate;
+
+    fn facts(size: i64, created: &str) -> Option<Facts> {
+        Some(Facts {
+            size,
+            created: created.into(),
+            written: String::new(),
+        })
+    }
+
+    #[test]
+    fn coverage_uses_file_count_size_and_oldest_creation_time() {
+        let listing = Listing {
+            files: vec![
+                Listed {
+                    path: "b.sqlaudit".into(),
+                    facts: facts(250, "2024-03-01T10:00:00.1234567"),
+                },
+                Listed {
+                    path: "a.sqlaudit".into(),
+                    facts: facts(100, "2024-02-01T09:30:00"),
+                },
+                Listed {
+                    path: "names-only.sqlaudit".into(),
+                    facts: None,
+                },
+            ],
+            ..Default::default()
+        };
+        let coverage = coverage_of(&listing);
+        let oldest = NaiveDate::from_ymd_opt(2024, 2, 1)
+            .unwrap()
+            .and_hms_opt(9, 30, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis();
+        assert_eq!(coverage.audit_files, 3);
+        assert_eq!(coverage.total_file_bytes, 350);
+        assert_eq!(coverage.oldest_file_unix_ms, oldest);
+
+        // No usable size or creation time leaves zero, not a guess.
+        let names_only = Listing {
+            files: vec![Listed {
+                path: "x.sqlaudit".into(),
+                facts: None,
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            coverage_of(&names_only),
+            Coverage {
+                audit_files: 1,
+                oldest_file_unix_ms: 0,
+                total_file_bytes: 0,
+            }
+        );
     }
 }

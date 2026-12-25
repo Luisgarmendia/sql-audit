@@ -7,7 +7,7 @@
 
 use crate::audit_spec::{read_audit_specs, AuditSpecProvider, SPEC_EVERY_HEARTBEATS};
 use crate::host_os::HostOs;
-use crate::pb::{AuditHealth, AuditSpecState};
+use crate::pb::{AuditEvent, AuditHealth, AuditSpecState, FileProgress};
 use crate::sqlserver::{open, run_query, text, SqlConnection};
 use chrono::NaiveDateTime;
 use std::collections::BTreeMap;
@@ -32,7 +32,9 @@ const MAX_ERROR_CHARS: usize = 512;
 
 const AUDITS_SQL: &str = "SELECT CAST(sa.name AS nvarchar(128)) AS name, \
     CAST(sa.is_state_enabled AS int) AS is_state_enabled, \
-    CAST(sfa.log_file_path AS nvarchar(520)) AS log_file_path \
+    CAST(sfa.log_file_path AS nvarchar(520)) AS log_file_path, \
+    CAST(sfa.max_file_size AS bigint) AS max_file_size, \
+    CAST(sfa.max_rollover_files AS int) AS max_rollover_files \
     FROM sys.server_audits sa \
     LEFT JOIN sys.server_file_audits sfa ON sfa.audit_id = sa.audit_id";
 /// Needs VIEW SERVER STATE; a failure only drops `status_desc`.
@@ -62,7 +64,31 @@ pub struct PathObservation {
     pub degraded: Option<String>,
     /// Since when the path is waiting for its first successful poll.
     pub unread_since: Option<NaiveDateTime>,
+    /// Coverage facts from the last successful folder listing.
+    pub coverage: Option<CoverageFacts>,
+    /// Rows delivered per audit file since the agent started (bounded).
+    pub file_progress: BTreeMap<String, FileProgressEntry>,
+    /// Monotonic tick used to order file progress from newest to oldest.
+    pub progress_tick: u64,
 }
+
+/// Folder coverage facts measured by the agent from one listing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CoverageFacts {
+    pub audit_files: u32,
+    pub oldest_file_unix_ms: i64,
+    pub total_file_bytes: i64,
+}
+
+/// Delivered rows of one audit file and when it was last updated.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FileProgressEntry {
+    pub rows_delivered: u64,
+    pub newest: u64,
+}
+
+/// Most audit files whose delivered rows are tracked and reported per path.
+pub const MAX_FILE_PROGRESS_FILES: usize = 200;
 
 /// Per-path poll results, written by the sources and read by the heartbeat.
 #[derive(Debug, Clone, Default)]
@@ -108,6 +134,49 @@ impl SharedPollHealth {
         map.entry(path.to_string()).or_default().degraded = message.map(|m| truncate(&m));
     }
 
+    /// Coverage facts of the last folder listing of `path`.
+    pub fn set_coverage(&self, path: &str, facts: CoverageFacts) {
+        let mut map = self.lock();
+        map.entry(path.to_string()).or_default().coverage = Some(facts);
+    }
+
+    /// `events` of `path` were delivered: tallies them per audit file.
+    pub fn record_delivered(&self, path: &str, events: &[AuditEvent]) {
+        let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+        for event in events {
+            if let Some(file) = raw_file_name(&event.raw) {
+                *counts.entry(file).or_default() += 1;
+            }
+        }
+        if counts.is_empty() {
+            return;
+        }
+        let mut map = self.lock();
+        let entry = map.entry(path.to_string()).or_default();
+        for (file, rows) in counts {
+            entry.progress_tick = entry.progress_tick.saturating_add(1);
+            let tick = entry.progress_tick;
+            let slot = entry.file_progress.entry(file).or_default();
+            slot.rows_delivered = slot.rows_delivered.saturating_add(rows);
+            slot.newest = tick;
+            while entry.file_progress.len() > MAX_FILE_PROGRESS_FILES {
+                let victim = entry
+                    .file_progress
+                    .iter()
+                    .min_by(|a, b| {
+                        (a.1.rows_delivered, a.1.newest, a.0.as_str()).cmp(&(
+                            b.1.rows_delivered,
+                            b.1.newest,
+                            b.0.as_str(),
+                        ))
+                    })
+                    .map(|(name, _)| name.clone());
+                let Some(victim) = victim else { break };
+                entry.file_progress.remove(&victim);
+            }
+        }
+    }
+
     /// `path` is to be read, from `at` on. A path already known keeps its state.
     pub fn register(&self, path: &str, at: NaiveDateTime) {
         self.lock()
@@ -140,6 +209,12 @@ fn truncate(message: &str) -> String {
     message.chars().take(MAX_ERROR_CHARS).collect()
 }
 
+fn raw_file_name(raw: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let name = value.get("file_name")?.as_str()?.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
 /// SQL Server error number in a tiberius error text (`... (code: 33224, state: ...`).
 pub fn parse_error_code(message: &str) -> Option<i32> {
     let rest = message.split("(code: ").nth(1)?;
@@ -147,13 +222,15 @@ pub fn parse_error_code(message: &str) -> Option<i32> {
     digits.parse().ok()
 }
 
-/// One row of `sys.server_audits` (+ file path and runtime status).
+/// One row of `sys.server_audits` (+ file path, limits and runtime status).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CatalogAudit {
     pub name: String,
     pub enabled: bool,
     pub log_file_path: Option<String>,
     pub status_desc: Option<String>,
+    pub max_file_size_bytes: i64,
+    pub max_rollover_files: u32,
 }
 
 /// One row of `sys.dm_os_enumerate_fixed_drives`.
@@ -236,6 +313,31 @@ pub fn build_health(
                 path: path.clone(),
                 ..Default::default()
             };
+            if let Some(coverage) = obs.coverage {
+                health.audit_files = coverage.audit_files;
+                health.oldest_file_unix_ms = coverage.oldest_file_unix_ms;
+                health.total_file_bytes = coverage.total_file_bytes;
+            }
+            let mut progress: Vec<(u64, u64, String)> = obs
+                .file_progress
+                .iter()
+                .filter(|(_, entry)| entry.rows_delivered > 0)
+                .map(|(name, entry)| (entry.rows_delivered, entry.newest, name.clone()))
+                .collect();
+            progress.sort_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then_with(|| b.1.cmp(&a.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
+            progress.truncate(MAX_FILE_PROGRESS_FILES);
+            health.file_progress = progress
+                .into_iter()
+                .map(|(rows_delivered, _, file_name)| FileProgress {
+                    file_name,
+                    rows_delivered,
+                })
+                .collect();
+            health.degraded_message = obs.degraded.clone().unwrap_or_default();
             if let Some(newest) = obs.newest {
                 health.newest_event_unix_ms = Some(newest.and_utc().timestamp_millis());
                 health.lag_seconds = Some((now - newest).num_seconds().max(0));
@@ -252,6 +354,8 @@ pub fn build_health(
                         health.audit_name = audit.name.clone();
                         health.enabled = Some(audit.enabled);
                         health.status_desc = audit.status_desc.clone();
+                        health.max_file_size_bytes = audit.max_file_size_bytes;
+                        health.max_rollover_files = audit.max_rollover_files;
                     }
                     health.disk_free_bytes = free_bytes(path, sql.host_os, &sql.drives);
                 }
@@ -278,9 +382,6 @@ pub fn build_health(
                 if error.is_none() && (now - *at).num_seconds() < UNREADABLE_SHOWN_SECONDS {
                     error = Some((None, message.clone()));
                 }
-            }
-            if error.is_none() {
-                error = obs.degraded.clone().map(|message| (None, message));
             }
             // A quiet path has been polled; this one never was.
             let unread = obs
@@ -318,6 +419,18 @@ async fn read_sql_health(
                 != 0,
             log_file_path: text(row, "log_file_path")?,
             status_desc: None,
+            max_file_size_bytes: row
+                .try_get::<i64, _>("max_file_size")
+                .ok()
+                .flatten()
+                .unwrap_or(0)
+                .max(0),
+            max_rollover_files: row
+                .try_get::<i32, _>("max_rollover_files")
+                .ok()
+                .flatten()
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0),
         });
     }
     if let Ok(rows) = run_query(client, Query::new(STATUS_SQL)).await {
@@ -528,6 +641,7 @@ mod tests {
                 enabled: true,
                 log_file_path: Some("D:\\Audit\\".into()),
                 status_desc: Some("STARTED".into()),
+                ..Default::default()
             }],
             drives: vec![
                 FixedDrive {
@@ -550,6 +664,7 @@ mod tests {
                 enabled: true,
                 log_file_path: Some("/var/opt/mssql/audit".into()),
                 status_desc: Some("STARTED".into()),
+                ..Default::default()
             }],
             drives: drives
                 .iter()
@@ -681,12 +796,7 @@ mod tests {
     fn health_combines_catalog_cached_poll_and_lag() {
         let obs = observed(PathObservation {
             newest: Some(at(10, 0, 0)),
-            error: None,
-            unreadable: 0,
-            unreadable_at: None,
-            notice: None,
-            degraded: None,
-            unread_since: None,
+            ..Default::default()
         });
         let health = build_health(&obs, &Ok(catalog()), at(10, 5, 30));
         assert_eq!(health.len(), 1);
@@ -765,5 +875,87 @@ mod tests {
             health[0].last_error_message.as_deref(),
             Some("sql login: refused")
         );
+    }
+
+    #[test]
+    fn health_reports_coverage_facts_and_catalog_limits() {
+        let poll = SharedPollHealth::default();
+        poll.set_coverage(
+            PATH,
+            CoverageFacts {
+                audit_files: 3,
+                oldest_file_unix_ms: 1_700_000_000_000,
+                total_file_bytes: 9_000,
+            },
+        );
+        let mut sql = catalog();
+        sql.audits[0].max_file_size_bytes = 268_435_456;
+        sql.audits[0].max_rollover_files = 50;
+        let health = build_health(&poll.snapshot(), &Ok(sql), at(10, 0, 0));
+        let h = &health[0];
+        assert_eq!(h.audit_files, 3);
+        assert_eq!(h.oldest_file_unix_ms, 1_700_000_000_000);
+        assert_eq!(h.total_file_bytes, 9_000);
+        assert_eq!(h.max_file_size_bytes, 268_435_456);
+        assert_eq!(h.max_rollover_files, 50);
+    }
+
+    #[test]
+    fn degraded_text_is_reported_as_degraded_not_as_a_read_error() {
+        let poll = SharedPollHealth::default();
+        poll.set_degraded(
+            PATH,
+            Some("SQL Server cannot run the exclusion rules (error 8632)".into()),
+        );
+        let health = build_health(&poll.snapshot(), &Ok(catalog()), at(10, 0, 0));
+        let h = &health[0];
+        assert_eq!(
+            h.degraded_message,
+            "SQL Server cannot run the exclusion rules (error 8632)"
+        );
+        assert_eq!(h.last_error_code, None);
+        assert_eq!(h.last_error_message, None);
+    }
+
+    fn event_from(file: &str) -> crate::pb::AuditEvent {
+        crate::pb::AuditEvent {
+            raw: format!(r#"{{"file_name":"{file}"}}"#),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn file_progress_is_busy_first_then_newest_and_capped() {
+        let poll = SharedPollHealth::default();
+        poll.record_delivered(PATH, &[event_from("old.sqlaudit")]);
+        poll.record_delivered(PATH, &[event_from("new.sqlaudit")]);
+        poll.record_delivered(
+            PATH,
+            &[event_from("busy.sqlaudit"), event_from("busy.sqlaudit")],
+        );
+        let health = build_health(&poll.snapshot(), &Ok(catalog()), at(10, 0, 0));
+        let files: Vec<_> = health[0]
+            .file_progress
+            .iter()
+            .map(|p| (p.file_name.as_str(), p.rows_delivered))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("busy.sqlaudit", 2),
+                ("new.sqlaudit", 1),
+                ("old.sqlaudit", 1)
+            ]
+        );
+
+        let many: Vec<_> = (0..250)
+            .map(|i| event_from(&format!("f{i}.sqlaudit")))
+            .collect();
+        poll.record_delivered(PATH, &many);
+        let snapshot = poll.snapshot();
+        assert!(snapshot[PATH].file_progress.len() <= MAX_FILE_PROGRESS_FILES);
+        let health = build_health(&snapshot, &Ok(catalog()), at(10, 0, 0));
+        assert_eq!(health[0].file_progress.len(), MAX_FILE_PROGRESS_FILES);
+        assert!(health[0].file_progress.iter().all(|p| p.rows_delivered > 0));
     }
 }

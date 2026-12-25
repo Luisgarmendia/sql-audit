@@ -320,6 +320,34 @@ message AuditHealth {
   // SQL Server error number of the last failed read (e.g. 33224 for missing files).
   optional int32 last_error_code = 9;
   optional string last_error_message = 10;
+  // Number of audit files the last listing of the folder returned; 0 when
+  // unknown (for example when the server cannot list the folder).
+  uint32 audit_files = 11;
+  // Creation time (UTC, ms since the Unix epoch) of the oldest listed audit
+  // file; 0 when unknown.
+  int64 oldest_file_unix_ms = 12;
+  // Sum of the sizes of the listed audit files in bytes; 0 when unknown.
+  int64 total_file_bytes = 13;
+  // MAXSIZE of the audit in bytes (sys.server_file_audits.max_file_size); 0
+  // when unknown or the audit is not a file audit.
+  int64 max_file_size_bytes = 14;
+  // MAX_ROLLOVER_FILES of the audit (sys.server_file_audits.max_rollover_files);
+  // 0 when unknown or the audit is not a file audit.
+  uint32 max_rollover_files = 15;
+  // Why some exclusion rules are not applied, including how many apply, the
+  // cause and when the full set will be retried; empty when all rules apply.
+  // Warning-level only: it is not reported in last_error_code/last_error_message.
+  string degraded_message = 16;
+  // Rows delivered per audit file since the agent started, at most 200 files,
+  // busiest first then newest; files with 0 rows are omitted.
+  repeated FileProgress file_progress = 17;
+}
+
+// FileProgress is the rows delivered from one audit file since the agent
+// started.
+message FileProgress {
+  string file_name = 1;
+  uint64 rows_delivered = 2;
 }
 
 message HeartbeatResponse {

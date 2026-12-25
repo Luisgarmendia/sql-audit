@@ -72,7 +72,14 @@ Details and failure handling:
   are ANDed inside its negation. Rules SQL Server cannot run are left out and
   their events delivered; see
   `docs/features/noise-exclusions/README.md`, "Rules SQL Server cannot run"
-  (`sqlserver_paging.rs:read_fitting`).
+  (`sqlserver_paging.rs:read_fitting`). The reduced set is retried in full 10
+  minutes after degrading, then doubling to at most 60 minutes; a rule change or
+  startup tries the full set at once, success clears the degraded state, and
+  the warning text goes in `AuditHealth.degraded_message` (warning-level
+  `exclusions_degraded`, not `last_error_*`/critical `read_error`). The
+  heartbeat also reports folder coverage and per-file delivered rows since the
+  agent started (at most 200 files per path, busiest/newest first) for
+  reconciliation; see [Data](data.md#coverage-delivered-progress-and-degraded-exclusions).
 - Startup never polls without the rules the agent last knew
   (`SharedExclusions::wait_first`, `SqlServerSource::await_first_rules`). The
   first poll waits for the first successful `FetchConfig`, bounded by 30 s. If
