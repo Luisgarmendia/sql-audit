@@ -3,7 +3,11 @@
 `agent-bin console` is a full-screen terminal UI to manage the agent on Linux and Windows
 (including Windows Server Core). It needs only a terminal: it works over SSH, uses the keyboard
 only, fits 80×24 and honors `NO_COLOR` (colors off; meaning is carried by text, bold and
-reverse video). The UI text is Spanish, like the desktop app.
+reverse video). The console is bilingual Spanish/English: Spanish is the default and keeps
+the existing text, and `en` selects English. The language is chosen with `--lang es|en`,
+the `SQLAUDIT_LANG` environment variable or `LANGUAGE=es|en` in `agent.conf`, or switched
+live from the **Configuración** screen (saved as `LANGUAGE` with `s`, like the other
+fields); an invalid value falls back to Spanish.
 
 ## Open it: `sqlaudit-agent console`
 
@@ -108,12 +112,16 @@ Start menu entry; uninstalling one of several keeps them. On Windows the `bin` f
 ## Run it from the agent binary
 
 ```
-agent-bin console [--config <agent.conf>]
+agent-bin console [--config <agent.conf>] [--lang es|en]
 ```
 
 The config file defaults to the `agent.conf` next to the executable (the installed copy runs
 from its install directory). `console` needs an interactive terminal; in scripts use the
 subcommands below.
+
+Language precedence for the console and the agent's operator/service messages is
+`--lang es|en` > `SQLAUDIT_LANG=es|en` > `LANGUAGE=es|en` in `agent.conf` > Spanish
+default; an invalid value is ignored.
 
 ## Privileges
 
@@ -126,12 +134,13 @@ action is refused and the notice line explains why; nothing is changed.
 
 Switch screens with `Tab` / `Shift+Tab`, `←` / `→` or `1`–`6`. `q` quits (it is plain text while
 you are typing in a field or in the log filter). The help bar at the bottom always lists the keys
-of the current screen.
+of the current screen. The screen names below are shown as in Spanish (the default); with `en`
+the labels are translated and the keys stay the same.
 
 | Screen | What it does | Keys |
 |---|---|---|
 | **Estado** | Service state (via the same code as `status`), agent version, last heartbeat, and a health summary from local checks: `agent.conf` valid, TLS files present, password host key present, source, service running. No network. | `r` refresh |
-| **Configuración** | Edits the `agent.conf` fields. Values are validated with the agent's own rules; an invalid value stays in the editor with the error. `SOURCE`, `SQL_AUTH`, `SQL_TRUST_CERT` and `START_FROM` cycle their options. The password field is hidden (`*` while typing, `******** (cifrada)` afterwards). `INSTANCE_ID` is read-only: it names the service and keys the password encryption. Saving keeps comments and order and stores the password as `SQL_PASSWORD_ENC` (AES-256-GCM, host key file next to the config). A `*` in the title marks unsaved changes. | `↑↓` field, `Enter` edit/cycle, `Esc` cancel, `s` save, `r` reload |
+| **Configuración** | Edits the `agent.conf` fields. The language row switches ES/EN live; `s` saves `LANGUAGE` to `agent.conf`. Values are validated with the agent's own rules; an invalid value stays in the editor with the error. `SOURCE`, `SQL_AUTH`, `SQL_TRUST_CERT` and `START_FROM` cycle their options. The password field is hidden (`*` while typing, `******** (cifrada)` afterwards). `INSTANCE_ID` is read-only: it names the service and keys the password encryption. Saving keeps comments and order and stores the password as `SQL_PASSWORD_ENC` (AES-256-GCM, host key file next to the config). A `*` in the title marks unsaved changes. | `↑↓` field, `Enter` edit/cycle, `Esc` cancel, `s` save, `r` reload |
 | **Conexión** | Runs the same diagnostics as `--check` (SQL Server login, audit path, controld mTLS) and streams the result. | `Enter` run, `↑↓` scroll |
 | **Rutas de auditoría** | Runs discovery of the SQL Server audits, lets you tick the file audits and writes the chosen paths to `AUDIT_PATH` (`;`-separated). Enabled file audits start ticked; audits not backed by files cannot be selected. | `d` discover, `Space` tick, `g` write `AUDIT_PATH` |
 | **Instalar/Desinstalar** | Install, update (reinstall with this executable), uninstall, uninstall keeping the buffer and cursor. Each action opens a confirmation dialog (default **No**) and then streams the output of the same code as `agent-bin install` / `uninstall`. | `↑↓` choose, `Enter` run; dialog: `←→`, `Enter`, `s` Sí, `n`/`Esc` No |
@@ -142,7 +151,8 @@ of the current screen.
 With the agent installed, use `sqlaudit-agent` in place of `agent-bin` below (on Linux always).
 
 All of them can be scripted; errors go to stderr with a non-zero exit code. `--config <file>`
-selects the config file (default: `agent.conf` next to the executable).
+selects the config file (default: `agent.conf` next to the executable). `--lang es|en` and
+`SQLAUDIT_LANG` apply to their output with the same precedence.
 
 | Command | Purpose |
 |---|---|

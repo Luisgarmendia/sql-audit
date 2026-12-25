@@ -3,7 +3,8 @@
 `sqlaudit-tui` is a keyboard-only, full-screen terminal client for the SQL Audit
 console API. It is meant for servers reached over SSH or Windows Server Core,
 where the GPUI desktop console cannot run. Stage 1 is read-only: Panel, Audit
-log, Alarmas and Agentes, plus the agent logs view opened from Agentes.
+log, Alarmas and Agentes, plus the agent logs view opened from Agentes. Screens,
+menus, key hints and errors are available in Spanish (default) and English.
 
 ## Install
 
@@ -45,11 +46,13 @@ It needs an interactive terminal (80x24 minimum). `NO_COLOR` disables colors.
 | `--insecure` | — | accept an invalid TLS certificate (tests only) |
 | `--view <view>` | — | first screen: `panel`, `audit`, `alarms` or `agents` |
 | `--incident <id>` | — | open the audit log on that incident |
+| `--lang <es\|en>` | `SQLAUDIT_LANG` | interface language: `es` (default) or `en`; invalid values fall back to `es` |
 
-Precedence: flags, then environment, then the saved profile. Without enough
-settings (or when the login fails) the connection screen appears: URL, token
-(hidden), a save-profile option and "Probar", which shows the control-plane
-version and the login result in plain language.
+Precedence: flags, then environment, then the saved profile. The language uses
+the same precedence (`--lang` > `SQLAUDIT_LANG` > `lang` in the profile > `es`).
+Without enough settings (or when the login fails) the connection screen appears:
+URL, token (hidden), a save-profile option and "Probar", which shows the
+control-plane version and the login result in plain language.
 
 The token is never shown or logged: the connection screen masks it and the
 profile is written with owner-only permissions (0600 on Unix).
@@ -66,10 +69,13 @@ Format (`key=value`, `#` comments, last value wins):
 ```ini
 url=https://cp:8443
 token=<administrator token>
+lang=en
 ```
 
-The file holds the token in clear text, so keep its owner-only permissions and
-treat it as a secret. Saving from the connection screen rewrites it.
+The optional `lang=es|en` key stores the interface language; the `L` key
+switches it live and saves it. The file holds the token in clear text, so keep
+its owner-only permissions and treat it as a secret. Saving from the connection
+screen rewrites it, preserving the saved language.
 
 ## Keys
 
@@ -84,6 +90,7 @@ Global:
 | `/` | filter (edit the focused field) |
 | `Esc` | close the detail, filter or logs view |
 | `r` | refresh now |
+| `L` | switch language (ES/EN) live and save it in the profile |
 | `?` | help overlay |
 | `q` | quit (asks first when filter text is unsaved) |
 
@@ -132,6 +139,8 @@ echo $?   # 1
 
 `--print-config` and `--check-config` share the same resolution as the
 interactive mode, so they also help diagnose what the TUI would use.
+`--lang es|en` and `SQLAUDIT_LANG` also apply to automation output, with the
+same precedence.
 
 ## Troubleshooting
 

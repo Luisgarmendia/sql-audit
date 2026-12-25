@@ -102,6 +102,7 @@ equivalent spellings):
 | `/extract=<dir>` | extract the payload and exit |
 | `/uninstall` | uninstall |
 | `/keepdata` | with `/uninstall`: keep the data directory |
+| `/lang=<es\|en>` (`--lang`, `-lang`) | installer language: `es` (default) or `en`; `SQLAUDIT_LANG` applies when the flag is absent, and invalid values fall back to `es` |
 | `KEY=VALUE` | overrides: `HTTP_ADDR`, `GRPC_ADDR`, `INSTALL_DIR`, `DATA_DIR`, `ADVERTISE_ADDR`, `LAUNCH` (`0` or `1`) |
 
 Defaults come from `desktop/src/bin/platform_setup/plan.rs:InstallConfig::default`
@@ -250,7 +251,9 @@ sqlaudit-agent-setup.exe /quiet [/installdir=<dir>] [KEY=VALUE ...]
 
 Its options are the same `/x`, `--x`, `-x` spellings as the platform installer
 (`desktop/src/bin/setup/args.rs`): `/quiet` (`/q`, `/silent`), `/installdir=<dir>`,
-`/extract=<dir>` and `KEY=VALUE` overrides. In quiet mode every `KEY=VALUE` is written into
+`/extract=<dir>`, `/lang=<es|en>` (`--lang`, `-lang`) and `KEY=VALUE` overrides.
+The language precedence is `--lang` > `SQLAUDIT_LANG` > `es`; invalid values fall
+back to `es`. In quiet mode every `KEY=VALUE` is written into
 the extracted `agent.conf` before the install (`desktop/src/bin/setup/quiet.rs:pipeline`),
 then it runs:
 

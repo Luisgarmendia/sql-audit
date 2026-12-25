@@ -17,7 +17,9 @@ status: current
 Where the platform produces errors, what it emits at each surface, and which code raises
 it. This is not an error taxonomy: the HTTP API has no general error codes (only the directory test and group search add a `code`), and the daemon and
 agent report failures through exit codes, log lines and returned error chains. Messages are
-reproduced exactly as the code declares them.
+reproduced exactly as the code declares them. Operator-visible messages in `controld`
+(e.g. health/network notices, PDF report labels and notifications) and the agent CLI follow
+`SQLAUDIT_LANG=es|en`: Spanish is the default and `en` selects English.
 
 ## HTTP API
 
