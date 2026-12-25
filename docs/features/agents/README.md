@@ -83,71 +83,40 @@ the text in `last_error_message` still show critical `read_error`.
 ### Coverage risk
 
 Coverage uses the last known audit health of the newest active path: the path
-with the newest `newest_event_unix_ms` (or, when none has an event time, the
-smallest `lag_seconds`). `coverage_window` is `now - oldest_file_unix_ms` and
-`atraso` is `now - newest_event_unix_ms`, falling back to `lag_seconds` when the
-newest event time is missing. If `oldest_file_unix_ms` is 0/unusable (missing,
-non-positive, in the future) or no lag fact exists, no coverage reason is
-produced. `coverage_at_risk` warns when `atraso >= window/2` (50 %) and
+with the newest `newest_event_unix_ms` (ignoring a future timestamp, which falls
+back to `lag_seconds`), or the smallest `lag_seconds` when no usable event time
+exists. `elapsed = now - oldest_file_unix_ms` and
+`atraso = now - newest_event_unix_ms` (falling back to `lag_seconds` when
+the newest event time is missing or in the future). If `oldest_file_unix_ms` is
+0/unusable (missing, non-positive, in the future) or no lag fact exists, no
+coverage reason is produced.
+
+The coverage window estimates how long the audit data is retained before SQL
+Server deletes the oldest file. With retention facts
+(`capacity = max_rollover_files * max_file_size_bytes`) and
+`total_file_bytes > 0`, the average ingest rate is
+`total_file_bytes / elapsed` and the estimated window is
+`capacity * elapsed / total_file_bytes`; with a few small files this gives days
+or weeks (no startup false alarm), and when files are full at capacity it
+approaches `elapsed` as before. When capacity or `total_file_bytes` is missing
+or 0, the window falls back to plain `elapsed`.
+
+`coverage_at_risk` warns when `atraso >= window/2` (50 %) and
 `coverage_exceeded` is critical when `atraso >= window` (the audit may already
 be rolling over and losing events); `coverage_exceeded` replaces
 `coverage_at_risk` for that path. The Spanish server message includes hours with
-one decimal, for example `Cobertura de auditoría: ~10.0 h; el agente está atrasado
-6.0 h (...)`. Both reasons also evaluate while the agent is offline, using its
-last known values (a long offline agent can show `agent_offline` together with a
-coverage warning/critical).
+one decimal, for example `Cobertura estimada de auditoría: ~10.0 h; el agente
+está atrasado 6.0 h (...)` when based on the ingest rate, or `Cobertura de
+auditoría: ~10.0 h; ...` when falling back to elapsed; both reasons also
+evaluate while the agent is offline using its last known values (a long offline
+agent can show `agent_offline` together with a coverage warning/critical).
 
-On Linux the agent's folder listing may not expose a usable file creation time;
-the agent then uses a conservative estimate from the oldest file's
-`last_write_time` (coverage window appears slightly shorter, so the warning can
-fire early), and reports 0 if neither time is usable, which produces no coverage
-reason. Windows uses the file creation time.
+On Linux the folder listing may not expose a usable creation time; the agent
+derives the oldest file time from the audit file name timestamp (a conservative
+estimate; coverage appears slightly shorter, so warnings can fire early) and
+reports 0 if no usable time exists, which produces no coverage reason. Windows
+uses the file creation time.
 
-## Configuration drift
-
-Since the agent reports `HeartbeatRequest.audit_spec_state` (`odd/tasks/evasion-detection.md`, S3/S4), `ingest.Heartbeat`
-stores the latest one per agent in `agent_spec_state` (migration `0021_agent_spec_state.sql`: `agent_id`,
-`state` JSON, `reported_at`). It is bounded: 16 server specs, 128 groups per spec, 512 database specs, 256 details
-per spec, names 256 bytes, class 32, error message 2048. Platform (`SqlAuditPlatform*`) specs are kept before any cap
-is applied, and the stored state gets `truncated` when the agent reported it or any cap cut data. A heartbeat without it (older agent, or before the first
-collection) keeps the previous one. `health.Evaluate` takes an optional `SpecInput` (nil: no drift reason) and compares
-it with what the control plane can compute:
-
-| Condition | Code | Status | Message |
-|---|---|---|---|
-| Group of the instance categories missing (`factory.ExpectedServerGroups`) | `audit_drift` | critical | "Falta el grupo X en la especificación del servidor" |
-| `LOGIN_CHANGE_PASSWORD_GROUP` or `SCHEMA_OBJECT_PERMISSION_CHANGE_GROUP` missing and never reported by the instance (script not re-applied) | `audit_script_outdated` | unchanged (not notified) | "El script de auditoría está desactualizado: …" (password changes/unlocks, or table GRANT/REVOKE/DENY) |
-| `SqlAuditPlatform_Server` missing / disabled | `audit_drift` | critical | "Falta la especificación SqlAuditPlatform_Server" / "La especificación SqlAuditPlatform_Server está deshabilitada" |
-| No platform spec in master with EXECUTE on `sys.xp_cmdshell` | `audit_drift` | critical | "Falta la especificación de xp_cmdshell en master" |
-| Any `SqlAuditPlatform*` database spec disabled | `audit_drift` | critical | "La especificación SqlAuditPlatform_DB está deshabilitada en <db>" |
-| Group on the server spec that the categories do not generate | `audit_drift_extra` | warn | "Grupo adicional X en la especificación del servidor" |
-| The agent could not read the catalog (`config_error_*`), or reported no specification at all while its audit exists (no visibility permission returns zero rows) | `drift_unknown` | warn | "Sin permiso para verificar la configuración" (nothing else is compared) |
-
-While the state is `truncated` (agent database limit, master or a database unreadable for a non-permission reason, or a
-controld cap) no "Falta …" finding is raised and `followed_coverage` is empty: the absence of a specification proves
-nothing. Disabled and extra findings stay. An agent whose instance is not in the stored categories gets no drift
-evaluation (it is not read as "all categories").
-`SENSITIVITY_CLASSIFICATION_CHANGE_GROUP` (ddl) exists only on SQL Server 2019+: it is required only when the server
-major version is known to be >= 15 and is never extra when present. The control plane does not store the server
-version yet, so today it is never required. The per-database DML specification list is not persisted, so its absence
-cannot be detected. Drift is re-evaluated on every read and every monitor check, and notified like the rest
-of health, on a status change or a new kind of reason (see [Notifications](#notifications); the monitor
-message lists the drift reasons).
-
-`LOGIN_CHANGE_PASSWORD_GROUP` and `SCHEMA_OBJECT_PERMISSION_CHANGE_GROUP` are missing from every installation
-scripted before they existed, so each is `audit_drift` only after the instance has reported it. `ingest.Heartbeat`
-keeps that memory per group in the `settings` table, one entry per instance (`audit.group_memory.<instance id>`: the
-instance creation time, host and port plus the seen groups), written only when it changes and deleted when the
-categories stop including `permission`. A different creation time, host or port does not match the entry.
-Instances cannot be deleted today; code that adds deletion must delete the entry. When a group is absent but
-remembered, ingest appends a `controld:remembered` entry to the stored server specifications, which `health` reads.
-A failed memory read or write is logged and never fails the heartbeat: after a failed read the report shows
-`audit_script_outdated` instead of `audit_drift` until the next successful one (a critical status may be notified as
-recovered meanwhile); after a failed write the next report with the group retries.
-
-`followed_coverage` in the `health` object of `GET /api/agents` marks each followed table as covered when an enabled
-platform database specification of that database has an OBJECT detail on its schema and table, or a SCHEMA detail on its
-schema.
 
 ## API
 

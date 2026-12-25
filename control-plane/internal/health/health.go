@@ -123,27 +123,41 @@ func Evaluate(audits []store.AuditHealth, lastSeen, now time.Time, spec *SpecInp
 		}
 	}
 	// Coverage uses the last known values of the most recently active audit path,
-	// also while the agent is offline.
+	// also while the agent is offline. The window estimates retention from the
+	// configured capacity and the average ingest rate when those facts exist.
 	if cov := newestCoveragePath(audits, now); cov != nil && cov.OldestFileUnixMs != nil && *cov.OldestFileUnixMs > 0 {
 		oldest := time.UnixMilli(*cov.OldestFileUnixMs).UTC()
-		window := now.Sub(oldest)
-		if window > 0 {
-			var lag time.Duration
-			hasLag := false
-			if cov.NewestEventAt != nil {
-				if d := now.Sub(cov.NewestEventAt.UTC()); d >= 0 {
-					lag, hasLag = d, true
+		elapsed := now.Sub(oldest)
+		if elapsed > 0 {
+			var totalBytes, maxFileSize, maxRollover int64
+			if cov.TotalFileBytes != nil {
+				totalBytes = *cov.TotalFileBytes
+			}
+			if cov.MaxFileSizeBytes != nil {
+				maxFileSize = *cov.MaxFileSizeBytes
+			}
+			if cov.MaxRolloverFiles != nil {
+				maxRollover = *cov.MaxRolloverFiles
+			}
+			window, estimated := coverageWindow(elapsed, totalBytes, maxFileSize, maxRollover)
+			if window > 0 {
+				var lag time.Duration
+				hasLag := false
+				if cov.NewestEventAt != nil {
+					if d := now.Sub(cov.NewestEventAt.UTC()); d >= 0 {
+						lag, hasLag = d, true
+					}
 				}
-			}
-			if !hasLag && cov.LagSeconds != nil && *cov.LagSeconds >= 0 {
-				lag, hasLag = time.Duration(*cov.LagSeconds)*time.Second, true
-			}
-			if hasLag {
-				switch {
-				case lag >= window:
-					add(StatusCritical, Reason{CodeCoverageExceeded, coverageMessage(window, lag, true), cov.Path})
-				case lag*2 >= window:
-					add(StatusWarn, Reason{CodeCoverageAtRisk, coverageMessage(window, lag, false), cov.Path})
+				if !hasLag && cov.LagSeconds != nil && *cov.LagSeconds >= 0 {
+					lag, hasLag = time.Duration(*cov.LagSeconds)*time.Second, true
+				}
+				if hasLag {
+					switch {
+					case lag >= window:
+						add(StatusCritical, Reason{CodeCoverageExceeded, coverageMessage(window, lag, true, estimated), cov.Path})
+					case lag*2 >= window:
+						add(StatusWarn, Reason{CodeCoverageAtRisk, coverageMessage(window, lag, false, estimated), cov.Path})
+					}
 				}
 			}
 		}
@@ -191,8 +205,27 @@ func newestCoveragePath(audits []store.AuditHealth, now time.Time) *store.AuditH
 	return best
 }
 
-func coverageMessage(window, lag time.Duration, exceeded bool) string {
-	base := fmt.Sprintf("Cobertura de auditoría: ~%.1f h; el agente está atrasado %.1f h", window.Hours(), lag.Hours())
+func coverageWindow(elapsed time.Duration, totalBytes, maxFileSize, maxRollover int64) (time.Duration, bool) {
+	if totalBytes > 0 && maxFileSize > 0 && maxRollover > 0 {
+		capacity := float64(maxFileSize) * float64(maxRollover)
+		seconds := capacity * elapsed.Seconds() / float64(totalBytes)
+		const maxDuration = time.Duration(1<<63 - 1)
+		if seconds >= float64(maxDuration)/float64(time.Second) {
+			return maxDuration, true
+		}
+		if seconds > 0 {
+			return time.Duration(seconds * float64(time.Second)), true
+		}
+	}
+	return elapsed, false
+}
+
+func coverageMessage(window, lag time.Duration, exceeded, estimated bool) string {
+	prefix := "Cobertura de auditoría"
+	if estimated {
+		prefix = "Cobertura estimada de auditoría"
+	}
+	base := fmt.Sprintf("%s: ~%.1f h; el agente está atrasado %.1f h", prefix, window.Hours(), lag.Hours())
 	if exceeded {
 		return base + " (los archivos de auditoría pueden estar rotando y perdiéndose)"
 	}
