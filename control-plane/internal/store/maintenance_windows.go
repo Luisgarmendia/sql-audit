@@ -99,6 +99,15 @@ func (s *Store) CreateMaintenanceWindow(ctx context.Context, w MaintenanceWindow
 	if err := normalizeMaintenanceWindow(&w); err != nil {
 		return MaintenanceWindow{}, err
 	}
+	if w.InstanceID != nil {
+		ok, err := s.instanceExists(ctx, *w.InstanceID)
+		if err != nil {
+			return MaintenanceWindow{}, err
+		}
+		if !ok {
+			return MaintenanceWindow{}, invalidMaintenanceWindow("instance_id %q does not exist", *w.InstanceID)
+		}
+	}
 	id, err := newID()
 	if err != nil {
 		return MaintenanceWindow{}, fmt.Errorf("create maintenance window: %w", err)
@@ -159,6 +168,15 @@ func (s *Store) ListMaintenanceWindows(ctx context.Context) ([]MaintenanceWindow
 func (s *Store) UpdateMaintenanceWindow(ctx context.Context, w MaintenanceWindow) (MaintenanceWindow, error) {
 	if err := normalizeMaintenanceWindow(&w); err != nil {
 		return MaintenanceWindow{}, err
+	}
+	if w.InstanceID != nil {
+		ok, err := s.instanceExists(ctx, *w.InstanceID)
+		if err != nil {
+			return MaintenanceWindow{}, err
+		}
+		if !ok {
+			return MaintenanceWindow{}, invalidMaintenanceWindow("instance_id %q does not exist", *w.InstanceID)
+		}
 	}
 	if strings.TrimSpace(w.ID) == "" {
 		return MaintenanceWindow{}, fmt.Errorf("update maintenance window: %w", ErrMaintenanceWindowNotFound)

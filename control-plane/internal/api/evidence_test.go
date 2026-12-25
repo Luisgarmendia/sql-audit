@@ -242,6 +242,23 @@ func TestEvidenceIncidentEndpointRelatedEventsAndChanges(t *testing.T) {
 	if doc.ID != inc.ID || strings.Join(doc.EventIDs, ",") != "e1,e2" || doc.Changes == nil {
 		t.Fatalf("incident.json = %+v", doc)
 	}
+	var genericDoc map[string]any
+	if err := json.Unmarshal(pkg.entries["incident.json"], &genericDoc); err != nil {
+		t.Fatal(err)
+	}
+	var detail struct {
+		DistinctStatements int `json:"distinct_statements"`
+	}
+	detailResp := alarmReq(h, "GET", "/api/incidents/"+inc.ID, "")
+	if detailResp.Code != http.StatusOK {
+		t.Fatalf("detail = %d %s", detailResp.Code, detailResp.Body)
+	}
+	if err := json.Unmarshal(detailResp.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := genericDoc["distinct_statements"].(float64); int(got) != detail.DistinctStatements {
+		t.Fatalf("incident.json distinct_statements = %v, detail = %d", genericDoc["distinct_statements"], detail.DistinctStatements)
+	}
 
 	// Baseline incident includes its changes.
 	baselineRule, err := st.CreateRule(ctx, store.AlarmRule{
@@ -343,6 +360,7 @@ func TestReportSchedulesAPICRUDAndLatest(t *testing.T) {
 	now := time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)
 	h, st, dataDir := newEvidenceEnv(t, now)
 	ctx := context.Background()
+	seedTestInstance(t, st, "i1")
 	ch, err := st.CreateNotificationChannel(ctx, archiveMasterKey, store.NotificationChannel{Name: "Ops", Type: store.ChannelEmail, Recipients: []string{"ops@example.com"}}, now)
 	if err != nil {
 		t.Fatal(err)

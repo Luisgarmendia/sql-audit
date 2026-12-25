@@ -21,14 +21,15 @@ type EvidenceStore interface {
 
 type evidenceIncidentDocument struct {
 	incidentResponse
-	Rule       incidentRuleSnapshot       `json:"rule"`
-	Group      map[string]string          `json:"group"`
-	Range      incidentRangeResponse      `json:"range"`
-	NotifiedAt *string                    `json:"notified_at"`
-	Activity   []incidentActivityResponse `json:"activity"`
-	Notes      []incidentNoteResponse     `json:"notes"`
-	EventIDs   []string                   `json:"event_ids"`
-	Changes    []incidentChangeResponse   `json:"changes"`
+	Rule               incidentRuleSnapshot       `json:"rule"`
+	Group              map[string]string          `json:"group"`
+	Range              incidentRangeResponse      `json:"range"`
+	NotifiedAt         *string                    `json:"notified_at"`
+	Activity           []incidentActivityResponse `json:"activity"`
+	Notes              []incidentNoteResponse     `json:"notes"`
+	EventIDs           []string                   `json:"event_ids"`
+	DistinctStatements int                        `json:"distinct_statements"`
+	Changes            []incidentChangeResponse   `json:"changes"`
 }
 
 var evidenceParams = map[string]bool{
@@ -76,6 +77,11 @@ func (s *server) evidenceIncident(w http.ResponseWriter, r *http.Request, id str
 	events, err := s.store.IncidentEvidenceEvents(r.Context(), sc)
 	if err != nil {
 		s.internalError(w, "query incident evidence events failed", err, "incident_id", id)
+		return
+	}
+	distinct, err := s.store.IncidentDistinctStatements(r.Context(), sc)
+	if err != nil {
+		s.internalError(w, "count incident statements failed", err, "incident_id", id)
 		return
 	}
 	group, err := store.ParseGroupKey(inc.GroupKey)
@@ -130,13 +136,14 @@ func (s *server) evidenceIncident(w http.ResponseWriter, r *http.Request, id str
 			WindowSeconds: sc.Rule.WindowSeconds, SilenceMinutes: sc.Rule.SilenceMinutes,
 			NotifyChannel: sc.Rule.NotifyChannel, ruleConditionsJSON: toRuleConditions(sc.Rule),
 		},
-		Group:      group,
-		Range:      incidentRangeResponse{From: formatTime(sc.From), To: formatTime(sc.To)},
-		NotifiedAt: notifiedAt(inc),
-		Activity:   incidentActivity(inc),
-		Notes:      noteOut,
-		EventIDs:   eventIDs,
-		Changes:    changeOut,
+		Group:              group,
+		Range:              incidentRangeResponse{From: formatTime(sc.From), To: formatTime(sc.To)},
+		NotifiedAt:         notifiedAt(inc),
+		Activity:           incidentActivity(inc),
+		Notes:              noteOut,
+		EventIDs:           eventIDs,
+		DistinctStatements: distinct,
+		Changes:            changeOut,
 	}
 	incidentJSON, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {

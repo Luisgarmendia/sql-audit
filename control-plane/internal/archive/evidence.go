@@ -184,21 +184,25 @@ func VerifyEvidenceBytes(data []byte, pub ed25519.PublicKey) (EvidenceManifest, 
 	if err != nil {
 		return EvidenceManifest{}, fmt.Errorf("open evidence package: %w", err)
 	}
+	allowedEntries := map[string]bool{"events.jsonl": true, "manifest.json": true, "manifest.sig": true, "incident.json": true}
 	entries := map[string][]byte{}
 	for _, f := range zr.File {
-		switch f.Name {
-		case "events.jsonl", "manifest.json", "manifest.sig", "incident.json":
-			rc, err := f.Open()
-			if err != nil {
-				return EvidenceManifest{}, fmt.Errorf("open %s: %w", f.Name, err)
-			}
-			b, err := io.ReadAll(rc)
-			_ = rc.Close()
-			if err != nil {
-				return EvidenceManifest{}, fmt.Errorf("read %s: %w", f.Name, err)
-			}
-			entries[f.Name] = b
+		if !allowedEntries[f.Name] {
+			return EvidenceManifest{}, fmt.Errorf("evidence package has unexpected entry %q", f.Name)
 		}
+		if _, dup := entries[f.Name]; dup {
+			return EvidenceManifest{}, fmt.Errorf("evidence package has duplicate entry %q", f.Name)
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return EvidenceManifest{}, fmt.Errorf("open %s: %w", f.Name, err)
+		}
+		b, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			return EvidenceManifest{}, fmt.Errorf("read %s: %w", f.Name, err)
+		}
+		entries[f.Name] = b
 	}
 	manBytes, ok := entries["manifest.json"]
 	if !ok {
@@ -224,6 +228,11 @@ func VerifyEvidenceBytes(data []byte, pub ed25519.PublicKey) (EvidenceManifest, 
 	}
 	if m.Kind != "incident" && m.Kind != "range" {
 		return EvidenceManifest{}, fmt.Errorf("manifest kind is %q, want incident or range", m.Kind)
+	}
+	if m.Kind == "range" {
+		if _, ok := entries["incident.json"]; ok {
+			return EvidenceManifest{}, errors.New("range evidence package has unexpected entry \"incident.json\"")
+		}
 	}
 	if m.KeyID != KeyID(pub) {
 		return EvidenceManifest{}, fmt.Errorf("manifest key id %q does not match the verification key", m.KeyID)

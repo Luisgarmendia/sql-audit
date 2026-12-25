@@ -13,6 +13,7 @@ func TestReportScheduleStoreCRUDAndValidation(t *testing.T) {
 	s, _ := openTemp(t)
 	ctx := context.Background()
 	now := time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)
+	seedStoreInstance(t, s, "i1")
 	weekday := 1
 	created, err := s.CreateReportSchedule(ctx, store.ReportSchedule{
 		Name: "Weekly ops", Kind: "instance", InstanceID: "i1", Range: "7d",
@@ -90,6 +91,7 @@ func TestMaintenanceWindowStoreCRUD(t *testing.T) {
 	s, _ := openTemp(t)
 	ctx := context.Background()
 	now := time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)
+	seedStoreInstance(t, s, "i1")
 	inst := "i1"
 	w, err := s.CreateMaintenanceWindow(ctx, store.MaintenanceWindow{
 		InstanceID: &inst, StartsAt: now, EndsAt: now.Add(2 * time.Hour), Note: "patching", CreatedBy: "admin",

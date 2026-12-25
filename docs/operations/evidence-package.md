@@ -81,7 +81,8 @@ evidence ok: N events first=<id> last=<id> sha256=<hex> key=<key_id>
 
 and exits 0. Any tampering of `events.jsonl`, `manifest.json` or
 `manifest.sig`, a wrong public key, or a missing entry prints `FAIL: <reason>`
-and exits non-zero. Keep the signed package and the public key together in your
+and exits non-zero. Verification also rejects unexpected ZIP entries, duplicate
+entries and `incident.json` in a range package. Keep the signed package and the public key together in your
 evidence archive; the public key alone cannot reveal tampering without the
 signature check.
 
@@ -94,6 +95,14 @@ signature check.
 - Generated files live under `<data-dir>/report-runs/<schedule-id>/` with
   UTC-timestamped names; each schedule keeps the newest 5 files. Download the
   latest with `GET /api/report-schedules/{id}/latest` (viewer).
+- Schedules validate selectors on create/update: `preset` uses the report
+  preset validator, `principal` uses the report glob validator, `instance_id`
+  must reference an existing instance (400 otherwise), and channels must exist.
+- Due runs are claimed atomically before generation, so concurrent ticks never
+  double-run or duplicate notifications. Due uses local wall-clock and local
+  date: a spring-forward gap runs after the local time passes, a fall-back
+  repeated hour runs once, and a missed period runs once on the next tick later
+  the same local date after its scheduled time.
 - Each successful run notifies the configured channels with source `report`
   (visible in `/api/notification-deliveries?source=report`) and a summary
   telling operators to download from Informes programados. Failures are recorded

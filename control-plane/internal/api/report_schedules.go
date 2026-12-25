@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sqlaudit/control-plane/internal/reports"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -94,6 +95,31 @@ func (s *server) reportScheduleErr(w http.ResponseWriter, err error, logMsg, id 
 	}
 }
 
+func validateReportScheduleSelectors(w http.ResponseWriter, sc store.ReportSchedule) bool {
+	kind := strings.TrimSpace(sc.Kind)
+	if strings.TrimSpace(sc.Principal) != "" || kind == store.ReportScheduleKindPrincipal {
+		p := strings.TrimSpace(sc.Principal)
+		if p == "" {
+			p = "*"
+		}
+		if err := reports.ValidatePrincipal(p); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return false
+		}
+	}
+	if strings.TrimSpace(sc.Preset) != "" || kind == store.ReportScheduleKindRisk {
+		p := strings.TrimSpace(sc.Preset)
+		if p == "" {
+			p = "brute_force_success"
+		}
+		if err := reports.ValidatePreset(p); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return false
+		}
+	}
+	return true
+}
+
 func (s *server) checkScheduleChannels(w http.ResponseWriter, r *http.Request, ids []string) bool {
 	for _, id := range ids {
 		if _, err := s.store.GetNotificationChannel(r.Context(), id); err != nil {
@@ -149,6 +175,9 @@ func (s *server) handleReportSchedules(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Preset.set && req.Preset.value != nil {
 			sc.Preset = *req.Preset.value
+		}
+		if !validateReportScheduleSelectors(w, sc) {
+			return
 		}
 		created, err := s.store.CreateReportSchedule(r.Context(), sc, s.now())
 		if err != nil {
@@ -260,6 +289,9 @@ func (s *server) updateReportSchedule(w http.ResponseWriter, r *http.Request, id
 		} else {
 			sc.Preset = *req.Preset.value
 		}
+	}
+	if !validateReportScheduleSelectors(w, sc) {
+		return
 	}
 	sc.UpdatedAt = s.now()
 	updated, err := s.store.UpdateReportSchedule(r.Context(), sc)

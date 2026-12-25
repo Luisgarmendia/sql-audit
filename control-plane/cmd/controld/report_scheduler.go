@@ -74,7 +74,11 @@ func parseTimeOfDay(v string) (hour, minute int, err error) {
 }
 
 // reportScheduleDue reports whether s should run at now in the platform zone
-// loc, at most once per daily or weekly period.
+// loc. Due is decided by local wall-clock and the current local date (not
+// time.Date, which normalizes a nonexistent DST spring-forward time backwards):
+// after the scheduled minute on the right day/weekday and not already run on
+// that local date. Missed periods run once on the next tick later the same
+// local date; a repeated fall-back hour runs only once.
 func reportScheduleDue(s store.ReportSchedule, now time.Time, loc *time.Location) bool {
 	if !s.Enabled {
 		return false
@@ -89,12 +93,16 @@ func reportScheduleDue(s store.ReportSchedule, now time.Time, loc *time.Location
 			return false
 		}
 	}
-	scheduled := time.Date(local.Year(), local.Month(), local.Day(), hour, minute, 0, 0, loc)
-	if local.Before(scheduled) {
+	if local.Hour()*60+local.Minute() < hour*60+minute {
 		return false
 	}
-	if s.LastRunAt != nil && !s.LastRunAt.Before(scheduled) {
-		return false
+	if s.LastRunAt != nil {
+		last := s.LastRunAt.In(loc)
+		ly, lm, ld := last.Date()
+		y, m, d := local.Date()
+		if ly == y && lm == m && ld == d {
+			return false
+		}
 	}
 	return true
 }
@@ -131,6 +139,13 @@ func (s *reportScheduler) scheduleRange(ctx context.Context, sc store.ReportSche
 }
 
 func (s *reportScheduler) runSchedule(ctx context.Context, sc store.ReportSchedule, now time.Time, zone string) error {
+	claimed, err := s.Store.ClaimReportScheduleRun(ctx, sc.ID, now, sc.LastRunAt)
+	if err != nil {
+		return fmt.Errorf("report schedule %s: %w", sc.ID, err)
+	}
+	if !claimed {
+		return nil
+	}
 	fail := func(err error) error {
 		status := "failed: " + err.Error()
 		if uerr := s.Store.UpdateReportScheduleRun(ctx, sc.ID, now, status, ""); uerr != nil {
