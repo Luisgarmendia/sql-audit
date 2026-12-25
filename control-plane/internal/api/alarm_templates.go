@@ -207,7 +207,7 @@ func (s *server) handleAlarmTemplateAction(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "silence_minutes must be non-negative")
 		return
 	}
-	rule, err := t.Rule(req.TemplateInputs)
+	rule, err := t.RuleLang(req.TemplateInputs, s.language())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

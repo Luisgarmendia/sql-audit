@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sqlaudit/control-plane/internal/api"
+	"github.com/sqlaudit/control-plane/internal/i18n"
 	"github.com/sqlaudit/control-plane/internal/reports"
 	"github.com/sqlaudit/control-plane/internal/rules"
 	"github.com/sqlaudit/control-plane/internal/store"
@@ -32,6 +33,8 @@ type reportScheduler struct {
 	Router  *rules.Router
 	Log     *slog.Logger
 	Now     func() time.Time
+	// Lang is the language of the notification text. Empty resolves SQLAUDIT_LANG.
+	Lang i18n.Lang
 	// Build renders one report export. Nil uses the API's report builders.
 	Build func(ctx context.Context, st *store.Store, log *slog.Logger, now func() time.Time, kind, format string, q url.Values) ([]byte, string, error)
 }
@@ -48,6 +51,13 @@ func (s *reportScheduler) now() time.Time {
 		return s.Now()
 	}
 	return time.Now()
+}
+
+func (s *reportScheduler) language() i18n.Lang {
+	if s.Lang != "" {
+		return s.Lang
+	}
+	return i18n.FromEnv()
 }
 
 func (s *reportScheduler) build(ctx context.Context, kind, format string, q url.Values) ([]byte, string, error) {
@@ -205,16 +215,17 @@ func (s *reportScheduler) runSchedule(ctx context.Context, sc store.ReportSchedu
 	}
 	pruneReportRuns(dir, reportScheduleKeep)
 	if s.Router != nil {
+		lang := s.language()
 		n := rules.Notification{
-			Rule: store.AlarmRule{Name: sc.Name}, OpenedAt: now,
-			Subject: "Informe programado: " + sc.Name,
+			Rule: store.AlarmRule{Name: sc.Name}, OpenedAt: now, Lang: lang,
+			Subject: i18n.Pick(lang, "Informe programado: ", "Scheduled report: ") + sc.Name,
 			Lines: []string{
-				"Nombre: " + sc.Name,
-				"Tipo: " + sc.Kind,
-				"Rango: " + sc.Range,
-				"Generado: " + now.UTC().Format(time.RFC3339),
-				"Archivo: " + filename,
-				"Para obtenerlo, descargue desde Informes programados",
+				i18n.Pick(lang, "Nombre: ", "Name: ") + sc.Name,
+				i18n.Pick(lang, "Tipo: ", "Type: ") + sc.Kind,
+				i18n.Pick(lang, "Rango: ", "Range: ") + sc.Range,
+				i18n.Pick(lang, "Generado: ", "Generated: ") + now.UTC().Format(time.RFC3339),
+				i18n.Pick(lang, "Archivo: ", "File: ") + filename,
+				i18n.Pick(lang, "Para obtenerlo, descargue desde Informes programados", "To get it, download it from Scheduled reports"),
 			},
 		}
 		s.Router.Send(ctx, rules.SourceReport, sc.ID, sc.ChannelIDs, n)

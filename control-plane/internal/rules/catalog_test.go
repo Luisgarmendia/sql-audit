@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sqlaudit/control-plane/internal/i18n"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -257,6 +258,48 @@ func TestCatalogInputs(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCatalogRuleLanguageDefaultName(t *testing.T) {
+	drop := templateByID(t, "drop")
+	for _, tc := range []struct {
+		name    string
+		lang    i18n.Lang
+		useRule bool
+		want    string
+	}{
+		{"rule keeps spanish", i18n.ES, true, "Eliminación de tabla o base de datos"},
+		{"rule lang spanish", i18n.ES, false, "Eliminación de tabla o base de datos"},
+		{"rule lang english", i18n.EN, false, "Table or database dropped"},
+		{"rule lang invalid defaults spanish", i18n.Lang("fr"), false, "Eliminación de tabla o base de datos"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				rule store.AlarmRule
+				err  error
+			)
+			if tc.useRule {
+				rule, err = drop.Rule(TemplateInputs{})
+			} else {
+				rule, err = drop.RuleLang(TemplateInputs{}, tc.lang)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rule.Name != tc.want {
+				t.Fatalf("name = %q, want %q", rule.Name, tc.want)
+			}
+		})
+	}
+	t.Run("explicit name wins in english", func(t *testing.T) {
+		rule, err := drop.RuleLang(TemplateInputs{Name: "custom"}, i18n.EN)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rule.Name != "custom" {
+			t.Fatalf("name = %q, want custom", rule.Name)
+		}
+	})
 }
 
 func TestCatalogTexts(t *testing.T) {

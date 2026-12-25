@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sqlaudit/control-plane/internal/api"
+	"github.com/sqlaudit/control-plane/internal/i18n"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -186,5 +187,22 @@ func TestAlarmTemplates(t *testing.T) {
 	w = alarmReq(h, "POST", "/api/alarm-rules", s5Rule)
 	if _, ok := rawFields(t, w)["template_key"]; ok || w.Code != http.StatusCreated {
 		t.Errorf("plain rule = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestAlarmTemplateActivationDefaultNameUsesRequestLanguage(t *testing.T) {
+	t.Setenv("SQLAUDIT_LANG", "")
+	st := mustStore(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	w := alarmReq(withToken(api.NewHandler(st, log, testAdminToken, api.WithLanguage(i18n.EN))),
+		"POST", "/api/alarm-templates/drop/activate", `{}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("activate = %d %s", w.Code, w.Body)
+	}
+	rule := decode[struct {
+		Name string `json:"name"`
+	}](t, w)
+	if want := "Table or database dropped"; rule.Name != want {
+		t.Fatalf("rule name = %q, want English default %q", rule.Name, want)
 	}
 }

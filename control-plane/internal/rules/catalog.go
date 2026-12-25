@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sqlaudit/control-plane/internal/i18n"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -102,9 +103,15 @@ func (t Template) Inputs() []TemplateInput {
 	return out
 }
 
-// Rule builds the alarm rule of the template with in applied. Failures wrap
-// store.ErrInvalidAlarmRule; the store validates the rest of the rule.
+// Rule builds the alarm rule of the template with in applied, using Spanish
+// for the default name. Failures wrap store.ErrInvalidAlarmRule; the store
+// validates the rest of the rule.
 func (t Template) Rule(in TemplateInputs) (store.AlarmRule, error) {
+	return t.RuleLang(in, i18n.ES)
+}
+
+// RuleLang is Rule with the default name in lang when in.Name is empty.
+func (t Template) RuleLang(in TemplateInputs, lang i18n.Lang) (store.AlarmRule, error) {
 	invalid := func(format string, args ...any) (store.AlarmRule, error) {
 		return store.AlarmRule{}, fmt.Errorf("%w: "+format, append([]any{store.ErrInvalidAlarmRule}, args...)...)
 	}
@@ -140,7 +147,7 @@ func (t Template) Rule(in TemplateInputs) (store.AlarmRule, error) {
 		FirstSeen: t.FirstSeen, RowsOver: t.RowsOver, Classified: t.Classified,
 	}
 	if r.Name == "" {
-		r.Name = t.Name.ES
+		r.Name = i18n.Pick(lang, t.Name.ES, t.Name.EN)
 	}
 	if in.Threshold != nil {
 		r.Threshold = *in.Threshold

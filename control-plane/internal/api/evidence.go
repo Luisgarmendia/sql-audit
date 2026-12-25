@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sqlaudit/control-plane/internal/archive"
+	"github.com/sqlaudit/control-plane/internal/i18n"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -17,6 +18,21 @@ import (
 type EvidenceStore interface {
 	QueryEventsForEvidence(ctx context.Context, f store.EventFilter) ([]store.Event, error)
 	IncidentEvidenceEvents(ctx context.Context, sc store.IncidentScope) ([]store.Event, error)
+}
+
+// configIncidentChangesStore is the language-aware config change query the
+// concrete store provides.
+type configIncidentChangesStore interface {
+	ConfigIncidentChangesLang(ctx context.Context, lang i18n.Lang, r store.AlarmRule, inc store.Incident, now time.Time) ([]store.BaselineChange, error)
+}
+
+// configIncidentChanges derives a config incident's changes in the request
+// language when the store supports it.
+func (s *server) configIncidentChanges(ctx context.Context, r store.AlarmRule, inc store.Incident) ([]store.BaselineChange, error) {
+	if ls, ok := s.store.(configIncidentChangesStore); ok {
+		return ls.ConfigIncidentChangesLang(ctx, s.language(), r, inc, s.now())
+	}
+	return s.store.ConfigIncidentChanges(ctx, r, inc, s.now())
 }
 
 type evidenceIncidentDocument struct {
@@ -108,7 +124,7 @@ func (s *server) evidenceIncident(w http.ResponseWriter, r *http.Request, id str
 		return
 	}
 	if sc.Rule.TemplateID == "config" {
-		configChanges, err := s.store.ConfigIncidentChanges(r.Context(), sc.Rule, inc, s.now())
+		configChanges, err := s.configIncidentChanges(r.Context(), sc.Rule, inc)
 		if err != nil {
 			s.internalError(w, "derive config incident changes failed", err, "incident_id", id)
 			return

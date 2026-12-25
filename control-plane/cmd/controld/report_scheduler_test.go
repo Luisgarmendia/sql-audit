@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sqlaudit/control-plane/internal/api"
+	"github.com/sqlaudit/control-plane/internal/i18n"
 	"github.com/sqlaudit/control-plane/internal/rules"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
@@ -99,6 +100,7 @@ func TestReportScheduleDueTimezoneAndDedup(t *testing.T) {
 }
 
 func TestReportSchedulerTimezoneGenerationRetentionAndNotification(t *testing.T) {
+	t.Setenv("SQLAUDIT_LANG", "")
 	ctx := context.Background()
 	st, dir := openSchedulerStore(t)
 	dataDir := filepath.Join(dir, "data")
@@ -224,6 +226,105 @@ func TestReportSchedulerTimezoneGenerationRetentionAndNotification(t *testing.T)
 	final, _ := st.GetReportSchedule(ctx, sched.ID)
 	if filepath.Base(final.LastFile) != now.Add(5*24*time.Hour).UTC().Format("20060102T150405Z")+".csv" {
 		t.Fatalf("last_file = %q", final.LastFile)
+	}
+}
+
+func TestReportSchedulerNotificationLanguage(t *testing.T) {
+	for _, tc := range []struct {
+		name, env, subject string
+		lang               i18n.Lang
+		want, forbid       []string
+	}{
+		{
+			name: "spanish default", env: "", subject: "Informe programado: Daily ops",
+			want: []string{"Nombre: Daily ops", "Tipo: instance", "Rango: 24h", "Generado: ", "Archivo: ",
+				"Para obtenerlo, descargue desde Informes programados"},
+		},
+		{
+			name: "english env", env: "en", subject: "Scheduled report: Daily ops",
+			want: []string{"Name: Daily ops", "Type: instance", "Range: 24h", "Generated: ", "File: ",
+				"To get it, download it from Scheduled reports"},
+			forbid: []string{"Informe programado", "Nombre:", "Tipo:", "Rango:", "Generado:", "Archivo:", "descargue desde"},
+		},
+		{
+			name: "english explicit lang overrides env", env: "es", subject: "Scheduled report: Daily ops",
+			lang: i18n.EN,
+			want: []string{"Name: Daily ops", "Type: instance", "Range: 24h", "Generated: ", "File: ",
+				"To get it, download it from Scheduled reports"},
+			forbid: []string{"Informe programado", "Nombre:", "Tipo:", "Rango:", "Generado:", "Archivo:", "descargue desde"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SQLAUDIT_LANG", tc.env)
+			ctx := context.Background()
+			st, dir := openSchedulerStore(t)
+			dataDir := filepath.Join(dir, "data")
+			seedSchedulerInstance(t, st, "i1")
+			if err := st.SaveTimeZone(ctx, "UTC"); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)
+			payloads := make(chan map[string]any, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var p map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&p)
+				payloads <- p
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
+			ch, err := st.CreateNotificationChannel(ctx, schedulerTestKey, store.NotificationChannel{
+				Name: "Ops webhook", Type: store.ChannelWebhook, URL: srv.URL,
+			}, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Insert(ctx, store.Event{
+				ID: "ev1", OccurredAt: now.Add(-time.Hour), ReceivedAt: now.Add(-time.Hour), InstanceID: "i1",
+				Engine: "sql_server", Category: "login", Action: "LOGIN_FAILED", Principal: "alice",
+				Success: false, Severity: "high", SessionID: "s", SequenceNo: 1, Raw: `{"n":1}`,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			router := &rules.Router{Store: st, Deliverer: rules.NewDeliverer(nil), MasterKey: schedulerTestKey,
+				Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return now }}
+			if _, err := st.CreateReportSchedule(ctx, store.ReportSchedule{
+				Name: "Daily ops", Kind: "instance", InstanceID: "i1", Range: "24h", Cadence: "daily",
+				TimeOfDay: "09:00", Format: "csv", ChannelIDs: []string{ch.ID}, Enabled: true, CreatedBy: "admin",
+			}, now.Add(-time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			clock := now
+			sch := newTestScheduler(st, dataDir, router, &clock)
+			sch.Lang = tc.lang
+			if err := runReportSchedulesOnce(ctx, sch); err != nil {
+				t.Fatalf("run once: %v", err)
+			}
+			var payload map[string]any
+			select {
+			case payload = <-payloads:
+			default:
+				t.Fatal("webhook was not called")
+			}
+			if subject, _ := payload["subject"].(string); subject != tc.subject {
+				t.Fatalf("subject = %q, want %q", subject, tc.subject)
+			}
+			lines, _ := payload["lines"].([]any)
+			var joined []string
+			for _, v := range lines {
+				joined = append(joined, v.(string))
+			}
+			text := strings.Join(joined, "\n")
+			for _, want := range tc.want {
+				if !strings.Contains(text, want) {
+					t.Errorf("notification lines missing %q:\n%s", want, text)
+				}
+			}
+			for _, forbid := range tc.forbid {
+				if strings.Contains(text, forbid) {
+					t.Errorf("notification lines contain Spanish %q:\n%s", forbid, text)
+				}
+			}
+		})
 	}
 }
 
