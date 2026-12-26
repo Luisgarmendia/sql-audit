@@ -22,3 +22,4 @@
 
 ## Log
 - L1 Live report S1; root cause S2; scope S3-S6 and tasks T1-T4.
+- L2 T3 web 2ccfa2c + bundle 5a1d36c (509 web tests); T2 desktop dc990cc (lib 400/bin 404); T1 backend latest commit (bounded scanCap, migration 0049 indexes, scan_capped top-level grouped response; go test ./... + vet green). Docs/notes/bump pending.
