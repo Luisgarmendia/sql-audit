@@ -45,6 +45,19 @@ func utf16Units(s string) int {
 	return n
 }
 
+// fullStatementRecord mirrors the statement length check of partColumns: a
+// record whose statement text reaches the record size can be followed by
+// another part of the same statement.
+func fullStatementRecord(e Event, raw eventRaw) bool {
+	text := ""
+	if raw.Statement != nil {
+		text = *raw.Statement
+	} else if e.Statement != nil {
+		text = *e.Statement
+	}
+	return utf16Units(text) >= statementRecordChars
+}
+
 func (s *Store) partRecords(ctx context.Context, where string, args []any) ([]partRecord, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+partColumns+` FROM audit_events `+where, args...)
 	if err != nil {

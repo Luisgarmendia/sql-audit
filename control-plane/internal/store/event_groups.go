@@ -11,6 +11,12 @@ import (
 // ChildrenTotal keeps the real count and truncated reports the cap.
 const MaxGroupChildren = 100
 
+// Bounds of the recent event window scanned by grouped listing.
+const (
+	MinGroupScanEvents = 5000
+	MaxGroupScanEvents = 20000
+)
+
 // Group roles and link states exposed by the grouped read API.
 const (
 	EventGroupRoleParent     = "parent"
@@ -61,6 +67,9 @@ type EventGroup struct {
 type logicalUnit struct {
 	key         string
 	event       Event
+	raw         eventRaw
+	pos         filePos
+	rawSet      bool
 	members     []Event
 	split       bool
 	splitLoaded bool
@@ -71,14 +80,46 @@ type logicalUnit struct {
 	link        string
 }
 
+func (u *logicalUnit) ensureRaw() {
+	if u.rawSet {
+		return
+	}
+	u.raw = parseEventRaw(u.event.Raw)
+	u.pos = eventPos(u.event, u.raw)
+	u.rawSet = true
+}
+
+// EventGroupPage is one bounded grouped list page. Total is exact when
+// ScanCapped is false; when the scan cap truncated the matching events before
+// exhausting them, ScanCapped is true and Total is offset + len(Groups).
+type EventGroupPage struct {
+	Groups       []EventGroup
+	Total        int
+	ScanCapped   bool
+	QueryResults map[string]QueryResult
+}
+
 // QueryEventGroups returns the grouped view of the events matching f, newest
 // group first, plus the total number of groups ignoring limit and offset.
 // Limit and offset page groups, never splitting a group across pages. Hidden
 // batch rows are not returned as groups by themselves, but serve as parents of
-// their confidently linked visible access events.
+// their confidently linked visible access events. The scan is bounded to a
+// recent event window; use QueryEventGroupsPage to observe ScanCapped.
 func (s *Store) QueryEventGroups(ctx context.Context, f EventFilter) ([]EventGroup, int, error) {
+	page, err := s.queryEventGroups(ctx, f, false)
+	return page.Groups, page.Total, err
+}
+
+// QueryEventGroupsPage is QueryEventGroups plus the bounded-scan flag and the
+// derived query results of the returned page, computed with the same link
+// catalog built for grouping.
+func (s *Store) QueryEventGroupsPage(ctx context.Context, f EventFilter) (EventGroupPage, error) {
+	return s.queryEventGroups(ctx, f, true)
+}
+
+func (s *Store) queryEventGroups(ctx context.Context, f EventFilter, withResults bool) (EventGroupPage, error) {
 	if f.Offset < 0 {
-		return nil, 0, fmt.Errorf("query events: offset must be non-negative, got %d", f.Offset)
+		return EventGroupPage{}, fmt.Errorf("query events: offset must be non-negative, got %d", f.Offset)
 	}
 	limit := f.Limit
 	if limit <= 0 {
@@ -90,50 +131,108 @@ func (s *Store) QueryEventGroups(ctx context.Context, f EventFilter) ([]EventGro
 	f.ftsMatch = s.searchMatch(ctx, f.Query)
 	f.ftsStatementMatch = s.searchMatchCols(ctx, f.StatementQuery, ftsStatementColumns)
 	where, args := eventConditions(f, false)
-	matched, err := s.allEventsForWhere(ctx, where, args)
+	scanCap := groupScanCap(f.Offset, limit)
+	matched, scanCapped, err := s.recentEventsForWhere(ctx, where, args, scanCap)
 	if err != nil {
-		return nil, 0, err
+		return EventGroupPage{}, err
 	}
-	groups, err := s.buildEventGroups(ctx, matched)
+	cache := newRawCache()
+	groups, cat, err := s.buildEventGroups(ctx, matched, cache)
 	if err != nil {
-		return nil, 0, err
+		return EventGroupPage{}, err
+	}
+	pageGroups := []EventGroup{}
+	if f.Offset < len(groups) {
+		end := min(f.Offset+limit, len(groups))
+		pageGroups = append(pageGroups, groups[f.Offset:end]...)
 	}
 	total := len(groups)
-	if f.Offset >= total {
-		return []EventGroup{}, total, nil
+	if scanCapped {
+		total = f.Offset + len(pageGroups)
 	}
-	end := min(f.Offset+limit, total)
-	return append([]EventGroup{}, groups[f.Offset:end]...), total, nil
+	page := EventGroupPage{Groups: pageGroups, Total: total, ScanCapped: scanCapped}
+	if withResults && len(pageGroups) > 0 && cat != nil {
+		page.QueryResults, err = s.queryResultsForGroupedPage(ctx, pageGroups, cat, cache)
+		if err != nil {
+			return EventGroupPage{}, err
+		}
+	}
+	return page, nil
 }
 
-func (s *Store) allEventsForWhere(ctx context.Context, where string, args []any) ([]Event, error) {
+// groupScanCap sizes the recent event window for a page: at least
+// MinGroupScanEvents, four events per requested group, and at most
+// MaxGroupScanEvents.
+func groupScanCap(offset, limit int) int {
+	if offset >= MaxGroupScanEvents || limit >= MaxGroupScanEvents {
+		return MaxGroupScanEvents
+	}
+	target := offset + limit
+	if target <= 0 {
+		return MinGroupScanEvents
+	}
+	if target > MaxGroupScanEvents/4 {
+		return MaxGroupScanEvents
+	}
+	scanCap := target * 4
+	if scanCap < MinGroupScanEvents {
+		scanCap = MinGroupScanEvents
+	}
+	return scanCap
+}
+
+func (s *Store) recentEventsForWhere(ctx context.Context, where string, args []any, limit int) ([]Event, bool, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+eventColumns+` FROM audit_events `+where+
-		` ORDER BY occurred_at DESC, sequence_no DESC, id DESC`, args...)
+		` ORDER BY occurred_at DESC, sequence_no DESC, id DESC LIMIT ?`,
+		append(append([]any{}, args...), limit+1)...)
 	if err != nil {
-		return nil, fmt.Errorf("query events: %w", err)
+		return nil, false, fmt.Errorf("query events: %w", err)
 	}
 	defer rows.Close()
-	var out []Event
+	out := make([]Event, 0, min(limit, 1024))
+	capped := false
 	for rows.Next() {
+		if len(out) >= limit {
+			capped = true
+			break
+		}
 		e, err := scanEvent(rows)
 		if err != nil {
-			return nil, fmt.Errorf("scan event: %w", err)
+			return nil, false, fmt.Errorf("scan event: %w", err)
 		}
 		out = append(out, e)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate events: %w", err)
+		return nil, false, fmt.Errorf("iterate events: %w", err)
 	}
-	return out, nil
+	return out, capped, nil
 }
 
-func (s *Store) logicalUnitsFromEvents(ctx context.Context, events []Event) ([]*logicalUnit, error) {
+func (s *Store) logicalUnitsFromEvents(ctx context.Context, events []Event, cache rawCache) ([]*logicalUnit, error) {
 	if len(events) == 0 {
 		return nil, nil
 	}
-	records, err := s.partRecordsForEvents(ctx, events)
-	if err != nil {
-		return nil, err
+	if cache == nil {
+		cache = newRawCache()
+	}
+	// Only records carrying a sequence group or a statement that filled its
+	// audit record can start or belong to a split run (see statementRuns and
+	// continues). Events with neither cannot be part of one, so skip the part
+	// lookup entirely when none exist.
+	candidates := make([]Event, 0, len(events))
+	for _, e := range events {
+		raw := cache.raw(e)
+		if raw.SequenceGroupID != "" || fullStatementRecord(e, raw) {
+			candidates = append(candidates, e)
+		}
+	}
+	var records []partRecord
+	if len(candidates) > 0 {
+		var err error
+		records, err = s.partRecordsForEvents(ctx, candidates)
+		if err != nil {
+			return nil, err
+		}
 	}
 	runs := statementRuns(records)
 	runOf := map[string]int{}
@@ -160,7 +259,8 @@ func (s *Store) logicalUnitsFromEvents(ctx context.Context, events []Event) ([]*
 		}
 		u := units[key]
 		if u == nil {
-			u = &logicalUnit{key: key, event: e, split: runLen > 1}
+			raw := cache.raw(e)
+			u = &logicalUnit{key: key, event: e, raw: raw, pos: eventPos(e, raw), rawSet: true, split: runLen > 1}
 			units[key] = u
 			order = append(order, key)
 		}
@@ -186,6 +286,9 @@ func (s *Store) logicalUnitsFromEvents(ctx context.Context, events []Event) ([]*
 			for _, u := range units {
 				if rep, ok := loaded[u.key]; ok {
 					u.event = rep
+					u.raw = cache.raw(rep)
+					u.pos = eventPos(rep, u.raw)
+					u.rawSet = true
 				}
 			}
 		}
@@ -194,6 +297,9 @@ func (s *Store) logicalUnitsFromEvents(ctx context.Context, events []Event) ([]*
 		u := units[key]
 		if rep, ok := byID[u.key]; ok {
 			u.event = rep
+			u.raw = cache.raw(rep)
+			u.pos = eventPos(rep, u.raw)
+			u.rawSet = true
 		}
 		if err := s.resolveUnitSplit(ctx, u); err != nil {
 			return nil, err
@@ -236,17 +342,26 @@ type groupAccumulator struct {
 	standalone    *logicalUnit
 }
 
-func (s *Store) buildEventGroups(ctx context.Context, matched []Event) ([]EventGroup, error) {
+func (s *Store) buildEventGroups(ctx context.Context, matched []Event, cache rawCache) ([]EventGroup, *linkCatalog, error) {
 	if len(matched) == 0 {
-		return []EventGroup{}, nil
+		return []EventGroup{}, nil, nil
 	}
-	units, err := s.logicalUnitsFromEvents(ctx, matched)
-	if err != nil {
-		return nil, err
+	if cache == nil {
+		cache = newRawCache()
 	}
-	batchEvents, err := s.loadBatchEventsFor(ctx, matched)
+	units, err := s.logicalUnitsFromEvents(ctx, matched, cache)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	linkEvents := make([]Event, 0, len(matched))
+	for _, e := range matched {
+		if isAccessEvent(e) || isBatchAction(e.Action) {
+			linkEvents = append(linkEvents, e)
+		}
+	}
+	batchEvents, err := s.loadBatchEventsFor(ctx, linkEvents)
+	if err != nil {
+		return nil, nil, err
 	}
 	var extra []Event
 	for _, e := range matched {
@@ -274,7 +389,7 @@ func (s *Store) buildEventGroups(ctx context.Context, matched []Event) ([]EventG
 		return agg
 	}
 	for _, u := range units {
-		raw := parseEventRaw(u.event.Raw)
+		raw := cache.raw(u.event)
 		switch {
 		case isBatchAction(u.event.Action):
 			key := logicalBatchKey(u.event, raw)
@@ -325,7 +440,7 @@ func (s *Store) buildEventGroups(ctx context.Context, matched []Event) ([]EventG
 		parentSplit := agg.matchedParent != nil && agg.matchedParent.split
 		group, err := s.buildBatchEventGroup(ctx, b, agg.children, EventGroupRoleParent, "", parentSplit)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		out = append(out, group)
 	}
@@ -352,7 +467,7 @@ func (s *Store) buildEventGroups(ctx context.Context, matched []Event) ([]EventG
 		}
 		return out[i].ID < out[j].ID
 	})
-	return out, nil
+	return out, cat, nil
 }
 
 func (s *Store) buildBatchEventGroup(ctx context.Context, b *logicalBatch, units []*logicalUnit, role, parentID string, parentSplit bool) (EventGroup, error) {
@@ -441,23 +556,37 @@ func latestOccurrence(events ...Event) (time.Time, uint64) {
 }
 
 func sortLogicalUnitsAsc(units []*logicalUnit) {
-	sort.Slice(units, func(i, j int) bool {
-		ri, rj := parseEventRaw(units[i].event.Raw), parseEventRaw(units[j].event.Raw)
-		pi, pj := eventPos(units[i].event, ri), eventPos(units[j].event, rj)
-		if pi.has && pj.has {
-			if c := comparePos(pi, pj); c != 0 {
+	type unitKey struct {
+		unit     *logicalUnit
+		has      bool
+		pos      filePos
+		occurred time.Time
+		seq      uint64
+		id       string
+	}
+	keys := make([]unitKey, len(units))
+	for i, u := range units {
+		u.ensureRaw()
+		keys[i] = unitKey{unit: u, has: u.pos.has, pos: u.pos, occurred: u.event.OccurredAt,
+			seq: u.event.SequenceNo, id: u.event.ID}
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].has && keys[j].has {
+			if c := comparePos(keys[i].pos, keys[j].pos); c != 0 {
 				return c < 0
 			}
 		}
-		ei, ej := units[i].event, units[j].event
-		if !ei.OccurredAt.Equal(ej.OccurredAt) {
-			return ei.OccurredAt.Before(ej.OccurredAt)
+		if !keys[i].occurred.Equal(keys[j].occurred) {
+			return keys[i].occurred.Before(keys[j].occurred)
 		}
-		if ei.SequenceNo != ej.SequenceNo {
-			return ei.SequenceNo < ej.SequenceNo
+		if keys[i].seq != keys[j].seq {
+			return keys[i].seq < keys[j].seq
 		}
-		return ei.ID < ej.ID
+		return keys[i].id < keys[j].id
 	})
+	for i := range keys {
+		units[i] = keys[i].unit
+	}
 }
 
 func dedupeEvents(events []Event) []Event {
@@ -533,7 +662,7 @@ func (s *Store) batchChildren(ctx context.Context, b *logicalBatch) ([]*logicalU
 	if len(accesses) == 0 {
 		return nil, nil
 	}
-	return s.logicalUnitsFromEvents(ctx, accesses)
+	return s.logicalUnitsFromEvents(ctx, accesses, newRawCache())
 }
 
 // EventGroupForEvent returns the detail group context of one event: its batch

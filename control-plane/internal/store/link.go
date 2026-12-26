@@ -42,6 +42,21 @@ func parseEventRaw(s string) eventRaw {
 	return r
 }
 
+type rawCache map[string]eventRaw
+
+func newRawCache() rawCache {
+	return make(rawCache)
+}
+
+func (c rawCache) raw(e Event) eventRaw {
+	if r, ok := c[e.ID]; ok {
+		return r
+	}
+	r := parseEventRaw(e.Raw)
+	c[e.ID] = r
+	return r
+}
+
 func rawInt64(p *int64) int64 {
 	if p == nil {
 		return 0
@@ -272,41 +287,44 @@ func derefString(p *string) string {
 	return *p
 }
 
+type batchMember struct {
+	event Event
+	raw   eventRaw
+	pos   filePos
+}
+
 func groupLogicalBatches(events []Event) []*logicalBatch {
-	groups := map[string][]Event{}
+	groups := map[string][]batchMember{}
 	for _, e := range events {
 		raw := parseEventRaw(e.Raw)
 		key := logicalBatchKey(e, raw)
-		groups[key] = append(groups[key], e)
+		groups[key] = append(groups[key], batchMember{event: e, raw: raw, pos: eventPos(e, raw)})
 	}
 	out := make([]*logicalBatch, 0, len(groups))
 	for key, members := range groups {
 		sort.Slice(members, func(i, j int) bool {
-			ri, rj := parseEventRaw(members[i].Raw), parseEventRaw(members[j].Raw)
-			ci := comparePos(eventPos(members[i], ri), eventPos(members[j], rj))
+			ci := comparePos(members[i].pos, members[j].pos)
 			if ci != 0 {
 				return ci < 0
 			}
-			if members[i].SequenceNo != members[j].SequenceNo {
-				return members[i].SequenceNo < members[j].SequenceNo
+			if members[i].event.SequenceNo != members[j].event.SequenceNo {
+				return members[i].event.SequenceNo < members[j].event.SequenceNo
 			}
-			return members[i].ID < members[j].ID
+			return members[i].event.ID < members[j].event.ID
 		})
 		rep := members[0]
-		raw := parseEventRaw(rep.Raw)
 		batchStatement := ""
 		for _, m := range members {
-			r := parseEventRaw(m.Raw)
-			if st := eventStatement(m, r); len(st) > len(batchStatement) {
+			if st := eventStatement(m.event, m.raw); len(st) > len(batchStatement) {
 				batchStatement = st
 			}
 		}
 		// A split group's members share the counts; the first part is the id.
 		out = append(out, &logicalBatch{
-			key: key, rep: rep, raw: raw, statement: batchStatement, occurred: rep.OccurredAt.UTC(),
-			duration: rawInt64(raw.DurationMilliseconds),
-			pos:      eventPos(rep, raw),
-			rowsOut:  rawInt64(raw.ResponseRows), rowsAff: rawInt64(raw.AffectedRows),
+			key: key, rep: rep.event, raw: rep.raw, statement: batchStatement, occurred: rep.event.OccurredAt.UTC(),
+			duration: rawInt64(rep.raw.DurationMilliseconds),
+			pos:      rep.pos,
+			rowsOut:  rawInt64(rep.raw.ResponseRows), rowsAff: rawInt64(rep.raw.AffectedRows),
 			partCount: len(members),
 		})
 	}
@@ -420,12 +438,39 @@ func queryResultFromBatch(b *logicalBatch) *QueryResult {
 	}
 }
 
+const (
+	batchLoadLimit = 2000
+	// batchLinkLookahead bounds how long after the latest matched event a
+	// batch may end and still cover it (the link window uses the batch's
+	// duration, which is unbounded in the stored raw JSON).
+	batchLinkLookahead = 24 * time.Hour
+)
+
+func batchLoadLimitFor(eventCount int) int {
+	limit := batchLoadLimit
+	if eventCount > 0 {
+		if eventCount >= MaxGroupScanEvents {
+			return MaxGroupScanEvents
+		}
+		if doubled := eventCount * 2; doubled > limit {
+			limit = doubled
+		}
+	}
+	if limit > MaxGroupScanEvents {
+		limit = MaxGroupScanEvents
+	}
+	return limit
+}
+
 // loadBatchEventsFor reads the batch/RPC_COMPLETED events that can be linked to
-// any of events, bounded by each (instance, database) and the page's oldest time.
+// any of events, bounded by each (instance, database) and a time range around
+// the events. Batches linking an event end at or after it, so the range starts
+// at the oldest event and looks a bounded time past the newest event.
 func (s *Store) loadBatchEventsFor(ctx context.Context, events []Event) ([]Event, error) {
 	type pair struct {
 		instance, database string
-		min                time.Time
+		min, max           time.Time
+		count              int
 	}
 	pairs := map[string]*pair{}
 	for _, e := range events {
@@ -435,11 +480,17 @@ func (s *Store) loadBatchEventsFor(ctx context.Context, events []Event) ([]Event
 		k := rowCountsKey(e.InstanceID, *e.DatabaseName)
 		p := pairs[k]
 		if p == nil {
-			p = &pair{instance: e.InstanceID, database: *e.DatabaseName, min: e.OccurredAt}
+			p = &pair{instance: e.InstanceID, database: *e.DatabaseName, min: e.OccurredAt, max: e.OccurredAt}
 			pairs[k] = p
-		} else if e.OccurredAt.Before(p.min) {
-			p.min = e.OccurredAt
+		} else {
+			if e.OccurredAt.Before(p.min) {
+				p.min = e.OccurredAt
+			}
+			if e.OccurredAt.After(p.max) {
+				p.max = e.OccurredAt
+			}
 		}
+		p.count++
 	}
 	var out []Event
 	keys := make([]string, 0, len(pairs))
@@ -447,52 +498,84 @@ func (s *Store) loadBatchEventsFor(ctx context.Context, events []Event) ([]Event
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	for _, k := range keys {
-		p := pairs[k]
-		rows, err := s.db.QueryContext(ctx, `SELECT `+eventColumns+` FROM audit_events
-			WHERE instance_id = ? AND database_name = ? AND action IN `+batchActionsIn+`
-				AND occurred_at >= ?
-			ORDER BY occurred_at ASC, sequence_no ASC LIMIT 2000`,
-			p.instance, p.database, p.min.UTC().Format(timeLayout))
+	load := func(query string, args ...any) error {
+		rows, err := s.db.QueryContext(ctx, query, args...)
 		if err != nil {
-			return nil, fmt.Errorf("load batch events: %w", err)
+			return fmt.Errorf("load batch events: %w", err)
 		}
 		for rows.Next() {
 			e, err := scanEvent(rows)
 			if err != nil {
 				rows.Close()
-				return nil, fmt.Errorf("scan batch event: %w", err)
+				return fmt.Errorf("scan batch event: %w", err)
 			}
 			out = append(out, e)
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
-			return nil, fmt.Errorf("iterate batch events: %w", err)
+			return fmt.Errorf("iterate batch events: %w", err)
 		}
 		if err := rows.Close(); err != nil {
-			return nil, fmt.Errorf("close batch events: %w", err)
+			return fmt.Errorf("close batch events: %w", err)
+		}
+		return nil
+	}
+	for _, k := range keys {
+		p := pairs[k]
+		limit := batchLoadLimitFor(p.count)
+		minAt := p.min.UTC().Format(timeLayout)
+		maxAt := p.max.UTC().Format(timeLayout)
+		// Batches ending inside the window, newest first.
+		if err := load(`SELECT `+eventColumns+` FROM audit_events
+			WHERE instance_id = ? AND database_name = ? AND action IN `+batchActionsIn+`
+				AND occurred_at >= ? AND occurred_at <= ?
+			ORDER BY occurred_at DESC, sequence_no DESC, id DESC LIMIT ?`,
+			p.instance, p.database, minAt, maxAt, limit); err != nil {
+			return nil, err
+		}
+		// Batches ending shortly after the newest event; nearest first.
+		lookaheadAt := p.max.Add(batchLinkLookahead).UTC().Format(timeLayout)
+		if err := load(`SELECT `+eventColumns+` FROM audit_events
+			WHERE instance_id = ? AND database_name = ? AND action IN `+batchActionsIn+`
+				AND occurred_at > ? AND occurred_at <= ?
+			ORDER BY occurred_at ASC, sequence_no ASC, id ASC LIMIT ?`,
+			p.instance, p.database, maxAt, lookaheadAt, limit); err != nil {
+			return nil, err
 		}
 	}
 	return out, nil
 }
 
 func sortAccessEventsAsc(events []Event) {
-	sort.Slice(events, func(i, j int) bool {
-		ri, rj := parseEventRaw(events[i].Raw), parseEventRaw(events[j].Raw)
-		pi, pj := eventPos(events[i], ri), eventPos(events[j], rj)
-		if pi.has && pj.has {
-			if c := comparePos(pi, pj); c != 0 {
+	type accessKey struct {
+		e        Event
+		pos      filePos
+		occurred time.Time
+		seq      uint64
+		id       string
+	}
+	keys := make([]accessKey, len(events))
+	for i, e := range events {
+		raw := parseEventRaw(e.Raw)
+		keys[i] = accessKey{e: e, pos: eventPos(e, raw), occurred: e.OccurredAt, seq: e.SequenceNo, id: e.ID}
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].pos.has && keys[j].pos.has {
+			if c := comparePos(keys[i].pos, keys[j].pos); c != 0 {
 				return c < 0
 			}
 		}
-		if !events[i].OccurredAt.Equal(events[j].OccurredAt) {
-			return events[i].OccurredAt.Before(events[j].OccurredAt)
+		if !keys[i].occurred.Equal(keys[j].occurred) {
+			return keys[i].occurred.Before(keys[j].occurred)
 		}
-		if events[i].SequenceNo != events[j].SequenceNo {
-			return events[i].SequenceNo < events[j].SequenceNo
+		if keys[i].seq != keys[j].seq {
+			return keys[i].seq < keys[j].seq
 		}
-		return events[i].ID < events[j].ID
+		return keys[i].id < keys[j].id
 	})
+	for i := range keys {
+		events[i] = keys[i].e
+	}
 }
 
 func sortEventsNewestFirst(events []Event) {
@@ -610,41 +693,86 @@ func (s *Store) linkedAccessEventsForTargets(ctx context.Context, targets []*log
 	return out, nil
 }
 
-// AnnotateEventQueryResults adds the derived link state to the enabled-database
-// access events of a page. Database keys without row counts enabled are
-// absent (neither field is shown).
-func (s *Store) AnnotateEventQueryResults(ctx context.Context, events []Event) (map[string]QueryResult, error) {
+func (s *Store) enabledAccessEvents(ctx context.Context, events []Event) ([]Event, error) {
 	enabled, err := s.EnabledRowCountDatabases(ctx)
 	if err != nil {
 		return nil, err
 	}
+	seen := map[string]bool{}
 	var filtered []Event
 	for _, e := range events {
+		if seen[e.ID] {
+			continue
+		}
+		seen[e.ID] = true
 		if e.DatabaseName == nil || !enabled[rowCountsKey(e.InstanceID, *e.DatabaseName)] || !isAccessEvent(e) {
 			continue
 		}
 		filtered = append(filtered, e)
 	}
+	return filtered, nil
+}
+
+func annotateAccessEventsWithCatalog(events []Event, cat *linkCatalog, cache rawCache) map[string]QueryResult {
 	out := map[string]QueryResult{}
+	if cache == nil {
+		cache = newRawCache()
+	}
+	for _, e := range events {
+		res := linkAccessToCatalog(e, cache.raw(e), cat)
+		if res.batch != nil {
+			out[e.ID] = *queryResultFromBatch(res.batch)
+		} else {
+			out[e.ID] = QueryResult{Unlinked: res.unlinked}
+		}
+	}
+	return out
+}
+
+func (s *Store) queryResultsForGroupedPage(ctx context.Context, groups []EventGroup, cat *linkCatalog, cache rawCache) (map[string]QueryResult, error) {
+	var events []Event
+	seen := map[string]bool{}
+	add := func(e Event) {
+		if !seen[e.ID] {
+			seen[e.ID] = true
+			events = append(events, e)
+		}
+	}
+	for _, g := range groups {
+		add(g.Event)
+		for _, c := range g.Children {
+			add(c.Event)
+		}
+	}
+	if len(events) == 0 {
+		return map[string]QueryResult{}, nil
+	}
+	filtered, err := s.enabledAccessEvents(ctx, events)
+	if err != nil {
+		return nil, err
+	}
 	if len(filtered) == 0 {
-		return out, nil
+		return map[string]QueryResult{}, nil
+	}
+	return annotateAccessEventsWithCatalog(filtered, cat, cache), nil
+}
+
+// AnnotateEventQueryResults adds the derived link state to the enabled-database
+// access events of a page. Database keys without row counts enabled are
+// absent (neither field is shown).
+func (s *Store) AnnotateEventQueryResults(ctx context.Context, events []Event) (map[string]QueryResult, error) {
+	filtered, err := s.enabledAccessEvents(ctx, events)
+	if err != nil {
+		return nil, err
+	}
+	if len(filtered) == 0 {
+		return map[string]QueryResult{}, nil
 	}
 	batchEvents, err := s.loadBatchEventsFor(ctx, filtered)
 	if err != nil {
 		return nil, err
 	}
-	cat := buildLinkCatalog(batchEvents)
-	for _, e := range filtered {
-		raw := parseEventRaw(e.Raw)
-		res := linkAccessToCatalog(e, raw, cat)
-		if res.batch != nil {
-			qr := queryResultFromBatch(res.batch)
-			out[e.ID] = *qr
-		} else {
-			out[e.ID] = QueryResult{Unlinked: res.unlinked}
-		}
-	}
-	return out, nil
+	return annotateAccessEventsWithCatalog(filtered, buildLinkCatalog(batchEvents), newRawCache()), nil
 }
 
 // QueryResultForEvent returns the derived query_result for one event when its

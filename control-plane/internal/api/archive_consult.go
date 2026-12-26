@@ -163,11 +163,11 @@ func (s *server) handleConsultEvents(w http.ResponseWriter, r *http.Request, id 
 	var out eventsResponse
 	err := s.consult.Use(id, func(st *store.Store) error {
 		if f.Grouped {
-			groups, total, qerr := st.QueryEventGroups(r.Context(), f)
+			page, qerr := st.QueryEventGroupsPage(r.Context(), f)
 			if qerr != nil {
 				return qerr
 			}
-			out = newGroupedEventsResponse(groups, total, f)
+			out = newGroupedEventsResponse(page.Groups, page.Total, page.ScanCapped, f)
 			return nil
 		}
 		evs, total, qerr := st.QueryEvents(r.Context(), f)

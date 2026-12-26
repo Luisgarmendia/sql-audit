@@ -33,6 +33,7 @@ var staticFS embed.FS
 type Store interface {
 	QueryEvents(ctx context.Context, f store.EventFilter) ([]store.Event, int, error)
 	QueryEventGroups(ctx context.Context, f store.EventFilter) ([]store.EventGroup, int, error)
+	QueryEventGroupsPage(ctx context.Context, f store.EventFilter) (store.EventGroupPage, error)
 	Timeline(ctx context.Context, f store.EventFilter, limit, offset int) ([]store.Event, int, error)
 	EventByID(ctx context.Context, id string) (store.Event, error)
 	EventParts(ctx context.Context, e store.Event) (store.EventParts, error)
@@ -542,10 +543,11 @@ func toEventResponse(e store.Event) eventResponse {
 }
 
 type eventsResponse struct {
-	Items  []eventResponse `json:"items"`
-	Total  int             `json:"total"`
-	Limit  int             `json:"limit"`
-	Offset int             `json:"offset"`
+	Items      []eventResponse `json:"items"`
+	Total      int             `json:"total"`
+	Limit      int             `json:"limit"`
+	Offset     int             `json:"offset"`
+	ScanCapped *bool           `json:"scan_capped,omitempty"`
 }
 
 // eventPartResponse is one audit part of a split statement. Offset and Length
@@ -626,18 +628,14 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if f.Grouped {
-		groups, total, err := s.store.QueryEventGroups(r.Context(), f)
+		page, err := s.store.QueryEventGroupsPage(r.Context(), f)
 		if err != nil {
 			s.log.Error("query event groups failed", "error", err)
 			writeError(w, http.StatusInternalServerError, "internal server error")
 			return
 		}
-		items := newGroupedEventsResponse(groups, total, f)
-		if err := s.annotateGroupedQueryResults(r.Context(), groups, items.Items); err != nil {
-			s.log.Error("annotate grouped query results failed", "error", err)
-			writeError(w, http.StatusInternalServerError, "internal server error")
-			return
-		}
+		items := newGroupedEventsResponse(page.Groups, page.Total, page.ScanCapped, f)
+		annotateGroupedQueryResults(page.QueryResults, page.Groups, items.Items)
 		writeJSON(w, http.StatusOK, items)
 		return
 	}

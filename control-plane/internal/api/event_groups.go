@@ -1,8 +1,6 @@
 package api
 
 import (
-	"context"
-
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -131,12 +129,13 @@ func toGroupedEventResponse(g store.EventGroup) eventResponse {
 	return item
 }
 
-func newGroupedEventsResponse(groups []store.EventGroup, total int, f store.EventFilter) eventsResponse {
+func newGroupedEventsResponse(groups []store.EventGroup, total int, scanCapped bool, f store.EventFilter) eventsResponse {
 	out := make([]eventResponse, 0, len(groups))
 	for _, g := range groups {
 		out = append(out, toGroupedEventResponse(g))
 	}
-	return eventsResponse{Items: out, Total: total, Limit: f.Limit, Offset: f.Offset}
+	capped := scanCapped
+	return eventsResponse{Items: out, Total: total, Limit: f.Limit, Offset: f.Offset, ScanCapped: &capped}
 }
 
 func toEventGroupDetailResponse(g store.EventGroup) eventGroupDetailResponse {
@@ -192,28 +191,7 @@ func applyQueryResultToChild(qr store.QueryResult, child *eventChildResponse) {
 	child.QueryMs = &ms
 }
 
-func (s *server) annotateGroupedQueryResults(ctx context.Context, groups []store.EventGroup, items []eventResponse) error {
-	var evs []store.Event
-	seen := map[string]bool{}
-	add := func(e store.Event) {
-		if !seen[e.ID] {
-			seen[e.ID] = true
-			evs = append(evs, e)
-		}
-	}
-	for _, g := range groups {
-		add(g.Event)
-		for _, c := range g.Children {
-			add(c.Event)
-		}
-	}
-	if len(evs) == 0 {
-		return nil
-	}
-	results, err := s.store.AnnotateEventQueryResults(ctx, evs)
-	if err != nil {
-		return err
-	}
+func annotateGroupedQueryResults(results map[string]store.QueryResult, groups []store.EventGroup, items []eventResponse) {
 	for i := range items {
 		if i >= len(groups) {
 			break
@@ -230,5 +208,4 @@ func (s *server) annotateGroupedQueryResults(ctx context.Context, groups []store
 			}
 		}
 	}
-	return nil
 }
