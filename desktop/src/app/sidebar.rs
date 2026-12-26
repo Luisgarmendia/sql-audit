@@ -58,6 +58,19 @@ const ICONS: &[(&str, &str)] = icon_files![
     "panel-left-close",
     "panel-left-open",
     "circle-arrow-up",
+    "palette",
+    "clock",
+    "archive",
+    "download",
+    "calendar-clock",
+    "users",
+    "key-round",
+    "monitor",
+    "mail",
+    "webhook",
+    "send",
+    "activity",
+    "lock",
 ];
 
 /// Serves the embedded icons to `svg().path(..)`.

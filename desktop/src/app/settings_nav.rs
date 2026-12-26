@@ -207,6 +207,29 @@ pub(super) fn section_label_key(section: SettingsSection) -> &'static str {
     }
 }
 
+pub(super) fn section_icon(section: SettingsSection) -> &'static str {
+    match section {
+        SettingsSection::Appearance => "icons/palette.svg",
+        SettingsSection::Server => "icons/server.svg",
+        SettingsSection::StorageRetention => "icons/database.svg",
+        SettingsSection::TimeZone => "icons/clock.svg",
+        SettingsSection::Archive => "icons/archive.svg",
+        SettingsSection::Logs => "icons/file-text.svg",
+        SettingsSection::ManualBackup => "icons/download.svg",
+        SettingsSection::ScheduledBackups => "icons/calendar-clock.svg",
+        SettingsSection::Ldap => "icons/users.svg",
+        SettingsSection::Mfa => "icons/shield-check.svg",
+        SettingsSection::Tokens => "icons/key-round.svg",
+        SettingsSection::Sessions => "icons/monitor.svg",
+        SettingsSection::Audit => "icons/scroll-text.svg",
+        SettingsSection::Smtp => "icons/mail.svg",
+        SettingsSection::Channels => "icons/webhook.svg",
+        SettingsSection::Deliveries => "icons/send.svg",
+        SettingsSection::HealthChannels => "icons/activity.svg",
+        SettingsSection::AdminOnly => "icons/lock.svg",
+    }
+}
+
 pub(super) fn section_id(section: SettingsSection) -> &'static str {
     match section {
         SettingsSection::Appearance => "appearance",
@@ -709,6 +732,15 @@ impl ControlPlane {
                                     theme().bg
                                 })),
                         )
+                        .child(super::sidebar::icon(
+                            section_icon(section),
+                            15.0,
+                            if active_item {
+                                theme().text
+                            } else {
+                                theme().muted
+                            },
+                        ))
                         .child(
                             div()
                                 .flex_1()
@@ -882,6 +914,7 @@ impl ControlPlane {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::AssetSource as _;
 
     fn admin() -> SettingsAvailability {
         SettingsAvailability::new(true, true)
@@ -889,6 +922,59 @@ mod tests {
 
     fn viewer() -> SettingsAvailability {
         SettingsAvailability::new(false, true)
+    }
+
+    #[test]
+    fn every_section_maps_to_its_icon_asset() {
+        let expected = [
+            (SettingsSection::Appearance, "icons/palette.svg"),
+            (SettingsSection::Server, "icons/server.svg"),
+            (SettingsSection::StorageRetention, "icons/database.svg"),
+            (SettingsSection::TimeZone, "icons/clock.svg"),
+            (SettingsSection::Archive, "icons/archive.svg"),
+            (SettingsSection::Logs, "icons/file-text.svg"),
+            (SettingsSection::ManualBackup, "icons/download.svg"),
+            (SettingsSection::ScheduledBackups, "icons/calendar-clock.svg"),
+            (SettingsSection::Ldap, "icons/users.svg"),
+            (SettingsSection::Mfa, "icons/shield-check.svg"),
+            (SettingsSection::Tokens, "icons/key-round.svg"),
+            (SettingsSection::Sessions, "icons/monitor.svg"),
+            (SettingsSection::Audit, "icons/scroll-text.svg"),
+            (SettingsSection::Smtp, "icons/mail.svg"),
+            (SettingsSection::Channels, "icons/webhook.svg"),
+            (SettingsSection::Deliveries, "icons/send.svg"),
+            (SettingsSection::HealthChannels, "icons/activity.svg"),
+            (SettingsSection::AdminOnly, "icons/lock.svg"),
+        ];
+        for (section, path) in expected {
+            assert_eq!(section_icon(section), path, "icon of {section:?}");
+        }
+        let mut paths: Vec<&str> = expected.iter().map(|(_, path)| *path).collect();
+        paths.sort_unstable();
+        paths.dedup();
+        assert_eq!(paths.len(), expected.len(), "icons must differ per section");
+    }
+
+    #[test]
+    fn every_section_icon_is_embedded_in_sidebar_assets() {
+        for (_, sections) in settings_groups(SettingsAvailability::new(true, true))
+            .into_iter()
+            .chain(settings_groups(SettingsAvailability::new(false, true)))
+        {
+            for section in sections {
+                let path = section_icon(section);
+                let body = super::super::sidebar::Assets
+                    .load(path)
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("{path} is not embedded for {section:?}"));
+                let body = String::from_utf8(body.into_owned()).unwrap();
+                assert!(body.contains("<svg"), "{path} for {section:?}");
+                assert!(
+                    body.contains("stroke=\"currentColor\""),
+                    "{path} must stroke with currentColor"
+                );
+            }
+        }
     }
 
     #[test]
