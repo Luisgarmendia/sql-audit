@@ -5,6 +5,61 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.69] - 2026-12-26
+
+### Antes de actualizar
+
+- Haga una copia de seguridad antes de actualizar.
+- Actualice el servidor y las dos consolas (web y escritorio) juntos; el listado agrupado
+  comparte el nuevo indicador de recorte de ventana con las consolas, mientras que la API
+  plana (`GET /api/events` sin `grouped=1`) no cambia.
+- La migración `0049` agrega dos índices de lectura sobre los eventos de auditoría al iniciar
+  el servidor; en bases grandes puede demorar un momento y es automática, sin cambios en los
+  datos ni en las columnas.
+- El listado agrupado sigue acotado en tiempo de lectura: analiza una ventana reciente de
+  eventos (hasta 20 000 por página) y puede omitir grupos antiguos fuera de esa ventana.
+
+### Novedades
+
+- El registro de auditoría agrupado analiza una ventana reciente acotada (hasta 20 000
+  eventos por página) en lugar de recorrer toda la tabla; la respuesta agrupada incluye el
+  indicador `scan_capped` y las consolas muestran un aviso cuando el resultado se recortó a
+  los eventos más recientes.
+- Cuando la ventana se recorta, el total refleja solo los grupos escaneados (sin páginas
+  siguientes falsas); en bases normales el total sigue siendo exacto.
+- La ventana usa un índice dedicado para el orden por fecha, secuencia e identificador
+  descendentes, y otro índice acelera las búsquedas de sentencias divididas.
+- La consola de escritorio amplía el tiempo de espera de lectura del registro de auditoría a
+  20 segundos.
+- Los errores de transporte de la consola de escritorio ahora distinguen un tiempo de espera
+  agotado de un plano de control inaccesible, tanto en el mensaje al usuario como en el
+  registro.
+
+### Mejoras
+
+- El listado agrupado ya no recorre la tabla completa ni arma en memoria todos los eventos en
+  bases grandes, evitando picos de memoria y esperas largas.
+- El contexto de lotes se carga acotado a la ventana analizada, con una mirada hacia adelante
+  limitada a 24 horas y límites por instancia y base de datos; el catálogo de enlaces y el
+  análisis del SQL se reutilizan para el listado y sus anotaciones.
+- Las comprobaciones de sentencias divididas se omiten cuando ningún evento de la ventana es
+  candidato, ahorrando consultas.
+- La consola web y la de escritorio muestran un aviso no bloqueante cuando solo se agruparon
+  los eventos más recientes.
+- El error real de transporte de la consola de escritorio se registra redactado (incluido el
+  motivo del tiempo de espera), en lugar de mostrarse siempre como servicio detenido.
+- La vista plana conserva la paginación acotada por índice y sigue siendo rápida.
+
+### Correcciones
+
+- Se corrige la vista de auditoría de la consola de escritorio que mostraba el mensaje
+  genérico «El plano de control no está accesible en ... — en este host inicia el servicio:
+  sc start SqlAuditPlatformControl» aunque el servicio estuviera activo: en bases de más de
+  1 GiB la consulta agrupada de eventos superaba el tiempo de espera de 3 segundos.
+- Se corrige el error de tiempo de espera que se etiquetaba como servicio caído o sin
+  conexión.
+- Se corrige el escaneo desbordado del listado agrupado en tablas de eventos muy grandes.
+
 ## [0.1.68] - 2026-12-26
 
 ### Antes de actualizar
