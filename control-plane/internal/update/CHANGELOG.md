@@ -5,6 +5,46 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.57] - 2026-12-25
+
+### Antes de actualizar
+
+- Haga una copia de seguridad.
+- Actualice el servidor, los agentes y las consolas; esta versión cambia el agente y las
+  plantillas de instalación (instalador de Windows y plantillas de PowerShell y systemd), y no
+  trae migración de base de datos nueva (la última sigue siendo la 0042).
+- En Linux, detenga cualquier agente antiguo iniciado a mano que use el mismo directorio de
+  datos antes de actualizar; ahora solo se permite una instancia por directorio de datos.
+- En Windows, si vació a propósito la lista de acciones de recuperación del servicio, vuelva a
+  configurar la recuperación para permitir el reinicio remoto y las actualizaciones del agente.
+
+### Novedades
+
+- Actualización segura del agente: si una versión nueva no logra arrancar, el agente vuelve
+  solo a la versión anterior en el siguiente arranque, tanto en primer plano como en el
+  servicio de Windows.
+- Bloqueo de instancia única en Linux: un segundo agente sobre el mismo directorio de datos
+  falla de inmediato con un mensaje claro; los comandos de administración siguen disponibles.
+- La reparación del servicio en Windows respeta una lista de acciones de recuperación vaciada a
+  propósito: la deja vacía y rechaza el reinicio remoto y las actualizaciones con el aviso de
+  recuperación no configurada hasta que se configure de nuevo.
+
+### Mejoras
+
+- Los instaladores del agente (instalación desde el paquete y plantillas de PowerShell y
+  systemd) esperan a que el servicio permanezca en marcha unos 4 segundos antes de aceptar la
+  instalación; si se detiene en ese tiempo, se aplica la reversión existente.
+- La reversión de una actualización fallida deja constancia de la reversión comprobada en el
+  registro del agente.
+
+### Correcciones
+
+- El instalador ya no informa de un servicio como instalado si se detiene a los pocos segundos
+  de arrancar.
+- La reversión tras una actualización fallida cubre ahora los fallos que ocurren durante la
+  carga de la configuración y el inicio del registro, tanto en primer plano como en el servicio
+  de Windows.
+
 ## [0.1.56] - 2026-12-25
 
 ### Antes de actualizar
