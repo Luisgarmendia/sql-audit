@@ -1,5 +1,6 @@
 //! GPUI view for the SQL Audit control plane desktop console.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -2234,6 +2235,20 @@ struct EventDetailState {
     detail: Option<api::EventDetail>,
     error: Option<String>,
     expanded_group_children: HashSet<String>,
+    sql_scrolls: RefCell<HashMap<String, ScrollHandle>>,
+}
+
+impl EventDetailState {
+    /// Persistent scroll handle for one SQL block of the open detail, so each
+    /// bounded SQL field scrolls independently and a fresh detail starts at
+    /// the top.
+    fn sql_scroll(&self, key: String) -> ScrollHandle {
+        self.sql_scrolls
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(ScrollHandle::new)
+            .clone()
+    }
 }
 
 pub struct ControlPlane {
@@ -12255,6 +12270,71 @@ struct PrimarySql {
     reconstructed: bool,
 }
 
+fn normalized_statement_text(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn show_part_body(reconstructed: bool, primary_text: Option<&str>, part_text: &str) -> bool {
+    if reconstructed || part_text.trim().is_empty() {
+        return false;
+    }
+    match primary_text {
+        Some(primary) => normalized_statement_text(primary) != normalized_statement_text(part_text),
+        None => true,
+    }
+}
+
+fn should_show_group_base(group_role: &str, base_text: &str, primary_text: Option<&str>) -> bool {
+    if group_role == "parent" || base_text.trim().is_empty() {
+        return false;
+    }
+    match primary_text {
+        Some(primary) => normalized_statement_text(base_text) != normalized_statement_text(primary),
+        None => true,
+    }
+}
+
+fn show_group_child_sql(
+    event_id: &str,
+    child_id: &str,
+    child_text: &str,
+    primary_text: Option<&str>,
+    base_text: Option<&str>,
+) -> bool {
+    if child_id == event_id || child_text.trim().is_empty() {
+        return false;
+    }
+    let child = normalized_statement_text(child_text);
+    if primary_text.is_some_and(|primary| normalized_statement_text(primary) == child) {
+        return false;
+    }
+    if base_text.is_some_and(|base| normalized_statement_text(base) == child) {
+        return false;
+    }
+    true
+}
+
+/// Bounded, scrollable SQL field styled like the raw payload block.
+fn sql_scroll_box(id: SharedString, scroll: &ScrollHandle, text: String) -> AnyElement {
+    div()
+        .id(id)
+        .max_h(px(260.0))
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .occlude()
+        .bg(rgb(theme().bg))
+        .border_1()
+        .border_color(rgb(theme().line))
+        .rounded_sm()
+        .p(px(8.0))
+        .font_family(MONO)
+        .text_size(px(10.5))
+        .text_color(rgb(theme().detail_text))
+        .whitespace_normal()
+        .child(text)
+        .into_any_element()
+}
+
 fn primary_sql(event: &Event, detail: Option<&api::EventDetail>) -> Option<PrimarySql> {
     if let Some(detail) = detail {
         if !detail.joined_statement.trim().is_empty() {
@@ -12329,6 +12409,7 @@ fn statement_section(
     cx: &mut Context<ControlPlane>,
 ) -> Option<Div> {
     let loaded = detail.and_then(|state| state.detail.as_ref());
+    let detail_state = detail;
     let missing_notice = loaded.and_then(|detail| {
         missing_parts_notice(
             detail.statement_incomplete,
@@ -12359,7 +12440,11 @@ fn statement_section(
                 .child(notice),
         );
     }
-    if let Some(primary) = primary {
+    let primary_text = primary.as_ref().map(|primary| primary.text.as_str());
+    let primary_reconstructed = primary
+        .as_ref()
+        .is_some_and(|primary| primary.reconstructed);
+    if let Some(primary) = primary.as_ref() {
         let mut header = div().flex().items_center().gap(px(6.0)).child(
             div()
                 .text_size(px(9.5))
@@ -12399,17 +12484,16 @@ fn statement_section(
                 }
             }
         }
-        section = section.child(
-            div()
-                .id(SharedString::from(format!("statement-{}", event.id)))
-                .font_family(MONO)
-                .text_size(px(10.5))
-                .text_color(rgb(theme().detail_text))
-                .whitespace_normal()
-                .child(primary.text),
-        );
+        let statement_scroll = detail_state
+            .map(|state| state.sql_scroll(format!("statement-{}", event.id)))
+            .unwrap_or_default();
+        section = section.child(sql_scroll_box(
+            SharedString::from(format!("statement-{}", event.id)),
+            &statement_scroll,
+            primary.text.clone(),
+        ));
     }
-    if let Some(detail) = detail {
+    if let Some(detail) = detail_state {
         if let Some(error) = &detail.error {
             section = section.child(
                 div()
@@ -12462,6 +12546,15 @@ fn statement_section(
                     );
                 }
                 let part_text = statement_body(&part.statement);
+                let show_body = show_part_body(primary_reconstructed, primary_text, part_text);
+                if part_text.trim().is_empty() {
+                    part_head = part_head.child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(rgb(theme().faint))
+                            .child("—"),
+                    );
+                }
                 let mut part_block = div()
                     .flex()
                     .flex_col()
@@ -12476,22 +12569,16 @@ fn statement_section(
                             .child(i18n::t("app.detail.truncated")),
                     );
                 }
-                part_block = part_block.child(
-                    div()
-                        .id(SharedString::from(format!(
-                            "part-{}-{idx}",
-                            event.id
-                        )))
-                        .font_family(MONO)
-                        .text_size(px(10.0))
-                        .text_color(rgb(theme().detail_text))
-                        .whitespace_normal()
-                        .child(if part_text.is_empty() {
-                            "—".to_string()
-                        } else {
-                            part_text.to_string()
-                        }),
-                );
+                if show_body {
+                    let part_scroll = detail_state
+                        .map(|state| state.sql_scroll(format!("part-{}-{idx}", event.id)))
+                        .unwrap_or_default();
+                    part_block = part_block.child(sql_scroll_box(
+                        SharedString::from(format!("part-{}-{idx}", event.id)),
+                        &part_scroll,
+                        part_text.to_string(),
+                    ));
+                }
                 section = section.child(part_block);
             }
         }
@@ -12507,7 +12594,8 @@ fn group_section(
     cx: &mut Context<ControlPlane>,
 ) -> Option<Div> {
     let state = detail?;
-    let group = state.detail.as_ref()?.group.as_ref()?;
+    let loaded = state.detail.as_ref();
+    let group = loaded?.group.as_ref()?;
     let structured = group.group_role == "parent"
         || group.group_role == "child"
         || !group.children.is_empty()
@@ -12569,46 +12657,47 @@ fn group_section(
                 .child(notice),
         );
     }
-    if let Some(base) = group.base_statement() {
-        let base_text = base.trim();
-        if !base_text.is_empty() {
-            let truncated = statement_is_truncated(base_text);
-            let body = statement_body(base_text).to_string();
-            let copy_base = body.clone();
-            let mut base_head = div().flex().items_center().gap(px(6.0)).child(
-                div()
-                    .text_size(px(9.5))
-                    .text_color(rgb(theme().muted))
-                    .child(i18n::t("app.group.parent_label")),
-            );
-            if truncated {
-                base_head = base_head.child(
-                    div()
-                        .text_size(px(9.0))
-                        .text_color(rgb(theme().muted))
-                        .child(i18n::t("app.detail.truncated")),
-                );
-            }
+    let primary_text = primary_sql(event, loaded).map(|primary| primary.text);
+    let base_text = group
+        .base_statement()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .filter(|text| should_show_group_base(&group.group_role, text, primary_text.as_deref()));
+    let base_body = base_text.map(statement_body);
+    if let Some(base_text) = base_text {
+        let truncated = statement_is_truncated(base_text);
+        let body = statement_body(base_text).to_string();
+        let copy_base = body.clone();
+        let mut base_head = div().flex().items_center().gap(px(6.0)).child(
+            div()
+                .text_size(px(9.5))
+                .text_color(rgb(theme().muted))
+                .child(i18n::t("app.group.parent_label")),
+        );
+        if truncated {
             base_head = base_head.child(
-                action_button(
-                    SharedString::from(format!("copy-group-base-{}", event.id)),
-                    i18n::t("app.detail.copy_sql"),
-                    theme().text,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.copy_text(i18n::t("app.copy.sql_label"), copy_base.clone(), cx);
-                })),
-            );
-            section = section.child(base_head).child(
                 div()
-                    .id(SharedString::from(format!("group-base-{}", event.id)))
-                    .font_family(MONO)
-                    .text_size(px(10.0))
-                    .text_color(rgb(theme().detail_text))
-                    .whitespace_normal()
-                    .child(body),
+                    .text_size(px(9.0))
+                    .text_color(rgb(theme().muted))
+                    .child(i18n::t("app.detail.truncated")),
             );
         }
+        base_head = base_head.child(
+            action_button(
+                SharedString::from(format!("copy-group-base-{}", event.id)),
+                i18n::t("app.detail.copy_sql"),
+                theme().text,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.copy_text(i18n::t("app.copy.sql_label"), copy_base.clone(), cx);
+            })),
+        );
+        let base_scroll = state.sql_scroll(format!("group-base-{}", event.id));
+        section = section.child(base_head).child(sql_scroll_box(
+            SharedString::from(format!("group-base-{}", event.id)),
+            &base_scroll,
+            body,
+        ));
     }
     if !group.children.is_empty() {
         let total = group.children_total.max(group.children.len() as i64) as usize;
@@ -12689,21 +12778,33 @@ fn group_section(
                 );
             section = section.child(row);
             if expanded {
-                let text = child
+                let child_text = child
                     .statement
                     .as_deref()
                     .map(statement_body)
-                    .filter(|text| !text.trim().is_empty())
-                    .unwrap_or("—");
-                section = section.child(
-                    div()
-                        .id(SharedString::from(format!("group-child-sql-{}", child.id)))
-                        .font_family(MONO)
-                        .text_size(px(10.0))
-                        .text_color(rgb(theme().detail_text))
-                        .whitespace_normal()
-                        .child(text.to_string()),
-                );
+                    .unwrap_or("");
+                if show_group_child_sql(
+                    &event.id,
+                    &child.id,
+                    child_text,
+                    primary_text.as_deref(),
+                    base_body,
+                ) {
+                    let child_scroll = state
+                        .sql_scroll(format!("group-child-sql-{}", child.id));
+                    section = section.child(sql_scroll_box(
+                        SharedString::from(format!("group-child-sql-{}", child.id)),
+                        &child_scroll,
+                        child_text.to_string(),
+                    ));
+                } else if child_text.trim().is_empty() {
+                    section = section.child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(theme().muted))
+                            .child("—"),
+                    );
+                }
             }
         }
         if let Some(notice) = children_truncated_notice(group.children.len(), total) {
@@ -16613,6 +16714,26 @@ mod tests {
     }
 
     #[test]
+    fn detail_sql_scroll_handles_are_independent_and_fresh_per_detail_state() {
+        let state = EventDetailState::default();
+        let primary = state.sql_scroll("statement-a".to_string());
+        primary.set_offset(point(px(0.0), px(-64.0)));
+        assert_eq!(
+            state.sql_scroll("statement-a".to_string()).offset(),
+            point(px(0.0), px(-64.0))
+        );
+        assert_eq!(
+            state.sql_scroll("group-base-a".to_string()).offset(),
+            point(px(0.0), px(0.0))
+        );
+        let fresh = EventDetailState::default();
+        assert_eq!(
+            fresh.sql_scroll("statement-a".to_string()).offset(),
+            point(px(0.0), px(0.0))
+        );
+    }
+
+    #[test]
     fn preview_groups_sort_breaching_first_and_label_in_group_by_order() {
         let preview: AlarmPreview = serde_json::from_str(
             r#"{
@@ -17033,6 +17154,77 @@ mod tests {
             "SELECT 1"
         );
         assert!(primary_sql(&Event { statement: None, ..event }, None).is_none());
+    }
+
+    #[test]
+    fn statement_parts_only_show_body_when_not_reconstructed_or_duplicated() {
+        assert!(!show_part_body(true, None, "SELECT 1"));
+        assert!(!show_part_body(true, Some("SELECT 1 WHERE x = 1"), "SELECT 1"));
+        assert!(!show_part_body(
+            false,
+            Some("SELECT 1 WHERE x = 1"),
+            "SELECT 1   WHERE\n x = 1"
+        ));
+        assert!(!show_part_body(false, None, "   "));
+        assert!(show_part_body(false, Some("SELECT 1"), "SELECT 2"));
+        assert!(show_part_body(false, None, "SELECT 1"));
+    }
+
+    #[test]
+    fn group_base_hides_for_parent_and_duplicate_primary_only() {
+        assert!(!should_show_group_base("parent", "SELECT 1", Some("SELECT 2")));
+        assert!(!should_show_group_base(
+            "child",
+            "SELECT 1  WHERE x = 1",
+            Some("SELECT 1 WHERE x = 1")
+        ));
+        assert!(!should_show_group_base("standalone", "   ", Some("SELECT 1")));
+        assert!(should_show_group_base(
+            "child",
+            "SELECT * FROM t",
+            Some("SELECT 1")
+        ));
+        assert!(should_show_group_base("child", "SELECT * FROM t", None));
+    }
+
+    #[test]
+    fn group_child_sql_skips_current_event_and_duplicates() {
+        assert!(!show_group_child_sql(
+            "e1",
+            "e1",
+            "SELECT 1",
+            Some("SELECT 1"),
+            None
+        ));
+        assert!(!show_group_child_sql(
+            "e1",
+            "c1",
+            "SELECT 1",
+            Some("SELECT 1"),
+            None
+        ));
+        assert!(!show_group_child_sql(
+            "e1",
+            "c1",
+            "SELECT 2",
+            Some("SELECT 1"),
+            Some("SELECT 2")
+        ));
+        assert!(!show_group_child_sql(
+            "e1",
+            "c1",
+            "  ",
+            Some("SELECT 1"),
+            None
+        ));
+        assert!(show_group_child_sql(
+            "e1",
+            "c1",
+            "SELECT 2",
+            Some("SELECT 1"),
+            Some("SELECT 3")
+        ));
+        assert!(show_group_child_sql("e1", "c1", "SELECT 2", None, None));
     }
 
     #[test]
