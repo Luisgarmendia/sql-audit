@@ -15,7 +15,8 @@ sources:
   - desktop/src/api.rs
   - agent/Cargo.toml
   - agent/crates/agent-bin/src/config.rs
-verified: 1769dc3
+  - control-plane/internal/api/backup_schedule.go
+verified: 6e97d57
 status: current
 ---
 
@@ -154,6 +155,10 @@ address and never speaks plaintext
 The data directory holds the database, CA private key, master key and admin token. It is
 not in `.gitignore`; keep it out of commits or point `--data-dir` outside the repository.
 
+Scheduled backups read `CONTROLD_BACKUP_PASSPHRASE` from the environment and write to the
+destination configured in the console (web Settings → Backups / desktop Ajustes → Copia de
+seguridad); see [back up and restore](runbooks/backup-and-restore.md).
+
 ## Desktop console
 
 ```sh
@@ -183,7 +188,8 @@ Settings (`desktop/src/api.rs`):
 | `--ca-cert`, `SQLAUDIT_CA_CERT` | unset | extra CA bundle for an HTTPS API whose certificate is not system-trusted (`resolve_ca_cert`) |
 
 Feature parity between the web and desktop consoles covers, among others,
-maintenance windows in Alarms, scheduled reports in Reports, signed evidence
+maintenance windows in Alarms, scheduled reports in Reports, scheduled backups in
+Settings → Backups (`Ajustes → Copia de seguridad`), signed evidence
 download from the audit log and incident detail, and Integrity as a dedicated
 view. The desktop console also has the Ctrl/Cmd+K command palette, downloads the
 manual agent bundle beside the installer, and opens the local log folder or file

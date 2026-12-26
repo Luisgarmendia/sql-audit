@@ -9,19 +9,22 @@ sources:
   - control-plane/cmd/controld/retention.go
   - control-plane/cmd/controld/restore.go
   - control-plane/internal/api/storage.go
+  - control-plane/internal/api/backup_schedule.go
+  - control-plane/internal/store/backup_schedule.go
+  - control-plane/cmd/controld/backup_scheduler.go
   - control-plane/internal/backup/crypt.go
   - control-plane/internal/config/config.go
-verified: e66b5fc
+verified: 6e97d57
 status: current
 ---
 
 # Flows
 
-Four critical flows: opening and migrating the database, pruning old audit events, creating an
-encrypted backup, and restoring one. Each diagram includes its failure paths. HTTP details
-(status codes, exact error bodies) are in
+Five critical flows: opening and migrating the database, pruning old audit events, creating an
+encrypted backup (download and scheduled/run-now), and restoring one. Each diagram includes its
+failure paths. HTTP details (status codes, exact error bodies) are in
 [HTTP API § Storage and backup](../../api/http.md#storage-and-backup); the restore runbook is
-`docs/operations/runbooks/backup-and-restore.md` (planned).
+[Backup and restore](../../operations/runbooks/backup-and-restore.md).
 
 ## Startup and migration
 
@@ -163,7 +166,7 @@ sequenceDiagram
     actor Op as Administrator
     participant UI as Console or API client
     participant H as handleBackup
-    participant B as buildBackup
+    participant B as BuildBackupArchive
     participant S as store
     participant P as backup.Encrypt
     participant FS as Filesystem
@@ -174,7 +177,7 @@ sequenceDiagram
     alt too short or too long
         H-->>UI: 400 "passphrase must be at least 12 characters" or "passphrase must be at most 1024 characters"
     else valid
-        H->>B: buildBackup(ctx)
+        H->>B: BuildBackupArchive(ctx)
         B->>S: StorageStats()
         alt db_bytes + wal_bytes &gt; 1 GiB
             B-->>H: errBackupTooLarge
@@ -219,16 +222,68 @@ sequenceDiagram
   `ca.key.enc`, the raw `master.key` when one is stored (read through `config.ReadMasterKeyFile`,
   so the Windows DPAPI wrapper itself is never included), and a `manifest.json` with version,
   creation time and the size and SHA-256 of each listed file
-  (`control-plane/internal/api/storage.go:243-322`). HTTP clients see the same list in
+  (`control-plane/internal/api/storage.go:290-376`, `BuildBackupArchive`, shared with scheduled
+  and run-now backups). HTTP clients see the same list in
   [HTTP API § Storage and backup](../../api/http.md#storage-and-backup).
 - The snapshot is staged in a `0700` directory named `backup-staging-*` inside the data directory
   (same location and ACL as `controld.db`) and removed on every path; leftovers older than one
-  hour are removed on the next backup (`storage.go:226-241`, `:324-342`).
+  hour are removed on the next backup (`storage.go:264-288`, `:378-398`).
 - Encryption is argon2id (t=3, m=64 MiB, p=4) followed by AES-256-GCM over the ZIP, with the header
   authenticated as additional data (`control-plane/internal/backup/crypt.go:1-15`, `:101-130`).
   The passphrase is never stored.
-- The server keeps no copy of the archive: the backup destination is wherever the operator saves
-  the download.
+- For `POST /api/backup` the server keeps no copy of the archive: the backup destination is
+  wherever the operator saves the download. Scheduled and run-now backups
+  (`backup_schedule.go:RunBackup`) write the same encrypted archive into the configured
+  destination directory atomically (temp file `0600` + rename) and prune older platform files
+  there; the passphrase comes from `CONTROLD_BACKUP_PASSPHRASE`.
+
+## Scheduled backup
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant T as minute ticker
+    participant S as backupScheduler
+    participant A as api.RunBackup
+    participant D as Destination
+    participant ST as settings
+
+    T->>S: runBackupSchedulesOnce
+    S->>ST: LoadBackupSchedule + backup.state
+    S->>S: platform zone + backupScheduleDue
+    alt not due
+        S-->>T: nothing to do
+    else due
+        alt destination or passphrase missing
+            S->>ST: save last_status=error, last_error
+        else ready
+            S->>A: RunBackup(dest, retention, CONTROLD_BACKUP_PASSPHRASE, now)
+            alt another backup is running
+                A-->>S: ErrBackupAlreadyRunning (state unchanged, retried next tick)
+            else build, encrypt or write fails
+                A->>ST: save last_status=error, last_error, keep last_file
+            else success
+                A->>D: write temp 0600, fsync, rename sqlaudit-backup-YYYYMMDD-HHMMSS.sqlbackup
+                A->>D: prune older platform files to retention_count
+                A->>ST: save last_status=ok, last_file, last_error=""
+            end
+        end
+    end
+```
+
+- The scheduler loop starts with `controld` alongside the report scheduler
+  (`control-plane/cmd/controld/main.go:run`, `cmd/controld/backup_scheduler.go:runBackupSchedulerLoop`)
+  and ticks every minute; the first tick runs at startup.
+- Due is decided by local wall-clock and local date in the platform time zone
+  (`cmd/controld/backup_scheduler.go:backupScheduleDue`), same rules as scheduled reports: after
+  `time_of_day` on the right weekday (weekly), once per local date, DST gap/repeat mirrored,
+  missed period runs once later that local date. A failed attempt sets `last_run_at`, so the next
+  attempt is the next period, not every minute.
+- Scheduled and run-now backups share one process-wide lock (`api.RunBackup`); a tick that hits
+  a manual run leaves state untouched and retries next minute.
+- Failures are recorded in `backup.state` (`last_status=error`, `last_error` up to 500 runes,
+  previous `last_file` kept) and logged; they never stop the ticker. The destination directory
+  and the 1 GiB in-memory cap are the same limits as the download endpoint.
 
 ## Restore from backup
 
@@ -295,3 +350,5 @@ sequenceDiagram
   is moved aside, never deleted, and its path is printed.
 - The command does not open the restored database: migrations run when the service starts next
   (`control-plane/internal/store/store.go:59`).
+- Scheduled backups restore with this same flow; pass the file inside the configured destination
+  and the same passphrase (`CONTROLD_BACKUP_PASSPHRASE` or `--passphrase-file`).

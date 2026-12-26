@@ -10,7 +10,8 @@ sources:
   - control-plane/internal/store/settings.go
   - control-plane/internal/store/ldap.go
   - control-plane/internal/store/sessions.go
-verified: e66b5fc
+  - control-plane/internal/store/backup_schedule.go
+verified: 6e97d57
 status: current
 ---
 
@@ -168,13 +169,14 @@ store their own namespace inside it. It is created empty; nothing is seeded in S
 
 | Field | Type | Meaning | Valid values | Written by |
 |---|---|---|---|---|
-| `settings.key` | TEXT PRIMARY KEY | Setting name, namespaced by prefix | `retention_days`, `smtp.*`, `smtp_seeded`, `ldap.*` (see below) | The per-feature writers |
+| `settings.key` | TEXT PRIMARY KEY | Setting name, namespaced by prefix | `retention_days`, `smtp.*`, `smtp_seeded`, `ldap.*`, `backup.*` (see below) | The per-feature writers |
 | `settings.value` | TEXT NOT NULL | Setting value rendered as text | Depends on the key; booleans are `1`/`0`, encrypted secrets are base64 | The per-feature writers |
 
 | Key family | Owner | Meaning |
 |---|---|---|
 | `retention_days` | This feature | Hot days (**días en caliente**) of audit events kept in SQLite: integer `0`-`3650`, default `90`; `0` keeps them forever |
 | `archive.enabled`, `archive.destination` | This feature | Cold archive switch (`1`/`0`) and destination folder (local absolute path or UNC share) |
+| `backup.schedule`, `backup.state` | This feature | Scheduled backup configuration (JSON: `enabled`, `cadence`, `weekday`, `time_of_day`, `destination`, `retention_count`) and last run outcome (JSON: `last_run_at`, `last_status`, `last_error`, `last_file`). The passphrase is never stored; it comes from `CONTROLD_BACKUP_PASSPHRASE` (`control-plane/internal/store/backup_schedule.go`) |
 | `smtp.host`, `smtp.port`, `smtp.user`, `smtp.password_enc`, `smtp.from`, `smtp.tls`, `smtp_seeded` | [Alarms](../alarms/data.md#smtp-settings) | SMTP delivery settings; the password is sealed with the master key |
 | `ldap.*` (`ldap.enabled` through `ldap.session_hours`) | `docs/features/access-control/data.md` (planned) | Directory-login settings; the bind password is sealed with the master key (`control-plane/internal/store/ldap.go:12-23`) |
 | `health.notify_channel`, `health.notify_target` | [Agents](../agents/README.md) | Legacy health notification target: read once by the channel migration, then ignored (kept for one version) |

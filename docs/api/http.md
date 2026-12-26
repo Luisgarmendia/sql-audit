@@ -3,7 +3,7 @@ title: Control-plane HTTP API
 owner: TBD
 sources:
   - control-plane/internal/api/**
-verified: 1769dc3
+verified: 6e97d57
 status: current
 ---
 
@@ -1341,8 +1341,11 @@ non-negative integer`). Rows older than 30 days are purged by the retention job.
 
 | Method | Path | Access | Handler |
 |---|---|---|---|
-| GET, PATCH | `/api/storage` | read-only | `handler.go:212` → `storage.go:72` `handleStorage` |
-| POST | `/api/backup` | admin | `handler.go:213` → `storage.go:146` `handleBackup` |
+| GET, PATCH | `/api/storage` | read-only | `handler.go:350` → `storage.go:92` `handleStorage` |
+| POST | `/api/backup` | admin | `handler.go:351` → `storage.go:184` `handleBackup` |
+| GET, PUT | `/api/backup-schedule` | admin | `handler.go:352` → `backup_schedule.go:119` `handleBackupSchedule` |
+| GET | `/api/backups` | admin | `handler.go:353` → `backup_schedule.go:208` `handleBackups` |
+| POST | `/api/backups/run` | admin | `handler.go:354` → `backup_schedule.go:249` `handleBackupRun` |
 
 - **Storage.** `GET` returns `events`, `db_bytes`, `wal_bytes`,
   `oldest_event_at`, `newest_event_at`, `retention_days`, and the search index
@@ -1360,9 +1363,61 @@ non-negative integer`). Rows older than 30 days are purged by the retention job.
   `passphrase must be at most 1024 characters`; a database larger than the
   in-memory cap is 413
   `database too large for an in-memory backup; stop the service and copy the data directory`
-  (`storage.go:170-173`). The archive contents (`controld.db` snapshot,
+  (`storage.go:207-216`). The archive contents (`controld.db` snapshot,
   `ca.crt`, `ca.key.enc`, optional `master.key`, optional `archive-signing.key.enc`, `manifest.json`) are built in
-  `storage.go:243` `buildBackup` and described by `backupManifest`.
+  `storage.go:290` `BuildBackupArchive` (shared with scheduled and run-now backups) and
+  described by `backupManifest`. The passphrase comes in the request body on every call;
+  nothing is stored.
+- **Backup schedule.** `GET /api/backup-schedule` (admin) returns
+  `{enabled, cadence, weekday, time_of_day, destination, retention_count,
+  passphrase_configured, timezone, last_run_at, last_status, last_error, last_file}`.
+  Defaults for an unconfigured store: `enabled: false`, `cadence: "daily"`, `weekday: null`,
+  `time_of_day: "00:00"`, `destination: ""`, `retention_count: 7`, `passphrase_configured:
+  false`, `last_status/last_error/last_file: ""`, `last_run_at: null`. `timezone` is the
+  platform time zone (`platform.timezone` setting, default `America/Tegucigalpa`);
+  `passphrase_configured` is true when `CONTROLD_BACKUP_PASSPHRASE` is non-blank. The response
+  never contains the passphrase, and the passphrase is never logged or stored.
+  `PUT /api/backup-schedule` (admin) takes `{enabled, cadence, weekday, time_of_day,
+  destination, retention_count}` (unknown fields rejected; body capped at 64 KiB). It
+  replaces the schedule; an omitted `enabled` means `false` and an omitted `retention_count`
+  keeps the stored value. `weekday` is `0`=Sunday..`6`=Saturday, required for `weekly`, and
+  must be `null` or omitted for `daily`. `destination` must be an existing absolute
+  directory writable by `controld` (write probe at save time). Errors: 415
+  `content type must be application/json`, 400 `invalid JSON body`, 400 forwarded
+  `invalid backup schedule: <detail>` (`cadence must be daily or weekly`,
+  `weekday is required for weekly cadence`, `weekday must be null for daily cadence`,
+  `weekday must be between 0 and 6`, `time_of_day must be HH:MM`, `destination is required`,
+  `destination must be an absolute path`, `retention_count must be between 1 and 50`), plus
+  `destination must be an existing directory` and `destination directory is not writable`.
+  A rejected `PUT` leaves the stored schedule unchanged; `405` with `Allow: GET, PUT` for
+  other methods. The schedule is stored in the `settings` table (`backup.schedule`) and the
+  last run outcome in `backup.state` (`control-plane/internal/store/backup_schedule.go`).
+- **Backup list.** `GET /api/backups` (admin) returns `{directory, backups:[{name,
+  size_bytes, created_at}]}` with `backups` newest first (name descending). Only regular files
+  matching `^sqlaudit-backup-\d{8}-\d{6}\.sqlbackup$` are listed; `created_at` is the file
+  modification time in UTC RFC 3339. With no destination configured it answers 200
+  `{"directory":"","backups":[]}`; an unreadable destination is 400
+  `backup destination is not readable`; `405` with `Allow: GET` for other methods.
+- **Backup run now.** `POST /api/backups/run` (admin, no body) builds the archive with the
+  shared builder, encrypts it with `CONTROLD_BACKUP_PASSPHRASE`, writes
+  `sqlaudit-backup-<UTC YYYYMMDD-HHMMSS>.sqlbackup` atomically (temp file `0600`, fsync,
+  rename) into the configured destination, prunes older platform files beyond
+  `retention_count` (other files untouched) and records `last_run_at`, `last_status=ok`,
+  `last_error=""`, `last_file`. Answer 200 `{name, size_bytes, created_at}`. Errors: 400
+  `backup destination is not configured` or `backup passphrase is not configured` (both leave
+  the stored state unchanged), 409 `a backup is already running` (same process-wide lock as
+  schedulers; state unchanged), 500 `failed to create backup` (failure recorded as
+  `last_status=error`, `last_error` up to 500 characters, `last_file` preserved); `405` with
+  `Allow: POST` for other methods. A viewer gets 403 `{"error":"forbidden"}` on all three
+  backup-schedule routes.
+- **Scheduled backups.** `controld` runs the scheduler every minute in the platform time
+  zone (`cmd/controld/backup_scheduler.go`). A due schedule runs once per local date after
+  `time_of_day` (weekly only on `weekday`), with the same wall-clock rules as scheduled
+  reports: spring-forward gap runs after the time passes, a repeated fall-back hour runs once,
+  a period missed while down runs once later the same local date. A failed run records
+  `last_status=error`/`last_error` and keeps `last_file`; the ticker continues and the next
+  period retries. Scheduled and run-now backups share the run lock, the 1 GiB in-memory cap,
+  the file name pattern and count-based retention.
 
 ### Inventory and followed tables
 

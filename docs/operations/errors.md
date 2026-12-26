@@ -8,7 +8,7 @@ sources:
   - control-plane/cmd/controld/*.go
   - control-plane/internal/svc/*.go
   - agent/crates/agent-bin/src/*.rs
-verified: 8b945da
+verified: 6e97d57
 status: current
 ---
 
@@ -165,14 +165,21 @@ sealed URL cannot be opened. Details are in the controld log (`notify failed`,
 | 404 | `instance not found` | preview/suggestion for an unknown instance (`store.ErrExclusionInstanceNotFound`) | `control-plane/internal/api/exclusions.go:exclusionErr` |
 | 404 | `exclusion rule not found` | unknown exclusion rule (`store.ErrExclusionNotFound`) | `control-plane/internal/api/exclusions.go:exclusionErr` |
 | 400 | `pattern, enabled or note is required` | PATCH without any editable field | `control-plane/internal/api/exclusions.go:handleExclusionSub` |
-| 415 | `content type must be application/json` | retention or backup request with another content type | `control-plane/internal/api/storage.go` |
+| 415 | `content type must be application/json` | retention, backup or backup-schedule request with another content type | `control-plane/internal/api/storage.go`, `control-plane/internal/api/backup_schedule.go` |
 | 400 | `retention_days is required` | missing field | `control-plane/internal/api/storage.go` |
 | 400 | `retention_days must be an integer` | wrong JSON type | `control-plane/internal/api/storage.go` |
 | 400 | `retention_days must be 0 or a positive integer` | negative value | `control-plane/internal/api/storage.go` |
 | 400 | `passphrase must be at least 12 characters` | backup passphrase too short | `control-plane/internal/api/storage.go` |
 | 400 | `passphrase must be at most 1024 characters` | backup passphrase too long | `control-plane/internal/api/storage.go` |
-| 413 | `database too large for an in-memory backup; stop the service and copy the data directory` | database exceeds the in-memory snapshot limit | `control-plane/internal/api/storage.go` |
-| 500 | `failed to create backup` | snapshot, zip or staging failure; the cause is logged | `control-plane/internal/api/storage.go:handleBackup` |
+| 413 | `database too large for an in-memory backup; stop the service and copy the data directory` | database exceeds the in-memory snapshot limit (download, run-now or scheduled backup) | `control-plane/internal/api/storage.go` |
+| 500 | `failed to create backup` | snapshot, zip, encryption, staging or destination write failure; the cause is logged | `control-plane/internal/api/storage.go:handleBackup`, `control-plane/internal/api/backup_schedule.go:handleBackupRun` |
+| 400 | `invalid backup schedule: <detail>` | `PUT /api/backup-schedule` rejected by the validator (see [Forwarded validation messages](#forwarded-validation-messages)); nothing stored | `control-plane/internal/store/backup_schedule.go:ValidateBackupSchedule` |
+| 400 | `destination must be an existing directory` | `PUT /api/backup-schedule` destination does not exist or is not a directory | `control-plane/internal/api/backup_schedule.go:validateBackupDestination` |
+| 400 | `destination directory is not writable` | `PUT /api/backup-schedule` write probe in the destination failed | `control-plane/internal/api/backup_schedule.go:validateBackupDestination` |
+| 400 | `backup destination is not readable` | `GET /api/backups` cannot read the configured destination | `control-plane/internal/api/backup_schedule.go:handleBackups` |
+| 400 | `backup destination is not configured` | `POST /api/backups/run` before a destination is saved (state unchanged) | `control-plane/internal/api/backup_schedule.go:handleBackupRun` |
+| 400 | `backup passphrase is not configured` | `POST /api/backups/run` with `CONTROLD_BACKUP_PASSPHRASE` missing or blank; a scheduled run records the same message in `last_error` | `control-plane/internal/api/backup_schedule.go:handleBackupRun`, `control-plane/cmd/controld/backup_scheduler.go` |
+| 409 | `a backup is already running` | `POST /api/backups/run` while another manual or scheduled backup holds the run lock (state unchanged) | `control-plane/internal/api/backup_schedule.go:handleBackupRun` |
 | 400 | `instance_id and database_name are required` | inventory request without identifiers | `control-plane/internal/api/tables.go` |
 | 400 | `instance_id, database_name, schema_name and table_name are required` | table/follow request without identifiers | `control-plane/internal/api/tables.go` |
 | 400 | `invalid action` | unknown follow action | `control-plane/internal/api/tables.go` |
@@ -209,8 +216,9 @@ messages have no HTTP-specific prefix of their own:
 |---|---|---|
 | Alarm rule validator | `invalid alarm rule: <detail>`, e.g. `invalid alarm rule: name is required`, `invalid alarm rule: threshold must be positive, got 0`, `invalid alarm rule: window_seconds must be positive, got 0`, `invalid alarm rule: group_by needs at least one field`, `invalid alarm rule: group_by field "x" not allowed`, `invalid alarm rule: silence_minutes must be non-negative, got -1`, `invalid alarm rule: filter key "category": ...` | `control-plane/internal/store/alarms.go:validateRule`, `control-plane/internal/store/alarm_filter.go` |
 | Instance validator | no prefix, e.g. `instance id or name is required`, `engine must be sqlserver, got "oracle"`, `host must not be empty`, `port must be between 1 and 65535, got 0`, `sql_auth must be windows or sql, got "x"`, `sql_username is required when sql_auth is sql`, `audit_path must be a file pattern such as F:\SQLAudit\*.sqlaudit (not just the folder)`, `unknown category "x" (allowed: login, permission, ddl, dml, admin)` | `control-plane/internal/factory/register.go:validateInput` |
+| Backup schedule validator | `invalid backup schedule: <detail>`, e.g. `invalid backup schedule: cadence must be daily or weekly`, `invalid backup schedule: weekday is required for weekly cadence`, `invalid backup schedule: weekday must be null for daily cadence`, `invalid backup schedule: weekday must be between 0 and 6`, `invalid backup schedule: time_of_day must be HH:MM`, `invalid backup schedule: destination is required`, `invalid backup schedule: destination must be an absolute path`, `invalid backup schedule: retention_count must be between 1 and 50` | `control-plane/internal/store/backup_schedule.go:ValidateBackupSchedule` |
 
-The complete message sets live in those two validators; only the shape is documented here.
+The complete message sets live in those validators; only the shape is documented here.
 
 ## Control plane startup and migrations
 
@@ -306,6 +314,20 @@ These fail startup with their own messages:
 - `CONTROLD_ADMIN_TOKEN: admin token must be at least 32 characters` and
   `admin token file <path>: admin token must be at least 32 characters`
   (`control-plane/internal/config/admintoken.go:AdminToken`).
+
+### Scheduled backup errors
+
+Runtime errors of the minute backup scheduler and run-now endpoint
+(`control-plane/cmd/controld/backup_scheduler.go`, `control-plane/internal/api/backup_schedule.go`):
+`scheduled backup failed` with the `error` attribute when a due run fails (missing passphrase or
+destination, archive build, encryption or write); `backup scheduler failed` when loading the
+schedule, reading the platform time zone or saving the failure state fails; `manual backup
+failed` when `POST /api/backups/run` answers 500 `failed to create backup`; `prune backups
+failed` when pruning old files fails (the new backup is kept and the error is logged); and
+`record backup run state failed` when the outcome could not be persisted. None stops the
+ticker. Per the passphrase contract, the passphrase never appears in logs or state; the last
+failure is exposed in `GET /api/backup-schedule` as `last_status=error` and `last_error`
+(bounded to 500 characters).
 
 ## Agent runtime and logs
 

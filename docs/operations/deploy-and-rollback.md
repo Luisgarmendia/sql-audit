@@ -8,6 +8,7 @@ sources:
   - control-plane/cmd/controld/restore.go
   - control-plane/cmd/packhost/main.go
   - control-plane/internal/api/storage.go
+  - control-plane/internal/api/backup_schedule.go
   - control-plane/internal/store/store.go
   - control-plane/internal/svc/commands.go
   - control-plane/internal/svc/plan.go
@@ -24,7 +25,7 @@ sources:
   - agent/crates/agent-bin/src/platform_windows.rs
   - agent/crates/agent-bin/src/platform_unix.rs
   - control-plane/internal/factory/install_templates.go
-verified: 8b945da
+verified: 6e97d57
 status: current
 ---
 
@@ -317,10 +318,16 @@ The console's backup action calls `POST /api/backup` with a JSON body
 `{"passphrase": "..."}` (admin token required; 12 to 1024 characters)
 (`control-plane/internal/api/storage.go:handleBackup`). It returns an encrypted
 `sqlaudit-backup-<UTC yyyyMMdd-HHmmss>.sqlbackup` containing `controld.db`, `ca.crt`,
-`ca.key.enc`, `master.key` and `manifest.json` (`storage.go:buildBackup`,
+`ca.key.enc`, `master.key` and `manifest.json` (`storage.go:BuildBackupArchive`,
 `control-plane/cmd/controld/restore.go`). The database plus WAL is capped at 1 GiB for an
 in-memory backup; a larger database answers `database too large for an in-memory backup;
 stop the service and copy the data directory` (`storage.go:defaultMaxBackupDBBytes`).
+
+Scheduled backups in Settings → Backups can also provide automatic restore points: the same
+encrypted archive format is written into the configured destination, keeping the newest
+`retention_count` platform files, using `CONTROLD_BACKUP_PASSPHRASE` as the passphrase
+(`control-plane/internal/api/backup_schedule.go:RunBackup`; see
+[back up and restore](runbooks/backup-and-restore.md)).
 
 ### 2. Binary rollback
 

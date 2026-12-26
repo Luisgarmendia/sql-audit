@@ -8,7 +8,7 @@ sources:
   - docs/operations/**
   - docs/api/**
   - docs/features/**
-verified: db5df24
+verified: 6e97d57
 status: current
 ---
 
@@ -82,7 +82,7 @@ runs and the limits it guarantees.
 
 ### Runbooks
 
-- [Back up and restore the control plane](operations/runbooks/backup-and-restore.md) - take, verify and restore a passphrase-encrypted `.sqlbackup` archive, with the known failure modes.
+- [Back up and restore the control plane](operations/runbooks/backup-and-restore.md) - schedule, take, verify and restore a passphrase-encrypted `.sqlbackup` archive, with the known failure modes.
 - [Revoke an agent](operations/runbooks/revoke-an-agent.md) - revoke an agent's identity and certificates, what revocation does, how to verify it and how to roll back.
 - [Reinstall or upgrade an agent](operations/runbooks/reinstall-an-agent.md) - reinstall or upgrade the agent service on a database server, verify it, and escape a failed run.
 - [Manage and verify the cold archive](operations/runbooks/archive.md) - list and re-verify archived days, consult archived events, verify offline with the public key and recover a failed day.
@@ -167,9 +167,9 @@ wire entities), `flows.md` and `states.md` (lifecycles).
 
 ### Storage and retention
 
-- [Storage and retention](features/storage-and-retention/README.md) - the control plane's embedded SQLite database and its lifecycle: migrations, settings, storage statistics, pruning, backup and restore.
+- [Storage and retention](features/storage-and-retention/README.md) - the control plane's embedded SQLite database and its lifecycle: migrations, settings, storage statistics, pruning, scheduled backups with count-based retention, backup and restore.
 - [Storage and retention - data model](features/storage-and-retention/data.md) - the canonical overview of the database: every table and how it relates, the schema migrations, `settings`, indexes, physical layout and retention.
-- [Storage and retention - flows](features/storage-and-retention/flows.md) - startup and migration, retention pruning, encrypted backup and restore, with their failure paths.
+- [Storage and retention - flows](features/storage-and-retention/flows.md) - startup and migration, retention pruning, encrypted backup (download and scheduled) and restore, with their failure paths.
 
 ## Diagrams and illustrations
 

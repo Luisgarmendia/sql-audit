@@ -3,12 +3,15 @@ title: Runbook - back up and restore the control plane
 owner: TBD
 sources:
   - control-plane/internal/api/storage.go
+  - control-plane/internal/api/backup_schedule.go
   - control-plane/internal/api/handler.go
   - control-plane/internal/backup/crypt.go
+  - control-plane/internal/store/backup_schedule.go
+  - control-plane/cmd/controld/backup_scheduler.go
   - control-plane/cmd/controld/restore.go
   - control-plane/cmd/controld/main.go
   - control-plane/internal/config/masterkey.go
-verified: da83a80
+verified: 6e97d57
 status: current
 ---
 
@@ -16,7 +19,10 @@ status: current
 
 A control-plane backup is one passphrase-encrypted `.sqlbackup` archive of the data
 directory: the SQLite database, the internal CA, the master key (when it is stored there)
-and a manifest (`control-plane/internal/api/storage.go:buildBackup`). This runbook covers
+and a manifest (`control-plane/internal/api/storage.go:BuildBackupArchive`). Backups can be
+downloaded on demand (`POST /api/backup`, console action) or taken automatically into a
+configured destination directory by the minute scheduler or a run-now request; both paths
+build the same encrypted archive and restore the same way. This runbook covers scheduling,
 taking that archive and restoring it. What the archive contains and how it is classified is
 in [data classification](../../security/data-classification.md); the related settings are
 in [configuration](../config.md); upgrade rollback is in
@@ -26,6 +32,8 @@ in [configuration](../config.md); upgrade rollback is in
 
 - Before an upgrade or any change to the data directory that cannot be undone in the UI
   ([deploy and rollback](../deploy-and-rollback.md), "Keep a backup before upgrading").
+- To let `controld` take encrypted backups automatically on a daily or weekly schedule and
+  keep the newest copies (`retention_count`) in a destination directory.
 - To recover a control plane after database corruption, a lost host, or a master-key change.
 - To move a working control plane to another host or clone it into a test installation.
 
@@ -36,18 +44,22 @@ archive also restores its older revocation state.
 ## Prerequisites
 
 - Admin access to the HTTP API. `POST /api/backup` has the `accessAdmin` policy
-  (`control-plane/internal/api/handler.go:213`), so use the admin bearer token
+  (`control-plane/internal/api/handler.go:351`), so use the admin bearer token
   (`<data-dir>/admin.token` or `CONTROLD_ADMIN_TOKEN`, see [configuration](../config.md)) or
   an admin session.
 - A passphrase of 12 to 1024 characters (`backup.MinPassphraseLen`, `MaxPassphraseLen`,
   `control-plane/internal/backup/crypt.go`).
+- For scheduled or run-now backups: `CONTROLD_BACKUP_PASSPHRASE` in the `controld` service
+  environment with that passphrase (12 to 1024 characters). It is read from the environment
+  only and is never stored, returned by the API or logged; a missing or blank value blocks the
+  run with `backup passphrase is not configured`.
 - Free memory: the database snapshot, the ZIP and its ciphertext are all built in memory
   (`control-plane/internal/api/storage.go:defaultMaxBackupDBBytes` comment;
   `control-plane/internal/backup/crypt.go` package comment).
 - For a restore: write access to the parent of the target data directory, the passphrase,
   and the master key when it is supplied through `CONTROLD_MASTER_KEY` instead of being
   stored in the data directory. The archive only contains `master.key` when the key exists
-  there (`buildBackup`; `config.ReadMasterKeyFile`).
+  there (`BuildBackupArchive`; `config.ReadMasterKeyFile`).
 
 ## Take the backup
 
@@ -67,10 +79,10 @@ curl -sS -OJ -X POST "http://127.0.0.1:8080/api/backup" \
   `Cache-Control: no-store` (`control-plane/internal/api/storage.go:handleBackup`).
 - The archive holds `controld.db` (a consistent SQLite snapshot), `ca.crt`, `ca.key.enc`,
   `master.key` when the key is kept in the data directory, and `manifest.json` with each
-  file's size and SHA-256 (`buildBackup`).
+  file's size and SHA-256 (`BuildBackupArchive`).
 - The snapshot is written into a `backup-staging-*` directory inside the data directory
   (mode 0700) and removed afterwards; stale staging directories older than one hour are
-  removed on the next backup (`addSnapshot`, `removeStaleBackupStaging`).
+  removed on the next backup (`addBackupSnapshot`, `removeStaleBackupStaging`).
 - The archive is encrypted with AES-256-GCM under an argon2id key (t=3, m=64 MiB, p=4) and
   every header byte is authenticated (`control-plane/internal/backup/crypt.go`).
 
@@ -78,10 +90,64 @@ curl -sS -OJ -X POST "http://127.0.0.1:8080/api/backup" \
 > unrecoverable.
 
 The archive deliberately contains neither the admin token nor the server certificate:
-`admin.token` is not added (`buildBackup`), and `server.crt`/`server.key` are reissued on
+`admin.token` is not added (`BuildBackupArchive`), and `server.crt`/`server.key` are reissued on
 start when missing (`control-plane/internal/ca/servercerts.go:ensureServerCert`). After a
 restore, `controld` generates a new `admin.token` when the file is absent
 (`config.AdminToken`, see [configuration](../config.md)).
+
+## Scheduled backups
+
+Schedule and inspect automatic backups in the web console **Settings → Backups** or the
+desktop console **Settings → Copia de seguridad** (Spanish title `COPIA DE SEGURIDAD`), or
+through `GET`/`PUT /api/backup-schedule`, `GET /api/backups` and `POST /api/backups/run`
+([HTTP API § Storage and backup](../../api/http.md#storage-and-backup)). All of these routes
+are admin-only; a viewer gets 403 `{"error":"forbidden"}` and both consoles show the
+admin-required hint. The configuration is stored in the `settings` table under
+`backup.schedule`; the last run outcome is stored under `backup.state`
+(`control-plane/internal/store/backup_schedule.go`).
+
+- **Fields.** `enabled`; `cadence` (`daily` or `weekly`); `weekday` (`0`=Sunday ..
+  `6`=Saturday, required for `weekly` and `null` for `daily`); `time_of_day` (`HH:MM`);
+  `destination` (absolute path of an existing directory writable by the service account; a
+  UNC share works when that account can write it); and `retention_count` (1 to 50, default 7).
+  `PUT` replaces the schedule, except that omitting `retention_count` keeps the stored value.
+  Times use the platform time zone (`GET/PUT /api/settings/timezone`, default
+  `America/Tegucigalpa`).
+- **Clock.** `controld` runs a backup scheduler every minute alongside the report scheduler
+  (`control-plane/cmd/controld/backup_scheduler.go`). A due schedule runs once per local date
+  after `time_of_day`; weekly runs only on `weekday`. It mirrors scheduled reports: a
+  spring-forward gap runs once the local clock passes the scheduled time later that day, a
+  repeated fall-back hour runs once, and a period missed while the service was down runs once
+  on the next tick later that local date. A failed attempt records `last_run_at` and
+  `last_status=error`, so the next attempt is the next period, not every minute. A tick that
+  finds another backup running leaves the state unchanged and retries on the next minute.
+- **Files.** Each successful run writes `sqlaudit-backup-YYYYMMDD-HHMMSS.sqlbackup` (UTC name;
+  same encrypted archive format as `POST /api/backup`) to the destination through a temporary
+  file with mode `0600`, fsync and rename. The database-plus-WAL 1 GiB in-memory cap applies
+  as for the download endpoint.
+- **Retention.** After a successful write, only platform files matching
+  `^sqlaudit-backup-\d{8}-\d{6}\.sqlbackup$` are pruned so the newest `retention_count` remain
+  (name order is UTC creation order). Other files and folders in the destination are never
+  touched. Retention is count-based only: there is no age-based policy and no automatic
+  pruning of cold-archive or off-host copies.
+- **Status.** `GET /api/backup-schedule` returns `passphrase_configured`, `timezone`,
+  `last_run_at` (UTC RFC 3339), `last_status` (`ok` or `error`), `last_error` (up to 500
+  characters) and `last_file` (kept from the last successful run on failure). `GET /api/backups`
+  lists regular platform files newest first with `name`, `size_bytes` and `created_at` (file
+  modification time, UTC RFC 3339). `POST /api/backups/run` runs a backup immediately and
+  returns `{name, size_bytes, created_at}`; preflight errors (`backup destination is not
+  configured`, `backup passphrase is not configured`) and `a backup is already running` leave
+  the stored state unchanged, while a build or write failure records the error and answers 500
+  `failed to create backup`.
+- **Destination access.** The destination is operator-chosen and may be outside the data
+  directory. On Linux the packaged unit runs with `ProtectSystem=strict` and only the data
+  directory (and configured agent-bin path) in `ReadWritePaths`; a destination elsewhere needs
+  a systemd drop-in adding it to `ReadWritePaths` and ownership for the service account. The
+  save probe only checks that the directory exists and that `controld` can create a file in it
+  at that moment.
+- **Restore.** Scheduled files are the same encrypted format and restore with the command in
+  [Restore](#restore) below; the passphrase is the one in `CONTROLD_BACKUP_PASSPHRASE` or the
+  one passed with `--passphrase-file`.
 
 ## Verify the backup
 
@@ -100,6 +166,9 @@ restore, `controld` generates a new `admin.token` when the file is absent
 controld restore-backup <file>.sqlbackup --data-dir <data-dir> --force \
   --passphrase-file <passphrase-file>
 ```
+
+For a scheduled backup, pass the file path inside the destination directory and its
+passphrase (`CONTROLD_BACKUP_PASSPHRASE` or `--passphrase-file`).
 
 - `restore-backup` is a `controld` subcommand (`control-plane/cmd/controld/main.go`), implemented
   by `restoreBackupCommand` (`control-plane/cmd/controld/restore.go:restoreBackupCommand`).
@@ -191,8 +260,14 @@ data directory moved to <path>` when it moved one, then `backup restored to <dir
 | `data directory <dir> already contains controld.db; use --force to overwrite` | Target is an existing installation (`restoreEntries`) | Add `--force`, or restore into an empty directory |
 | `backup is encrypted: provide --passphrase-file, CONTROLD_BACKPASSPHRASE, or run interactively` | No passphrase source (`backupPassphrase`) | Pass one of the three |
 | `this backup is not encrypted; do not pass a passphrase` | Passphrase given for a legacy ZIP | Drop the passphrase |
-| HTTP 413 `database too large for an in-memory backup; stop the service and copy the data directory` | Database plus WAL over 1 GiB (`defaultMaxBackupDBBytes`) | Follow the message: stop the service and copy the data directory |
-| HTTP 500 `failed to create backup` | Snapshot, ZIP or staging failure, for example missing CA files or an unreadable master key; the cause is logged (`handleBackup`) | Read the `controld` log and fix the data directory |
+| HTTP 413 `database too large for an in-memory backup; stop the service and copy the data directory` | Database plus WAL over 1 GiB (`defaultMaxBackupDBBytes`); applies to the download, run-now and scheduled backups | Follow the message: stop the service and copy the data directory |
+| HTTP 500 `failed to create backup` | Snapshot, ZIP, encryption, staging or destination write failure during `POST /api/backup` or `POST /api/backups/run` (for example missing CA files or an unreadable master key); the cause is logged | Read the `controld` log and fix the data directory or destination |
+| HTTP 400 `backup destination is not configured` / `backup passphrase is not configured` | `POST /api/backups/run` before a destination is saved or with `CONTROLD_BACKUP_PASSPHRASE` missing/blank; a scheduled run records the failure in `last_error` and writes no file | Save the destination in the schedule or set the environment variable and restart `controld` |
+| HTTP 409 `a backup is already running` | Another manual or scheduled backup is in progress in the same `controld` process | Wait for it to finish and retry |
+| HTTP 400 `backup destination is not readable` | `GET /api/backups` cannot read the configured destination | Check that the directory exists and the service account can read it |
+| HTTP 400 `destination must be an existing directory` / `destination directory is not writable` | `PUT /api/backup-schedule` destination is missing, is not a directory, or cannot be written by `controld` | Use an existing absolute directory writable by the service account (see Linux `ReadWritePaths` note above) |
+| HTTP 400 `invalid backup schedule: ...` | `PUT /api/backup-schedule` failed validation (cadence, weekday, time, path or retention); the stored schedule is unchanged | Fix the named field |
+| `scheduled backup failed` in the log / `last_status=error` | Scheduled run failed (missing passphrase or destination, build/encrypt/write error, disk full); the ticker continues | Read `last_error` and the `controld` log, fix the cause; the next period retries |
 | `unsupported backup format version N` / `unsupported backup kdf N` | Archive written by a newer format (`backup.Decrypt`) | Use the matching `controld` version |
 | `cannot decrypt CA key: wrong master key or corrupted key file` after a restore | Restored database and CA do not match the available master key (`ca.ErrWrongMasterKey`) | Restore the matching archive or set the original `CONTROLD_MASTER_KEY` |
 | `move existing data directory aside: ...` | The target cannot be renamed, for example because a running service holds its files or permissions are missing (`restoreEntries`) | Stop the service, check permissions, retry |
@@ -204,5 +279,6 @@ The HTTP error catalogue for backups is also in [errors](../errors.md).
 - Document owner: TBD (owner: SQL Audit Platform maintainers).
 - Should `restore-backup` refuse to run while the `controld` service is running instead of
   relying on the operator? `TBD (owner: control-plane maintainer)`.
-- Scheduled backups and archive retention are not implemented; who owns them?
+- Retention is count-based only (`retention_count`): there is no age-based policy and off-host
+  copies and cold-archive retention are outside the platform; who owns them?
   `TBD (owner: operations)`.

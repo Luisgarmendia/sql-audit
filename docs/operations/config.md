@@ -6,10 +6,13 @@ sources:
   - control-plane/internal/config/admintoken.go
   - control-plane/internal/config/masterkey.go
   - control-plane/internal/svc/plan.go
+  - control-plane/internal/api/backup_schedule.go
+  - control-plane/internal/store/backup_schedule.go
+  - control-plane/cmd/controld/backup_scheduler.go
   - agent/crates/agent-bin/src/config.rs
   - desktop/src/api.rs
   - web/vite.config.js
-verified: 1769dc3
+verified: 6e97d57
 status: current
 ---
 
@@ -68,6 +71,21 @@ Settings read outside the flag set:
 |---|---|---|---|
 | `CONTROLD_MASTER_KEY` | unset; a key is generated into the data directory | base64 32-byte master key that protects the CA private key and stored secrets; on Windows the generated key is stored DPAPI-protected as `master.key.dpapi`, elsewhere as `master.key` | `control-plane/internal/config/masterkey.go:MasterKey` |
 | `CONTROLD_ADMIN_TOKEN` | unset; the token file is read, or a new 32-byte token is generated and written | admin bearer token for the HTTP API, at least 32 characters; overrides `--admin-token-file` | `control-plane/internal/config/admintoken.go:AdminToken` |
+| `CONTROLD_BACKUP_PASSPHRASE` | unset | passphrase (12 to 1024 characters) used to encrypt scheduled and run-now backups; read from the environment only and never stored, returned by the API or logged; a missing or blank value makes `POST /api/backups/run` answer 400 `backup passphrase is not configured` and a scheduled run record that error | `control-plane/internal/api/backup_schedule.go:backupPassphraseConfigured`, `RunBackup`; `control-plane/cmd/controld/backup_scheduler.go:backupScheduler.passphrase` |
+
+### Scheduled backup settings
+
+Stored in the `settings` table by `control-plane/internal/store/backup_schedule.go` (edited with
+`PUT /api/backup-schedule`; defaults applied on load). The passphrase is not stored here; it
+comes only from `CONTROLD_BACKUP_PASSPHRASE`.
+
+| Key | Shape | Meaning |
+|---|---|---|
+| `backup.schedule` | JSON | `enabled` (bool, default `false`), `cadence` (`daily` or `weekly`, default `daily`), `weekday` (`0`=Sunday..`6`=Saturday; required for `weekly`, `null` for `daily`), `time_of_day` (`HH:MM`, default `00:00`), `destination` (absolute path of an existing writable directory; required), `retention_count` (1..50, default `7`) |
+| `backup.state` | JSON | Last run outcome: `last_run_at` (UTC RFC 3339), `last_status` (`ok` or `error`), `last_error` (up to 500 characters), `last_file` (last successful file name, kept on failure). Written by scheduled and run-now backups; preflight rejections (no destination/passphrase) and an already-running backup leave it unchanged |
+
+`time_of_day` and `weekday` use the platform time zone (`platform.timezone` setting, default
+`America/Tegucigalpa`).
 
 Data directory defaults, used by `controld service` and the service commands
 (`control-plane/internal/svc/plan.go:DefaultDataDir`):
