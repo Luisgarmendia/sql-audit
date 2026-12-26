@@ -275,7 +275,7 @@ fn is_pipeline_run(args: &[String]) -> bool {
 }
 
 /// Fails startup when the data directory is writable by another principal.
-fn validate_data_dir(data_dir: &std::path::Path) -> Result<()> {
+pub(crate) fn validate_data_dir(data_dir: &std::path::Path) -> Result<()> {
     agent_core::safefs::validate_private_dir(data_dir).with_context(|| {
         format!(
             "agent data directory {} is not private to this account",
