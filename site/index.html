@@ -42,6 +42,7 @@
       <nav class="site-nav" aria-label="Main">
         <a href="#why">Why</a>
         <a href="#features">Features</a>
+        <a href="docs/">Docs</a>
         <a href="#screenshots">Screenshots</a>
         <a href="#architecture">Architecture</a>
         <a href="#quickstart">Quickstart</a>
@@ -49,6 +50,10 @@
         <a href="#faq">FAQ</a>
       </nav>
       <div class="header-actions">
+        <button class="search-trigger" id="search-trigger" type="button" aria-haspopup="dialog" aria-controls="search-modal" aria-expanded="false" aria-label="Search the documentation" title="Search the docs (/ or Ctrl+K)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+          <kbd aria-hidden="true">/</kbd>
+        </button>
         <div class="lang-switch" aria-label="Language">
           <span aria-current="true" lang="en">EN</span>
           <a href="es/" lang="es" hreflang="es">ES</a>
@@ -78,6 +83,7 @@
               Download latest release
             </a>
             <a class="btn" href="https://github.com/Luisgarmendia/sql-audit">View on GitHub</a>
+            <a class="btn" href="docs/">Documentation</a>
             <a class="btn btn-ghost" href="https://github.com/Luisgarmendia/sql-audit/blob/main/README.md">Read docs</a>
           </div>
           <p class="hero-note">v1 targets Microsoft SQL Server. Free and open source under the MIT license.</p>
@@ -203,6 +209,44 @@
             <figcaption><strong>Integrity</strong>Seals and archive verification for the audit store, plus evidence export.</figcaption>
           </figure>
         </div>
+      </div>
+    </section>
+
+    <section id="desktop" aria-labelledby="desktop-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Desktop console</p>
+          <h2 id="desktop-title">Native GPUI desktop console</h2>
+          <p class="lede">The same SQL Audit API in a native Rust + GPUI window. It ships with the Windows installer and builds from source on Linux, and it connects as a client to a local or remote <code>controld</code> — the desktop console does not embed the control plane.</p>
+        </div>
+        <div class="desktop-grid">
+          <div class="desktop-features">
+            <h3>What it does</h3>
+            <ul class="check-list">
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Grouped audit table with expandable query/batch rows, full SQL detail and copy SQL.</li>
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Dark and light themes, toggled with <code>F2</code> and persisted between sessions.</li>
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Keyboard-first navigation with a command palette (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>K</kbd>) and single-key view switching.</li>
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Settings for security, LDAP, TOTP MFA, API tokens and encrypted backups.</li>
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Connects to a local or remote control plane over HTTP or HTTPS with a CA bundle and token file.</li>
+            </ul>
+          </div>
+          <div class="desktop-connect">
+            <h3>Connect to a control plane</h3>
+            <pre><code>sql-audit-desktop --api https://sql-audit.internal:8443 \
+  --token-file admin.token --ca-cert ca.pem</code></pre>
+            <p class="desktop-note">Defaults to <code>http://127.0.0.1:8080</code>. <code>--api</code> (or <code>SQLAUDIT_API</code>) selects the control plane, <code>--token-file</code> reads the admin token from a file, and <code>--ca-cert</code> adds a CA bundle for HTTPS. On Linux, build it from source with <code>cd desktop &amp;&amp; cargo build</code>; there is no Linux desktop package yet.</p>
+            <h3>Keyboard shortcuts</h3>
+            <ul class="shortcut-list" aria-label="Desktop console keyboard shortcuts">
+              <li><kbd>1</kbd>–<kbd>9</kbd> <span>Switch to the first nine views</span></li>
+              <li><kbd>j</kbd> / <kbd>k</kbd> <span>Move the selection</span></li>
+              <li><kbd>Enter</kbd> <span>Open details or drill down</span></li>
+              <li><kbd>r</kbd> <span>Refresh</span></li>
+              <li><kbd>F2</kbd> <span>Toggle dark / light theme</span></li>
+              <li><kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>K</kbd> <span>Open the command palette</span></li>
+            </ul>
+          </div>
+        </div>
+        <!-- Parent follow-up: insert the desktop screenshot gallery here once site/assets/screenshots/desktop-panel.png, desktop-audit.png, desktop-settings.png and desktop-mfa.png exist. -->
       </div>
     </section>
 
@@ -354,7 +398,7 @@ make test</code></pre>
           <details>
             <summary>Which languages are available?</summary>
             <div class="faq-body">
-              <p>The web console, desktop app and terminal TUI ship in English and Spanish (ES/EN). Documentation is in English, with a Spanish README available in the repository.</p>
+              <p>The web console, desktop app and terminal TUI ship in English and Spanish (ES/EN). The documentation is available in English and Spanish, and the repository README also has a Spanish version.</p>
             </div>
           </details>
         </div>
@@ -399,6 +443,8 @@ make test</code></pre>
         <div class="footer-col">
           <h2>Documentation</h2>
           <ul>
+            <li><a href="docs/">Documentation (EN)</a></li>
+            <li><a href="es/docs/" hreflang="es" lang="es">Documentación (ES)</a></li>
             <li><a href="https://github.com/Luisgarmendia/sql-audit/blob/main/README.md">README (EN)</a></li>
             <li><a href="https://github.com/Luisgarmendia/sql-audit/blob/main/README.es.md">README (ES)</a></li>
             <li><a href="https://github.com/Luisgarmendia/sql-audit/tree/main/docs">Docs</a></li>
@@ -409,6 +455,7 @@ make test</code></pre>
           <h2>Site</h2>
           <ul>
             <li><a href="#features">Features</a></li>
+            <li><a href="#desktop">Desktop console</a></li>
             <li><a href="#quickstart">Quickstart</a></li>
             <li><a href="#security">Security</a></li>
             <li><a href="es/" hreflang="es" lang="es">Versión en español</a></li>
@@ -421,5 +468,36 @@ make test</code></pre>
       </div>
     </div>
   </footer>
+
+  <div class="search-modal" id="search-modal" hidden>
+    <div class="search-backdrop" data-search-close></div>
+    <div class="search-dialog" role="dialog" aria-modal="true" aria-labelledby="search-title">
+      <div class="search-dialog-head">
+        <h2 class="sr-only" id="search-title">Search the documentation</h2>
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+          <label class="sr-only" for="search-input">Search the docs</label>
+          <input class="search-input" id="search-input" type="search" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-hint" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search the docs…">
+          <button class="search-close" type="button" data-search-close aria-label="Close search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+        <p class="search-hint" id="search-hint">Use ↑ ↓ to navigate, Enter to open, Esc to close. Press / or Ctrl/⌘ K anywhere to search.</p>
+      </div>
+      <div class="search-body">
+        <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+        <ul class="search-results" id="search-results" role="listbox" aria-label="Search results"></ul>
+        <div class="search-suggestions" id="search-suggestions">
+          <p class="search-suggestions-label">Popular topics</p>
+          <div class="search-chips" id="search-chips"></div>
+        </div>
+        <p class="search-fallback" id="search-fallback" hidden>Search is unavailable right now. Open the <a href="docs/">documentation</a> instead.</p>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/search-index.js" defer></script>
+  <script src="assets/search-core.js" defer></script>
+  <script src="assets/search-landing.js" defer></script>
 </body>
 </html>

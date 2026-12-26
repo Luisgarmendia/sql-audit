@@ -42,6 +42,7 @@
       <nav class="site-nav" aria-label="Principal">
         <a href="#why">Por qué</a>
         <a href="#features">Funciones</a>
+        <a href="../es/docs/">Documentación</a>
         <a href="#screenshots">Capturas</a>
         <a href="#architecture">Arquitectura</a>
         <a href="#quickstart">Inicio rápido</a>
@@ -49,6 +50,10 @@
         <a href="#faq">FAQ</a>
       </nav>
       <div class="header-actions">
+        <button class="search-trigger" id="search-trigger" type="button" aria-haspopup="dialog" aria-controls="search-modal" aria-expanded="false" aria-label="Buscar en la documentación" title="Buscar en la documentación (/ o Ctrl+K)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+          <kbd aria-hidden="true">/</kbd>
+        </button>
         <div class="lang-switch" aria-label="Idioma">
           <a href="../" lang="en" hreflang="en">EN</a>
           <span aria-current="true" lang="es">ES</span>
@@ -78,6 +83,7 @@
               Descargar última versión
             </a>
             <a class="btn" href="https://github.com/Luisgarmendia/sql-audit">Ver en GitHub</a>
+            <a class="btn" href="../es/docs/">Documentación</a>
             <a class="btn btn-ghost" href="https://github.com/Luisgarmendia/sql-audit/blob/main/README.md">Leer documentación</a>
           </div>
           <p class="hero-note">La v1 está orientada a Microsoft SQL Server. Gratis y de código abierto bajo licencia MIT.</p>
@@ -203,6 +209,44 @@
             <figcaption><strong>Integridad</strong>Sellos y verificación del archivo del almacén de auditoría, además de exportación de evidencia.</figcaption>
           </figure>
         </div>
+      </div>
+    </section>
+
+    <section id="desktop" aria-labelledby="desktop-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Consola de escritorio</p>
+          <h2 id="desktop-title">Consola de escritorio nativa en GPUI</h2>
+          <p class="lede">La misma API de SQL Audit en una ventana nativa de Rust + GPUI. Se incluye con el instalador de Windows y se compila desde el código en Linux; se conecta como cliente a un <code>controld</code> local o remoto, no incorpora el plano de control.</p>
+        </div>
+        <div class="desktop-grid">
+          <div class="desktop-features">
+            <h3>Qué hace</h3>
+            <ul class="check-list">
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Tabla de auditoría agrupada con filas de consulta/lote expandibles, detalle del SQL completo y copia de SQL.</li>
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Temas oscuro y claro, con <code>F2</code> para alternarlos y preferencia persistida entre sesiones.</li>
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Navegación pensada para teclado con paleta de comandos (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>K</kbd>) y cambio de vista con una tecla.</li>
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Ajustes de seguridad, LDAP, MFA TOTP, tokens de API y copias de seguridad cifradas.</li>
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Conexión a un plano de control local o remoto por HTTP o HTTPS con archivo de token y lote de CA.</li>
+            </ul>
+          </div>
+          <div class="desktop-connect">
+            <h3>Conectar a un plano de control</h3>
+            <pre><code>sql-audit-desktop --api https://sql-audit.internal:8443 \
+  --token-file admin.token --ca-cert ca.pem</code></pre>
+            <p class="desktop-note">Por defecto usa <code>http://127.0.0.1:8080</code>. <code>--api</code> (o <code>SQLAUDIT_API</code>) selecciona el plano de control, <code>--token-file</code> lee el token de administrador de un archivo y <code>--ca-cert</code> añade un lote de CA para HTTPS. En Linux se compila desde el código con <code>cd desktop &amp;&amp; cargo build</code>; todavía no hay paquete de escritorio para Linux.</p>
+            <h3>Atajos de teclado</h3>
+            <ul class="shortcut-list" aria-label="Atajos de teclado de la consola de escritorio">
+              <li><kbd>1</kbd>–<kbd>9</kbd> <span>Cambiar a las nueve primeras vistas</span></li>
+              <li><kbd>j</kbd> / <kbd>k</kbd> <span>Mover la selección</span></li>
+              <li><kbd>Enter</kbd> <span>Abrir el detalle o profundizar</span></li>
+              <li><kbd>r</kbd> <span>Actualizar</span></li>
+              <li><kbd>F2</kbd> <span>Alternar tema oscuro / claro</span></li>
+              <li><kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>K</kbd> <span>Abrir la paleta de comandos</span></li>
+            </ul>
+          </div>
+        </div>
+        <!-- Seguimiento del padre: insertar aquí la galería de capturas de escritorio cuando existan site/assets/screenshots/desktop-panel.png, desktop-audit.png, desktop-settings.png y desktop-mfa.png. -->
       </div>
     </section>
 
@@ -354,7 +398,7 @@ make test</code></pre>
           <details>
             <summary>¿Qué idiomas están disponibles?</summary>
             <div class="faq-body">
-              <p>La consola web, la app de escritorio y la TUI de terminal se distribuyen en inglés y español (ES/EN). La documentación está en inglés, con un README en español disponible en el repositorio.</p>
+              <p>La consola web, la app de escritorio y la TUI de terminal se distribuyen en inglés y español (ES/EN). La documentación está disponible en inglés y español, y el README del repositorio también tiene versión en español.</p>
             </div>
           </details>
         </div>
@@ -399,6 +443,8 @@ make test</code></pre>
         <div class="footer-col">
           <h2>Documentación</h2>
           <ul>
+            <li><a href="../es/docs/">Documentación (ES)</a></li>
+            <li><a href="../docs/" hreflang="en" lang="en">Documentation (EN)</a></li>
             <li><a href="https://github.com/Luisgarmendia/sql-audit/blob/main/README.md">README (EN)</a></li>
             <li><a href="https://github.com/Luisgarmendia/sql-audit/blob/main/README.es.md">README (ES)</a></li>
             <li><a href="https://github.com/Luisgarmendia/sql-audit/tree/main/docs">Docs</a></li>
@@ -409,6 +455,7 @@ make test</code></pre>
           <h2>Sitio</h2>
           <ul>
             <li><a href="#features">Funciones</a></li>
+            <li><a href="#desktop">Consola de escritorio</a></li>
             <li><a href="#quickstart">Inicio rápido</a></li>
             <li><a href="#security">Seguridad</a></li>
             <li><a href="../" hreflang="en" lang="en">English version</a></li>
@@ -421,5 +468,36 @@ make test</code></pre>
       </div>
     </div>
   </footer>
+
+  <div class="search-modal" id="search-modal" hidden>
+    <div class="search-backdrop" data-search-close></div>
+    <div class="search-dialog" role="dialog" aria-modal="true" aria-labelledby="search-title">
+      <div class="search-dialog-head">
+        <h2 class="sr-only" id="search-title">Buscar en la documentación</h2>
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+          <label class="sr-only" for="search-input">Buscar en la documentación</label>
+          <input class="search-input" id="search-input" type="search" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-hint" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Buscar en la documentación…">
+          <button class="search-close" type="button" data-search-close aria-label="Cerrar búsqueda">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+        <p class="search-hint" id="search-hint">Usa ↑ ↓ para navegar, Enter para abrir y Esc para cerrar. Pulsa / o Ctrl/⌘ K en cualquier momento para buscar.</p>
+      </div>
+      <div class="search-body">
+        <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+        <ul class="search-results" id="search-results" role="listbox" aria-label="Resultados de búsqueda"></ul>
+        <div class="search-suggestions" id="search-suggestions">
+          <p class="search-suggestions-label">Temas populares</p>
+          <div class="search-chips" id="search-chips"></div>
+        </div>
+        <p class="search-fallback" id="search-fallback" hidden>La búsqueda no está disponible ahora mismo. Abre la <a href="../es/docs/">documentación</a>.</p>
+      </div>
+    </div>
+  </div>
+
+  <script src="../assets/search-index.js" defer></script>
+  <script src="../assets/search-core.js" defer></script>
+  <script src="../assets/search-landing.js" defer></script>
 </body>
 </html>
