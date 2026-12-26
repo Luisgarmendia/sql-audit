@@ -495,6 +495,106 @@ func TestRestoreBackupCommandEncrypted(t *testing.T) {
 	})
 }
 
+func TestRestoreBackupCommandEncryptedV2MultiChunk(t *testing.T) {
+	restoreKDF := backup.UseCheapKDFForTests()
+	defer restoreKDF()
+	restoreChunk := backup.UseChunkSizeForTests(64)
+	defer restoreChunk()
+
+	files := map[string][]byte{
+		"controld.db":             realDBBytes(t),
+		"ca.crt":                  []byte(strings.Repeat("CA-CERT-PEM", 20)),
+		"ca.key.enc":              []byte("KEY"),
+		"archive-signing.key.enc": []byte("SEALED"),
+	}
+	zipPath := writeTestZip(t, files, testManifestFor(files))
+	const pass = "a long enough passphrase"
+	dir := t.TempDir()
+	encPath := filepath.Join(dir, "v2.sqlbackup")
+	if err := backup.EncryptFile(zipPath, encPath, pass); err != nil {
+		t.Fatalf("EncryptFile: %v", err)
+	}
+	goodFile := filepath.Join(dir, "pass.txt")
+	badFile := filepath.Join(dir, "bad.txt")
+	if err := os.WriteFile(goodFile, []byte(pass+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(badFile, []byte("wrong wrong wrong wrong"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("restores all entries without warning", func(t *testing.T) {
+		target := filepath.Join(t.TempDir(), "restored")
+		var out bytes.Buffer
+		if err := restoreBackupCommand([]string{encPath, "--data-dir", target, "--passphrase-file", goodFile}, &out); err != nil {
+			t.Fatalf("restore v2: %v", err)
+		}
+		if strings.Contains(out.String(), "warning") || strings.Contains(out.String(), pass) {
+			t.Fatalf("unexpected output %q", out.String())
+		}
+		for name, want := range files {
+			if name == "controld.db" {
+				continue
+			}
+			got, err := os.ReadFile(filepath.Join(target, name))
+			if err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("restored %s differs: %v", name, err)
+			}
+		}
+		restored, err := store.Open(filepath.Join(target, "controld.db"))
+		if err != nil {
+			t.Fatalf("open restored db: %v", err)
+		}
+		if err := restored.Close(); err != nil {
+			t.Fatalf("close restored db: %v", err)
+		}
+	})
+
+	assertFailsWithoutTarget := func(t *testing.T, path, passFile string) {
+		t.Helper()
+		target := filepath.Join(t.TempDir(), "restored")
+		err := restoreBackupCommand([]string{path, "--data-dir", target, "--passphrase-file", passFile}, io.Discard)
+		if !errors.Is(err, backup.ErrWrongPassphrase) {
+			t.Fatalf("err = %v, want ErrWrongPassphrase", err)
+		}
+		if _, statErr := os.Stat(target); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("data dir created on failure: %v", statErr)
+		}
+	}
+
+	t.Run("wrong passphrase writes nothing", func(t *testing.T) {
+		assertFailsWithoutTarget(t, encPath, badFile)
+	})
+
+	raw, err := os.ReadFile(encPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("corrupted chunk writes nothing", func(t *testing.T) {
+		bad := append([]byte(nil), raw...)
+		bad[len(bad)-1] ^= 0x01
+		path := filepath.Join(t.TempDir(), "corrupt.sqlbackup")
+		if err := os.WriteFile(path, bad, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		assertFailsWithoutTarget(t, path, goodFile)
+	})
+	t.Run("truncated file writes nothing", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "truncated.sqlbackup")
+		if err := os.WriteFile(path, raw[:len(raw)-1], 0o600); err != nil {
+			t.Fatal(err)
+		}
+		assertFailsWithoutTarget(t, path, goodFile)
+	})
+	t.Run("trailing bytes write nothing", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "trailing.sqlbackup")
+		if err := os.WriteFile(path, append(append([]byte(nil), raw...), 0x00), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		assertFailsWithoutTarget(t, path, goodFile)
+	})
+}
+
 func TestRestoreBackupCommandLegacyZipWarns(t *testing.T) {
 	files := map[string][]byte{"controld.db": []byte("DB"), "ca.crt": []byte("CA"), "ca.key.enc": []byte("KEY")}
 	zipPath := writeTestZip(t, files, testManifestFor(files))

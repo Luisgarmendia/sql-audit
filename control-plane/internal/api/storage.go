@@ -17,7 +17,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -211,19 +210,42 @@ func (s *server) handleBackup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "passphrase must be at most 1024 characters")
 		return
 	}
-	zipData, err := BuildBackupArchive(r.Context(), s.store, s.dataDir, s.log)
-	if errors.Is(err, errBackupTooLarge) {
-		writeError(w, http.StatusRequestEntityTooLarge, "database too large for an in-memory backup; stop the service and copy the data directory")
-		return
-	}
+	built, err := BuildBackupArchive(r.Context(), s.store, s.dataDir, s.log)
 	if err != nil {
 		s.log.Error("build backup failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to create backup")
 		return
 	}
-	data, err := backup.Encrypt(zipData, req.Passphrase)
+	defer built.Remove()
+
+	cipherFile, err := os.CreateTemp(filepath.Dir(built.Path), "backup-*.sqlbackup")
 	if err != nil {
+		s.log.Error("create backup temp file failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to create backup")
+		return
+	}
+	cipherPath := cipherFile.Name()
+	if err := cipherFile.Close(); err != nil {
+		_ = os.Remove(cipherPath)
+		s.log.Error("prepare backup temp file failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to create backup")
+		return
+	}
+	if err := backup.EncryptFile(built.Path, cipherPath, req.Passphrase); err != nil {
 		s.log.Error("encrypt backup failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to create backup")
+		return
+	}
+	dataFile, err := os.Open(cipherPath)
+	if err != nil {
+		s.log.Error("open backup failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to create backup")
+		return
+	}
+	defer dataFile.Close()
+	info, err := dataFile.Stat()
+	if err != nil {
+		s.log.Error("stat backup failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to create backup")
 		return
 	}
@@ -231,33 +253,15 @@ func (s *server) handleBackup(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	_, _ = io.Copy(w, dataFile)
 }
-
-// errBackupTooLarge is returned when the database exceeds the in-memory backup cap.
-var errBackupTooLarge = errors.New("database too large for an in-memory backup")
 
 const (
-	// defaultMaxBackupDBBytes caps database+WAL size for POST /api/backup: the
-	// archive and its ciphertext are held in memory.
-	defaultMaxBackupDBBytes int64 = 1 << 30
-	backupStagingPrefix           = "backup-staging-"
-	backupStagingMaxAge           = time.Hour
+	backupStagingPrefix = "backup-staging-"
+	backupStagingMaxAge = time.Hour
 )
-
-var maxBackupDBBytes atomic.Int64
-
-func init() { maxBackupDBBytes.Store(defaultMaxBackupDBBytes) }
-
-// SetMaxBackupDBBytesForTests overrides the in-memory backup size cap and
-// returns a function restoring the previous value. Never call it from
-// non-test code.
-func SetMaxBackupDBBytesForTests(n int64) (restore func()) {
-	prev := maxBackupDBBytes.Swap(n)
-	return func() { maxBackupDBBytes.Store(prev) }
-}
 
 // removeStaleBackupStaging removes leftover staging directories (for example
 // after a crash) older than backupStagingMaxAge. Best effort.
@@ -278,6 +282,26 @@ func removeStaleBackupStaging(dataDir string, now time.Time) {
 	}
 }
 
+// BackupArchive is a built plaintext backup ZIP in a private staging
+// directory inside the data directory. Call Remove once it is no longer
+// needed.
+type BackupArchive struct {
+	Path string
+	dir  string
+}
+
+// Remove deletes the private staging directory holding the archive.
+func (a *BackupArchive) Remove() error {
+	if a == nil || a.dir == "" {
+		return nil
+	}
+	if err := os.RemoveAll(a.dir); err != nil {
+		return err
+	}
+	a.dir = ""
+	return nil
+}
+
 // BackupArchiveStore is the persistence BuildBackupArchive needs.
 type BackupArchiveStore interface {
 	StorageStats(ctx context.Context) (events int64, dbBytes, walBytes int64, oldest, newest *time.Time, err error)
@@ -286,27 +310,64 @@ type BackupArchiveStore interface {
 
 // BuildBackupArchive builds the unencrypted backup ZIP shared by the download
 // endpoint and scheduled/run-now backups: a consistent database snapshot, the
-// CA key files and the allow-listed data-directory files with a manifest.
-func BuildBackupArchive(ctx context.Context, st BackupArchiveStore, dataDir string, log *slog.Logger) ([]byte, error) {
+// CA key files and the allow-listed data-directory files with a manifest. The
+// ZIP is written to disk in a private staging directory; its path is returned
+// and the caller must call Remove.
+func BuildBackupArchive(ctx context.Context, st BackupArchiveStore, dataDir string, log *slog.Logger) (*BackupArchive, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		return nil, errors.New("data directory is not configured")
 	}
-	_, dbBytes, walBytes, _, _, err := st.StorageStats(ctx)
-	if err != nil {
+	if _, _, _, _, _, err := st.StorageStats(ctx); err != nil {
 		return nil, fmt.Errorf("read database size: %w", err)
-	}
-	if dbBytes+walBytes > maxBackupDBBytes.Load() {
-		return nil, errBackupTooLarge
 	}
 	removeStaleBackupStaging(dataDir, time.Now())
 
+	stage, err := os.MkdirTemp(dataDir, backupStagingPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("create staging dir: %w", err)
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.RemoveAll(stage)
+		}
+	}()
+	if err := os.Chmod(stage, 0o700); err != nil {
+		return nil, fmt.Errorf("secure staging dir: %w", err)
+	}
+	snapPath := filepath.Join(stage, "controld.db")
+	if err := st.SnapshotTo(snapPath); err != nil {
+		return nil, fmt.Errorf("snapshot database: %w", err)
+	}
+	if err := os.Chmod(snapPath, 0o600); err != nil {
+		return nil, fmt.Errorf("secure snapshot: %w", err)
+	}
+	zipPath := filepath.Join(stage, "backup.zip")
+	if err := writeBackupZip(dataDir, snapPath, zipPath); err != nil {
+		return nil, err
+	}
+	_ = os.Remove(snapPath)
+	cleanup = false
+	return &BackupArchive{Path: zipPath, dir: stage}, nil
+}
+
+func writeBackupZip(dataDir, snapPath, zipPath string) error {
 	manifest := backupManifest{
 		Version:   version.Current(),
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		Files:     map[string]backupFileMD{},
 	}
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
+	zipFile, err := os.OpenFile(zipPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create backup archive: %w", err)
+	}
+	closed := false
+	defer func() {
+		if !closed {
+			_ = zipFile.Close()
+		}
+	}()
+	zw := zip.NewWriter(zipFile)
 	// addFile streams r into the archive and records its size and hash.
 	addFile := func(name string, r io.Reader, listed bool) error {
 		w, err := zw.Create(name)
@@ -332,12 +393,12 @@ func BuildBackupArchive(ctx context.Context, st BackupArchiveStore, dataDir stri
 		return addFile(name, f, true)
 	}
 
-	if err := addBackupSnapshot(st, dataDir, addPath); err != nil {
-		return nil, err
+	if err := addPath("controld.db", snapPath); err != nil {
+		return fmt.Errorf("add snapshot to backup: %w", err)
 	}
 	for _, name := range []string{"ca.crt", "ca.key.enc"} {
 		if err := addPath(name, filepath.Join(dataDir, name)); err != nil {
-			return nil, fmt.Errorf("add %s to backup: %w", name, err)
+			return fmt.Errorf("add %s to backup: %w", name, err)
 		}
 	}
 	// The sealed archive signing key exists once archiving was set up or
@@ -345,7 +406,7 @@ func BuildBackupArchive(ctx context.Context, st BackupArchiveStore, dataDir stri
 	switch err := addPath(archive.KeyFileName, filepath.Join(dataDir, archive.KeyFileName)); {
 	case err == nil, errors.Is(err, os.ErrNotExist):
 	default:
-		return nil, fmt.Errorf("add %s to backup: %w", archive.KeyFileName, err)
+		return fmt.Errorf("add %s to backup: %w", archive.KeyFileName, err)
 	}
 	// The raw key goes inside the (passphrase-encrypted) backup so a restore
 	// on another machine works. It is read through config because on Windows
@@ -354,43 +415,28 @@ func BuildBackupArchive(ctx context.Context, st BackupArchiveStore, dataDir stri
 	switch key, err := config.ReadMasterKeyFile(dataDir); {
 	case err == nil:
 		if err := addFile("master.key", bytes.NewReader(key), true); err != nil {
-			return nil, fmt.Errorf("add master.key to backup: %w", err)
+			return fmt.Errorf("add master.key to backup: %w", err)
 		}
 	case !errors.Is(err, os.ErrNotExist):
-		return nil, fmt.Errorf("add master.key to backup: %w", err)
+		return fmt.Errorf("add master.key to backup: %w", err)
 	}
 	manifestData, err := json.Marshal(manifest)
 	if err != nil {
-		return nil, fmt.Errorf("encode manifest: %w", err)
+		return fmt.Errorf("encode manifest: %w", err)
 	}
 	if err := addFile("manifest.json", bytes.NewReader(manifestData), false); err != nil {
-		return nil, fmt.Errorf("add manifest to backup: %w", err)
+		return fmt.Errorf("add manifest to backup: %w", err)
 	}
 	if err := zw.Close(); err != nil {
-		return nil, fmt.Errorf("finish backup zip: %w", err)
+		return fmt.Errorf("finish backup zip: %w", err)
 	}
-	return buf.Bytes(), nil
-}
-
-// addBackupSnapshot snapshots the database into a private 0700 staging
-// directory inside the data directory (same location and ACL as controld.db),
-// adds it to the archive, and removes the plaintext copy on every path.
-func addBackupSnapshot(st BackupArchiveStore, dataDir string, addPath func(name, path string) error) error {
-	stage, err := os.MkdirTemp(dataDir, backupStagingPrefix)
-	if err != nil {
-		return fmt.Errorf("create staging dir: %w", err)
+	if err := zipFile.Sync(); err != nil {
+		return fmt.Errorf("sync backup archive: %w", err)
 	}
-	defer os.RemoveAll(stage)
-	if err := os.Chmod(stage, 0o700); err != nil {
-		return fmt.Errorf("secure staging dir: %w", err)
+	if err := zipFile.Close(); err != nil {
+		return fmt.Errorf("close backup archive: %w", err)
 	}
-	snapPath := filepath.Join(stage, "controld.db")
-	if err := st.SnapshotTo(snapPath); err != nil {
-		return fmt.Errorf("snapshot database: %w", err)
-	}
-	if err := addPath("controld.db", snapPath); err != nil {
-		return fmt.Errorf("add snapshot to backup: %w", err)
-	}
+	closed = true
 	return nil
 }
 

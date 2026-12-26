@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -466,6 +467,60 @@ const backupPass = "correct horse battery"
 
 var backupBody = `{"passphrase":"` + backupPass + `"}`
 
+func TestBackupEndpointStreamsV2AndCleansTempFiles(t *testing.T) {
+	dataDir := writeBackupFixtureDir(t, true)
+	h, st := newStorageEnv(t, dataDir)
+	seedStore(t, st)
+
+	w := storageReq(h, "POST", "/api/backup", backupBody)
+	if w.Code != http.StatusOK {
+		t.Fatalf("backup = %d %s", w.Code, w.Body)
+	}
+	if cl := w.Header().Get("Content-Length"); cl != strconv.Itoa(w.Body.Len()) {
+		t.Fatalf("Content-Length = %q, body len %d", cl, w.Body.Len())
+	}
+	body := w.Body.Bytes()
+	if !backup.IsEncrypted(body) {
+		t.Fatal("response is not an encrypted backup")
+	}
+	dir := t.TempDir()
+	encPath := filepath.Join(dir, "response.sqlbackup")
+	if err := os.WriteFile(encPath, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	zipPath := filepath.Join(dir, "response.zip")
+	if err := backup.DecryptFile(encPath, zipPath, backupPass); err != nil {
+		t.Fatalf("DecryptFile response: %v", err)
+	}
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		t.Fatalf("open decrypted response zip: %v", err)
+	}
+	defer zr.Close()
+	names := map[string]bool{}
+	for _, f := range zr.File {
+		names[f.Name] = true
+	}
+	for _, name := range []string{"controld.db", "ca.crt", "ca.key.enc", "manifest.json"} {
+		if !names[name] {
+			t.Fatalf("response zip missing %q (entries %v)", name, names)
+		}
+	}
+	if got := stagingDirs(t, dataDir); len(got) != 0 {
+		t.Fatalf("staging dirs after backup = %v, want none", got)
+	}
+	entries, err := os.ReadDir(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, "backup-staging-") || strings.HasSuffix(name, ".sqlbackup") || strings.HasSuffix(name, ".tmp") {
+			t.Fatalf("leftover temporary backup file %q in data dir", name)
+		}
+	}
+}
+
 func TestBackupEndpointValidationAndMethods(t *testing.T) {
 	dataDir := writeBackupFixtureDir(t, true)
 	h, st := newStorageEnv(t, dataDir)
@@ -599,26 +654,65 @@ func TestBackupStagingCleanup(t *testing.T) {
 	}
 }
 
-func TestBackupTooLarge(t *testing.T) {
-	dataDir := writeBackupFixtureDir(t, true)
-	h, st := newStorageEnv(t, dataDir)
-	seedStore(t, st)
-	t.Cleanup(api.SetMaxBackupDBBytesForTests(1))
+type hugeStatsStore struct {
+	*store.Store
+	dbBytes  int64
+	walBytes int64
+}
 
-	w := storageReq(h, "POST", "/api/backup", backupBody)
-	if w.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("backup = %d %s, want 413", w.Code, w.Body)
+func (h *hugeStatsStore) StorageStats(ctx context.Context) (events int64, dbBytes, walBytes int64, oldest, newest *time.Time, err error) {
+	events, _, _, oldest, newest, err = h.Store.StorageStats(ctx)
+	return events, h.dbBytes, h.walBytes, oldest, newest, err
+}
+
+func TestBuildBackupArchiveHasNoInMemoryCap(t *testing.T) {
+	dataDir := writeBackupFixtureDir(t, true)
+	st, err := store.Open(filepath.Join(t.TempDir(), "controld.db"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	var body map[string]string
-	want := "database too large for an in-memory backup; stop the service and copy the data directory"
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body["error"] != want {
-		t.Fatalf("body = %s (%v), want error %q", w.Body, err, want)
+	t.Cleanup(func() { _ = st.Close() })
+	huge := &hugeStatsStore{Store: st, dbBytes: 8 << 30, walBytes: 2 << 30}
+	archive, err := api.BuildBackupArchive(context.Background(), huge, dataDir,
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("BuildBackupArchive above old cap: %v", err)
 	}
-	if w.Header().Get("Content-Disposition") != "" {
-		t.Fatal("413 response set Content-Disposition")
+	t.Cleanup(func() { _ = archive.Remove() })
+	if archive.Path == "" {
+		t.Fatal("archive path is empty")
+	}
+	info, err := os.Stat(archive.Path)
+	if err != nil {
+		t.Fatalf("stat archive: %v", err)
+	}
+	if info.Size() <= 0 {
+		t.Fatalf("archive size = %d, want > 0", info.Size())
+	}
+	zr, err := zip.OpenReader(archive.Path)
+	if err != nil {
+		t.Fatalf("open archive zip: %v", err)
+	}
+	names := map[string]bool{}
+	for _, f := range zr.File {
+		names[f.Name] = true
+	}
+	if err := zr.Close(); err != nil {
+		t.Fatalf("close archive zip: %v", err)
+	}
+	for _, name := range []string{"controld.db", "ca.crt", "ca.key.enc", "master.key", "manifest.json"} {
+		if !names[name] {
+			t.Fatalf("archive zip missing %q (entries %v)", name, names)
+		}
+	}
+	if err := archive.Remove(); err != nil {
+		t.Fatalf("remove archive: %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(archive.Path)); !os.IsNotExist(err) {
+		t.Fatalf("staging dir still exists after Remove: %v", err)
 	}
 	if got := stagingDirs(t, dataDir); len(got) != 0 {
-		t.Fatalf("staging dirs = %v, want none (no snapshot taken)", got)
+		t.Fatalf("staging dirs after Remove = %v, want none", got)
 	}
 }
 

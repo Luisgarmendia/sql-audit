@@ -4,22 +4,25 @@
 // File layout (all integers big-endian):
 //
 //	magic     "SQLAUDIT-BACKUP\x00" (16 bytes)
-//	version   1 byte (1)
+//	version   1 byte (1 = v1 whole-file GCM, 2 = v2 chunked GCM)
 //	kdf id    1 byte (1 = argon2id)
 //	salt len  1 byte (16..32)
 //	salt      salt len random bytes
 //	time      uint32 argon2id iterations
 //	memory    uint32 argon2id memory in KiB
 //	threads   1 byte argon2id parallelism
-//	nonce     12 bytes AES-256-GCM nonce
-//	ciphertext + 16-byte GCM tag (plaintext is the backup ZIP)
+//	nonce     12 bytes AES-256-GCM nonce (v2: base nonce for chunk nonces)
+//	payload   v1: whole-file ciphertext + 16-byte GCM tag
+//	          v2: chunk records, each flags(1) + plaintext len(4) + ciphertext + 16-byte tag
 //
 // Every header byte is authenticated as GCM additional data. The KDF
 // parameters live in the header so they can be raised later without breaking
-// old files. The whole archive is processed in memory.
+// old files. Version 2 processes plaintext in bounded chunks; version 1 kept
+// for decrypting existing files.
 package backup
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -33,7 +36,8 @@ import (
 
 const (
 	magic            = "SQLAUDIT-BACKUP\x00"
-	formatVersion    = 1
+	formatVersionV1  = 1
+	formatVersionV2  = 2
 	kdfArgon2id      = 1
 	saltSize         = 16
 	nonceSize        = 12
@@ -97,10 +101,19 @@ func deriveKey(pass string, salt []byte, t, mKiB uint32, p uint8) []byte {
 	return argon2.IDKey([]byte(pass), salt, t, mKiB, p, keySize)
 }
 
-// Encrypt seals plain (the backup ZIP) with a key derived from pass.
+func validatePassphrase(pass string) error {
+	n := utf8.RuneCountInString(pass)
+	if n < MinPassphraseLen || n > MaxPassphraseLen {
+		return fmt.Errorf("passphrase must be between %d and %d characters", MinPassphraseLen, MaxPassphraseLen)
+	}
+	return nil
+}
+
+// Encrypt seals plain (the backup ZIP) with a key derived from pass using the
+// legacy v1 whole-file format. New code writes v2 files with EncryptFile.
 func Encrypt(plain []byte, pass string) ([]byte, error) {
-	if n := utf8.RuneCountInString(pass); n < MinPassphraseLen || n > MaxPassphraseLen {
-		return nil, fmt.Errorf("passphrase must be between %d and %d characters", MinPassphraseLen, MaxPassphraseLen)
+	if err := validatePassphrase(pass); err != nil {
+		return nil, err
 	}
 	salt := make([]byte, saltSize)
 	nonce := make([]byte, nonceSize)
@@ -112,7 +125,7 @@ func Encrypt(plain []byte, pass string) ([]byte, error) {
 	}
 	header := make([]byte, 0, len(magic)+3+len(salt)+9+nonceSize)
 	header = append(header, magic...)
-	header = append(header, formatVersion, kdfArgon2id, byte(len(salt)))
+	header = append(header, formatVersionV1, kdfArgon2id, byte(len(salt)))
 	header = append(header, salt...)
 	kp := writeParams
 	header = binary.BigEndian.AppendUint32(header, kp.time)
@@ -129,8 +142,30 @@ func Encrypt(plain []byte, pass string) ([]byte, error) {
 	return gcm.Seal(out, nonce, plain, header), nil
 }
 
-// Decrypt authenticates and decrypts a .sqlbackup file.
+// Decrypt authenticates and decrypts a .sqlbackup file. It accepts both
+// legacy v1 files and chunked v2 files; large files should use DecryptFile.
 func Decrypt(data []byte, pass string) ([]byte, error) {
+	if !IsEncrypted(data) {
+		return nil, errors.New("not an encrypted backup file")
+	}
+	if len(data)-len(magic) < 3 {
+		return nil, errors.New("encrypted backup is truncated")
+	}
+	switch v := data[len(magic)]; v {
+	case formatVersionV1:
+		return decryptV1(data, pass)
+	case formatVersionV2:
+		var out bytes.Buffer
+		if err := decryptV2(bytes.NewReader(data), &out, pass); err != nil {
+			return nil, err
+		}
+		return out.Bytes(), nil
+	default:
+		return nil, fmt.Errorf("unsupported backup format version %d", v)
+	}
+}
+
+func decryptV1(data []byte, pass string) ([]byte, error) {
 	if !IsEncrypted(data) {
 		return nil, errors.New("not an encrypted backup file")
 	}
@@ -144,7 +179,7 @@ func Decrypt(data []byte, pass string) ([]byte, error) {
 	if err := need(3); err != nil {
 		return nil, err
 	}
-	if v := data[pos]; v != formatVersion {
+	if v := data[pos]; v != formatVersionV1 {
 		return nil, fmt.Errorf("unsupported backup format version %d", v)
 	}
 	if k := data[pos+1]; k != kdfArgon2id {

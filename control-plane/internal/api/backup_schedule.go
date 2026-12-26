@@ -314,17 +314,20 @@ func RunBackup(ctx context.Context, st BackupRunStore, dataDir, destination stri
 		recordBackupFailure(ctx, st, now, cause, log)
 		return BackupRunResult{}, cause
 	}
-	zipData, err := BuildBackupArchive(ctx, st, dataDir, log)
+	built, err := BuildBackupArchive(ctx, st, dataDir, log)
 	if err != nil {
 		return fail(fmt.Errorf("build backup archive: %w", err))
 	}
-	data, err := backup.Encrypt(zipData, passphrase)
-	if err != nil {
-		return fail(fmt.Errorf("encrypt backup: %w", err))
-	}
+	defer built.Remove()
 	name := "sqlaudit-backup-" + now.Format("20060102-150405") + ".sqlbackup"
 	path := filepath.Join(dest, name)
-	if err := writeBackupAtomic(dest, path, data); err != nil {
+	size, err := writeBackupAtomic(dest, path, func(tmpName string) error {
+		if err := backup.EncryptFile(built.Path, tmpName, passphrase); err != nil {
+			return fmt.Errorf("encrypt backup: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
 		return fail(err)
 	}
 	if retention < store.MinBackupRetentionCount {
@@ -338,7 +341,7 @@ func RunBackup(ctx context.Context, st BackupRunStore, dataDir, destination stri
 	}); err != nil {
 		log.ErrorContext(ctx, "record backup run state failed", "error", err)
 	}
-	return BackupRunResult{Name: name, SizeBytes: int64(len(data)), CreatedAt: now}, nil
+	return BackupRunResult{Name: name, SizeBytes: size, CreatedAt: now}, nil
 }
 
 func recordBackupFailure(ctx context.Context, st BackupRunStore, now time.Time, cause error, log *slog.Logger) {
@@ -357,30 +360,43 @@ func recordBackupFailure(ctx context.Context, st BackupRunStore, now time.Time, 
 	}
 }
 
-func writeBackupAtomic(dir, path string, data []byte) error {
+func writeBackupAtomic(dir, path string, write func(tmpName string) error) (int64, error) {
 	tmp, err := os.CreateTemp(dir, ".sqlaudit-backup-*.tmp")
 	if err != nil {
-		return fmt.Errorf("create backup temp file: %w", err)
+		return 0, fmt.Errorf("create backup temp file: %w", err)
 	}
 	tmpName := tmp.Name()
 	cleanup := true
 	defer func() {
 		if cleanup {
-			_ = tmp.Close()
 			_ = os.Remove(tmpName)
 		}
 	}()
 	if err := tmp.Chmod(0o600); err != nil {
-		return fmt.Errorf("set backup file permissions: %w", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		return fmt.Errorf("write backup file: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		return fmt.Errorf("sync backup file: %w", err)
+		_ = tmp.Close()
+		return 0, fmt.Errorf("set backup file permissions: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close backup file: %w", err)
+		return 0, fmt.Errorf("prepare backup temp file: %w", err)
+	}
+	if err := write(tmpName); err != nil {
+		return 0, err
+	}
+	synced, err := os.OpenFile(tmpName, os.O_RDWR, 0)
+	if err != nil {
+		return 0, fmt.Errorf("open backup file for sync: %w", err)
+	}
+	if err := synced.Sync(); err != nil {
+		_ = synced.Close()
+		return 0, fmt.Errorf("sync backup file: %w", err)
+	}
+	info, err := synced.Stat()
+	if err != nil {
+		_ = synced.Close()
+		return 0, fmt.Errorf("stat backup file: %w", err)
+	}
+	if err := synced.Close(); err != nil {
+		return 0, fmt.Errorf("close backup file: %w", err)
 	}
 	if err := os.Rename(tmpName, path); err != nil {
 		// Windows cannot rename over an existing file; match POSIX overwrite
@@ -390,11 +406,11 @@ func writeBackupAtomic(dir, path string, data []byte) error {
 			err = os.Rename(tmpName, path)
 		}
 		if err != nil {
-			return fmt.Errorf("move backup file into place: %w", err)
+			return 0, fmt.Errorf("move backup file into place: %w", err)
 		}
 	}
 	cleanup = false
-	return nil
+	return info.Size(), nil
 }
 
 // pruneBackups keeps the newest keep platform backup files in dir and deletes

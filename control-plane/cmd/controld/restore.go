@@ -141,11 +141,20 @@ func verifyBackupManifest(m backupManifest, files map[string][]byte) error {
 }
 
 func readBackupZip(zipPath string) (map[string][]byte, error) {
-	data, err := os.ReadFile(zipPath)
+	f, err := os.Open(zipPath)
 	if err != nil {
 		return nil, fmt.Errorf("read backup: %w", err)
 	}
-	return readBackupZipBytes(data)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("read backup: %w", err)
+	}
+	zr, err := zip.NewReader(f, info.Size())
+	if err != nil {
+		return nil, fmt.Errorf("open backup zip: %w", err)
+	}
+	return readBackupZipReader(zr)
 }
 
 func readBackupZipBytes(data []byte) (map[string][]byte, error) {
@@ -153,6 +162,10 @@ func readBackupZipBytes(data []byte) (map[string][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open backup zip: %w", err)
 	}
+	return readBackupZipReader(zr)
+}
+
+func readBackupZipReader(zr *zip.Reader) (map[string][]byte, error) {
 	entries := make(map[string][]byte)
 	seen := make(map[string]bool)
 	var manifestData []byte
@@ -349,25 +362,37 @@ func restoreBackupCommand(args []string, out io.Writer) error {
 	if strings.TrimSpace(*dataDir) == "" {
 		return errors.New("data directory is required")
 	}
-	raw, err := os.ReadFile(zipPath)
+	encrypted, err := backup.IsEncryptedFile(zipPath)
 	if err != nil {
 		return fmt.Errorf("read backup: %w", err)
 	}
-	if !backup.IsEncrypted(raw) && (*passFile != "" || os.Getenv("CONTROLD_BACKUP_PASSPHRASE") != "") {
+	if !encrypted && (*passFile != "" || os.Getenv("CONTROLD_BACKUP_PASSPHRASE") != "") {
 		return errors.New("this backup is not encrypted; do not pass a passphrase")
 	}
-	if backup.IsEncrypted(raw) {
+	zipReadPath := zipPath
+	if encrypted {
 		pass, err := backupPassphrase(*passFile, os.Getenv, os.Stdin, os.Stderr)
 		if err != nil {
 			return err
 		}
-		if raw, err = backup.Decrypt(raw, pass); err != nil {
+		tmp, err := os.CreateTemp("", "sqlaudit-restore-*.zip")
+		if err != nil {
+			return fmt.Errorf("create restore temp file: %w", err)
+		}
+		tmpPath := tmp.Name()
+		if err := tmp.Close(); err != nil {
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("prepare restore temp file: %w", err)
+		}
+		defer os.Remove(tmpPath)
+		if err := backup.DecryptFile(zipPath, tmpPath, pass); err != nil {
 			return err
 		}
+		zipReadPath = tmpPath
 	} else {
 		fmt.Fprintln(out, "warning: this backup is an unencrypted ZIP that contains the CA key and master.key; create new backups as encrypted .sqlbackup files")
 	}
-	entries, err := readBackupZipBytes(raw)
+	entries, err := readBackupZip(zipReadPath)
 	if err != nil {
 		return err
 	}

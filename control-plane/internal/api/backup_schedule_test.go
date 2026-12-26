@@ -419,6 +419,9 @@ func TestBackupRunNowHappyPathRetentionAndState(t *testing.T) {
 	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("backup permissions = %o, want no group/other access", info.Mode().Perm())
 	}
+	if !backup.IsEncrypted(raw) {
+		t.Fatal("created backup is not encrypted")
+	}
 	zipData, err := backup.Decrypt(raw, backupPass)
 	if err != nil {
 		t.Fatalf("decrypt backup: %v", err)
@@ -555,6 +558,39 @@ func TestBackupRunNowErrorsAndConcurrency(t *testing.T) {
 		}
 		if entries, err := os.ReadDir(dest); err != nil || len(entries) != 0 {
 			t.Fatalf("failed run left files in destination: %v (%v)", entries, err)
+		}
+	})
+
+	t.Run("encrypt failure after build cleans temp and staging", func(t *testing.T) {
+		// Non-blank but shorter than the minimum passphrase: RunBackup builds
+		// the archive, then encryption fails after the destination temp file
+		// has been created.
+		t.Setenv("CONTROLD_BACKUP_PASSPHRASE", "short")
+		dataDir := writeBackupFixtureDir(t, true)
+		h, st := newStorageEnv(t, dataDir)
+		dest := t.TempDir()
+		if err := st.SaveBackupSchedule(context.Background(), store.BackupSchedule{
+			Enabled: true, Cadence: store.BackupCadenceDaily, TimeOfDay: "00:00",
+			Destination: dest, RetentionCount: 7,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		w := backupScheduleReq(h, "POST", "/api/backups/run", "", testAdminToken)
+		if w.Code != http.StatusInternalServerError || strings.TrimSpace(w.Body.String()) != `{"error":"failed to create backup"}` {
+			t.Fatalf("encrypt failure = %d %s, want 500 failed to create backup", w.Code, w.Body)
+		}
+		if entries, err := os.ReadDir(dest); err != nil || len(entries) != 0 {
+			t.Fatalf("failed run left files in destination: %v (%v)", entries, err)
+		}
+		if got := stagingDirs(t, dataDir); len(got) != 0 {
+			t.Fatalf("failed run left staging dirs: %v", got)
+		}
+		got := getBackupSchedule(t, h)
+		if got.LastRunAt == nil || got.LastStatus != "error" || got.LastError == "" || got.LastFile != "" {
+			t.Fatalf("state after encrypt failure = %+v", got)
+		}
+		if strings.Contains(got.LastError, "short") {
+			t.Fatalf("last_error leaks the passphrase: %q", got.LastError)
 		}
 	})
 
