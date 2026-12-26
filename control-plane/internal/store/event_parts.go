@@ -26,6 +26,11 @@ type EventPart struct {
 	SequenceNo uint64
 	Statement  *string
 	IsThis     bool
+	// Offset and Length locate this part's text inside JoinedStatement, in
+	// UTF-8 bytes. Offset is zero-based; Length may be zero for an unread part
+	// or a part fully consumed by a surrogate pair rejoined with the next one.
+	Offset int
+	Length int
 }
 
 // EventParts is the statement reconstructed from the audit parts that include
@@ -86,10 +91,12 @@ func (s *Store) EventParts(ctx context.Context, e Event) (EventParts, error) {
 	}
 
 	out := EventParts{Parts: make([]EventPart, len(run))}
+	joined, spans := joinStatementsWithSpans(texts)
+	out.JoinedStatement = joined
 	for i, part := range run {
-		out.Parts[i] = EventPart{ID: part.ID, SequenceNo: part.SequenceNo, Statement: texts[i].statement, IsThis: part.ID == e.ID}
+		out.Parts[i] = EventPart{ID: part.ID, SequenceNo: part.SequenceNo, Statement: texts[i].statement,
+			IsThis: part.ID == e.ID, Offset: spans[i].offset, Length: spans[i].length}
 	}
-	out.JoinedStatement = joinStatements(texts)
 	out.MissingParts, out.MissingEnd = missingParts(run, texts)
 	out.Incomplete = len(out.MissingParts) > 0 || out.MissingEnd
 	return out, nil
@@ -160,28 +167,54 @@ func textOf(e Event) partText {
 	return partText{statement: raw.Statement, head: half(raw.Head), tail: half(raw.Tail), number: raw.Number}
 }
 
+// partSpan locates one part in the joined statement, in UTF-8 bytes.
+type partSpan struct{ offset, length int }
+
 // joinStatements concatenates the parts with nothing between them. Where a pair
 // was cut, the replacement characters standing for its halves become the
 // original character again.
 func joinStatements(parts []partText) string {
+	joined, _ := joinStatementsWithSpans(parts)
+	return joined
+}
+
+// joinStatementsWithSpans is joinStatements plus each part's byte span in the
+// result. A rejoined surrogate pair is attributed to the part carrying its
+// low half (the later part), after shrinking the previous part's span.
+func joinStatementsWithSpans(parts []partText) (string, []partSpan) {
 	const replacement = string(utf8.RuneError)
 	var joined []byte
+	spans := make([]partSpan, len(parts))
 	var tail rune
-	for _, p := range parts {
+	for i, p := range parts {
 		text := ""
 		if p.statement != nil {
 			text = *p.statement
 		}
 		if tail != 0 && p.head != 0 && bytes.HasSuffix(joined, []byte(replacement)) && strings.HasPrefix(text, replacement) {
 			if r := utf16.DecodeRune(tail, p.head); r != utf8.RuneError {
-				joined = utf8.AppendRune(joined[:len(joined)-len(replacement)], r)
+				joined = joined[:len(joined)-len(replacement)]
+				for j := i - 1; j >= 0; j-- {
+					if spans[j].length > 0 {
+						spans[j].length -= len(replacement)
+						break
+					}
+				}
+				start := len(joined)
+				joined = utf8.AppendRune(joined, r)
 				text = text[len(replacement):]
+				joined = append(joined, text...)
+				spans[i] = partSpan{offset: start, length: len(joined) - start}
+				tail = p.tail
+				continue
 			}
 		}
+		start := len(joined)
 		joined = append(joined, text...)
+		spans[i] = partSpan{offset: start, length: len(joined) - start}
 		tail = p.tail
 	}
-	return string(joined)
+	return string(joined), spans
 }
 
 // joinedPartsLen is the byte length of the statements together.
@@ -195,41 +228,49 @@ func joinedPartsLen(parts []partText) int {
 	return n
 }
 
-// statementOf returns the events of the statement e is a part of, in order, and
-// where e is among them. A statement longer than what EventParts shows is read
-// only around e.
-func (s *Store) statementOf(ctx context.Context, e Event) ([]Event, int, error) {
+// statementRunRecords returns the full statement run of e in order, and where
+// e is among them.
+func (s *Store) statementRunRecords(ctx context.Context, e Event) ([]partRecord, int, error) {
 	records, err := s.partRecords(ctx, `WHERE instance_id = ? AND occurred_at = ? AND session_id = ?`,
 		[]any{e.InstanceID, e.OccurredAt.UTC().Format(timeLayout), e.SessionID})
 	if err != nil {
-		return nil, 0, fmt.Errorf("event parts %s: %w", e.ID, err)
+		return nil, 0, err
 	}
 	runs := statementRuns(records)
 	if i := slices.IndexFunc(records, func(p partRecord) bool { return p.id == e.ID }); i >= 0 && records[i].group != "" {
 		runs = [][]partRecord{groupParts(records, records[i])}
 	}
 	for _, run := range runs {
-		at := slices.IndexFunc(run, func(p partRecord) bool { return p.id == e.ID })
-		if at < 0 {
-			continue
+		if at := slices.IndexFunc(run, func(p partRecord) bool { return p.id == e.ID }); at >= 0 {
+			return run, at, nil
 		}
-		first := max(0, at-MaxStatementParts)
-		run = run[first:min(len(run), at+MaxStatementParts+1)]
-		ids := make([]any, len(run))
-		for i, p := range run {
-			ids[i] = p.id
-		}
-		events, err := s.eventsByID(ctx, ids)
-		if err != nil {
-			return nil, 0, fmt.Errorf("event parts %s: %w", e.ID, err)
-		}
-		out := make([]Event, len(run))
-		for i, p := range run {
-			out[i] = events[p.id]
-		}
-		return out, at - first, nil
 	}
-	return nil, 0, fmt.Errorf("event parts %s: event not stored", e.ID)
+	return nil, 0, fmt.Errorf("event not stored")
+}
+
+// statementOf returns the events of the statement e is a part of, in order, and
+// where e is among them. A statement longer than what EventParts shows is read
+// only around e.
+func (s *Store) statementOf(ctx context.Context, e Event) ([]Event, int, error) {
+	run, at, err := s.statementRunRecords(ctx, e)
+	if err != nil {
+		return nil, 0, fmt.Errorf("event parts %s: %w", e.ID, err)
+	}
+	first := max(0, at-MaxStatementParts)
+	run = run[first:min(len(run), at+MaxStatementParts+1)]
+	ids := make([]any, len(run))
+	for i, p := range run {
+		ids[i] = p.id
+	}
+	events, err := s.eventsByID(ctx, ids)
+	if err != nil {
+		return nil, 0, fmt.Errorf("event parts %s: %w", e.ID, err)
+	}
+	out := make([]Event, len(run))
+	for i, p := range run {
+		out[i] = events[p.id]
+	}
+	return out, at - first, nil
 }
 
 // groupParts returns the records of target's sequence group, one per number:
@@ -270,15 +311,11 @@ func (s *Store) eventsByID(ctx context.Context, ids []any) (map[string]Event, er
 	return out, rows.Err()
 }
 
-// SplitPartIDs returns the ids of the given events that belong to a statement
-// written as more than one audit event (see statementRuns). It runs a bounded
-// number of grouped queries for the whole page (chunking the OR conditions so
-// SQLite's expression depth limit is never hit); an event id is present only
-// when its statement is split.
-func (s *Store) SplitPartIDs(ctx context.Context, events []Event) (map[string]bool, error) {
-	out := map[string]bool{}
+// partRecordsForEvents loads the statement-part records of the sessions/times
+// of events, in bounded chunks below SQLite's expression depth limit.
+func (s *Store) partRecordsForEvents(ctx context.Context, events []Event) ([]partRecord, error) {
 	if len(events) == 0 {
-		return out, nil
+		return nil, nil
 	}
 	type key struct{ instance, occurred, session string }
 	keyOf := func(e Event) key {
@@ -308,6 +345,23 @@ func (s *Store) SplitPartIDs(ctx context.Context, events []Event) (map[string]bo
 			return nil, err
 		}
 		records = append(records, batch...)
+	}
+	return records, nil
+}
+
+// SplitPartIDs returns the ids of the given events that belong to a statement
+// written as more than one audit event (see statementRuns). It runs a bounded
+// number of grouped queries for the whole page (chunking the OR conditions so
+// SQLite's expression depth limit is never hit); an event id is present only
+// when its statement is split.
+func (s *Store) SplitPartIDs(ctx context.Context, events []Event) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(events) == 0 {
+		return out, nil
+	}
+	records, err := s.partRecordsForEvents(ctx, events)
+	if err != nil {
+		return nil, err
 	}
 	split := map[string]bool{}
 	for _, run := range statementRuns(records) {

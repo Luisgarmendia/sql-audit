@@ -32,9 +32,11 @@ var staticFS embed.FS
 // Store is the persistence the read API needs; *store.Store satisfies it.
 type Store interface {
 	QueryEvents(ctx context.Context, f store.EventFilter) ([]store.Event, int, error)
+	QueryEventGroups(ctx context.Context, f store.EventFilter) ([]store.EventGroup, int, error)
 	Timeline(ctx context.Context, f store.EventFilter, limit, offset int) ([]store.Event, int, error)
 	EventByID(ctx context.Context, id string) (store.Event, error)
 	EventParts(ctx context.Context, e store.Event) (store.EventParts, error)
+	EventGroupForEvent(ctx context.Context, e store.Event) (store.EventGroup, error)
 	SplitPartIDs(ctx context.Context, events []store.Event) (map[string]bool, error)
 	IncidentDistinctStatements(ctx context.Context, sc store.IncidentScope) (int, error)
 	Overview(ctx context.Context, f store.EventFilter) (int64, map[string]int64, *time.Time, error)
@@ -493,11 +495,26 @@ type eventResponse struct {
 	// SplitPart marks an event that is one part of a statement written as
 	// several audit events. It is computed for the event list endpoints.
 	SplitPart bool `json:"split_part"`
+	// StatementIncomplete, MissingParts and MissingEnd are the additive split
+	// statement warnings on grouped list items (detail sets its own fields).
+	StatementIncomplete bool                `json:"statement_incomplete,omitempty"`
+	MissingParts        []partRangeResponse `json:"missing_parts,omitempty"`
+	MissingEnd          bool                `json:"missing_end,omitempty"`
 	// QueryRows and QueryMs are the linked batch counts once per query, shown
 	// only for access events of databases with row counts enabled.
 	QueryRows     *int64 `json:"query_rows,omitempty"`
 	QueryMs       *int64 `json:"query_ms,omitempty"`
 	QueryUnlinked bool   `json:"query_unlinked,omitempty"`
+	// Grouped list fields (absent in the flat response). GroupCount is the
+	// number of child events; Children is bounded by store.MaxGroupChildren.
+	GroupID           string               `json:"group_id,omitempty"`
+	GroupRole         string               `json:"group_role,omitempty"`
+	GroupParentID     string               `json:"group_parent_id,omitempty"`
+	GroupCount        *int                 `json:"group_count,omitempty"`
+	GroupLink         string               `json:"group_link,omitempty"`
+	Children          []eventChildResponse `json:"children,omitempty"`
+	ChildrenTotal     int                  `json:"children_total,omitempty"`
+	ChildrenTruncated bool                 `json:"children_truncated,omitempty"`
 }
 
 func toEventResponse(e store.Event) eventResponse {
@@ -531,12 +548,15 @@ type eventsResponse struct {
 	Offset int             `json:"offset"`
 }
 
-// eventPartResponse is one audit part of a split statement.
+// eventPartResponse is one audit part of a split statement. Offset and Length
+// are UTF-8 byte offsets into joined_statement.
 type eventPartResponse struct {
 	ID         string  `json:"id"`
 	SequenceNo uint64  `json:"sequence_no"`
 	Statement  *string `json:"statement"`
 	IsThis     bool    `json:"is_this"`
+	Offset     int     `json:"offset"`
+	Length     int     `json:"length"`
 }
 
 // partRangeResponse is a range of audit sequence numbers, both ends included.
@@ -552,10 +572,11 @@ type eventDetailResponse struct {
 	Parts           []eventPartResponse `json:"parts"`
 	JoinedStatement string              `json:"joined_statement"`
 	// StatementIncomplete says the statement text is not known to be whole.
-	StatementIncomplete bool                 `json:"statement_incomplete"`
-	MissingParts        []partRangeResponse  `json:"missing_parts"`
-	MissingEnd          bool                 `json:"missing_end"`
-	QueryResult         *queryResultResponse `json:"query_result,omitempty"`
+	StatementIncomplete bool                      `json:"statement_incomplete"`
+	MissingParts        []partRangeResponse       `json:"missing_parts"`
+	MissingEnd          bool                      `json:"missing_end"`
+	QueryResult         *queryResultResponse      `json:"query_result,omitempty"`
+	Group               *eventGroupDetailResponse `json:"group,omitempty"`
 }
 
 type queryResultResponse struct {
@@ -592,7 +613,9 @@ func toQueryResultResponse(q *store.QueryResult) *queryResultResponse {
 // (exact case-insensitive match on the truncated statement text), label
 // (trimmed exact case-insensitive match on a followed table label or an
 // inventory column's native sensitivity_label; empty disables it), principal
-// and client_host (exact, case-sensitive), success, from, to, limit and offset.
+// and client_host (exact, case-sensitive), success, from, to, grouped, limit
+// and offset. grouped=1 pages logical query groups instead of raw events;
+// absent or grouped=0 keeps the flat contract.
 func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if !requireGET(w, r) {
 		return
@@ -600,6 +623,22 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	f, msg := parseEventFilter(r.URL.Query())
 	if msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	if f.Grouped {
+		groups, total, err := s.store.QueryEventGroups(r.Context(), f)
+		if err != nil {
+			s.log.Error("query event groups failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal server error")
+			return
+		}
+		items := newGroupedEventsResponse(groups, total, f)
+		if err := s.annotateGroupedQueryResults(r.Context(), groups, items.Items); err != nil {
+			s.log.Error("annotate grouped query results failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal server error")
+			return
+		}
+		writeJSON(w, http.StatusOK, items)
 		return
 	}
 	evs, total, err := s.store.QueryEvents(r.Context(), f)
@@ -633,17 +672,7 @@ func (s *server) annotateQueryResults(ctx context.Context, evs []store.Event, it
 		if !ok {
 			continue
 		}
-		if qr.Unlinked != "" {
-			items[i].QueryUnlinked = true
-			continue
-		}
-		rows := qr.RowsReturned
-		if qr.RowsAffected > rows {
-			rows = qr.RowsAffected
-		}
-		ms := qr.DurationMs
-		items[i].QueryRows = &rows
-		items[i].QueryMs = &ms
+		applyQueryResultToEvent(qr, &items[i])
 	}
 	return nil
 }
@@ -672,6 +701,15 @@ func parseEventFilter(q url.Values) (f store.EventFilter, msg string) {
 		case "0":
 		default:
 			return f, "include_batches must be 0 or 1"
+		}
+	}
+	if v := q.Get("grouped"); v != "" {
+		switch v {
+		case "1":
+			f.Grouped = true
+		case "0":
+		default:
+			return f, "grouped must be 0 or 1"
 		}
 	}
 	if f.Category != "" && !validCategories[f.Category] {
@@ -765,14 +803,30 @@ func (s *server) handleEventByID(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
+	split, err := s.store.SplitPartIDs(r.Context(), []store.Event{ev})
+	if err != nil {
+		s.log.Error("mark split statement part failed", "event_id", id, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
 	out := eventDetailResponse{eventResponse: toEventResponse(ev), Parts: make([]eventPartResponse, 0, len(parts.Parts)), JoinedStatement: parts.JoinedStatement,
 		StatementIncomplete: parts.Incomplete, MissingParts: make([]partRangeResponse, 0, len(parts.MissingParts)), MissingEnd: parts.MissingEnd}
+	out.SplitPart = split[ev.ID]
 	for _, m := range parts.MissingParts {
 		out.MissingParts = append(out.MissingParts, partRangeResponse{From: m.From, To: m.To})
 	}
 	for _, p := range parts.Parts {
-		out.Parts = append(out.Parts, eventPartResponse{ID: p.ID, SequenceNo: p.SequenceNo, Statement: p.Statement, IsThis: p.IsThis})
+		out.Parts = append(out.Parts, eventPartResponse{ID: p.ID, SequenceNo: p.SequenceNo, Statement: p.Statement, IsThis: p.IsThis,
+			Offset: p.Offset, Length: p.Length})
 	}
+	group, err := s.store.EventGroupForEvent(r.Context(), ev)
+	if err != nil {
+		s.log.Error("get event group failed", "event_id", id, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	groupResp := toEventGroupDetailResponse(group)
+	out.Group = &groupResp
 	qr, err := s.store.QueryResultForEvent(r.Context(), ev)
 	if err != nil {
 		s.log.Error("get event query result failed", "event_id", id, "error", err)

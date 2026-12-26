@@ -79,8 +79,11 @@ type EventFilter struct {
 	// IncludeBatches opts the event list into showing BATCH/RPC_COMPLETED rows;
 	// they are hidden by default.
 	IncludeBatches bool
-	Limit          int
-	Offset         int
+	// Grouped selects the logical query-group list mode (QueryEventGroups);
+	// QueryEvents keeps the flat row contract.
+	Grouped bool
+	Limit   int
+	Offset  int
 }
 
 const eventColumns = `id, occurred_at, received_at, instance_id, database_name,

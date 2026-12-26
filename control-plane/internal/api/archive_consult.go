@@ -160,12 +160,22 @@ func (s *server) handleConsultEvents(w http.ResponseWriter, r *http.Request, id 
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
-	var evs []store.Event
-	var total int
+	var out eventsResponse
 	err := s.consult.Use(id, func(st *store.Store) error {
-		var qerr error
-		evs, total, qerr = st.QueryEvents(r.Context(), f)
-		return qerr
+		if f.Grouped {
+			groups, total, qerr := st.QueryEventGroups(r.Context(), f)
+			if qerr != nil {
+				return qerr
+			}
+			out = newGroupedEventsResponse(groups, total, f)
+			return nil
+		}
+		evs, total, qerr := st.QueryEvents(r.Context(), f)
+		if qerr != nil {
+			return qerr
+		}
+		out = newEventsResponse(evs, total, f)
+		return nil
 	})
 	if errors.Is(err, archive.ErrSessionNotFound) {
 		writeError(w, http.StatusNotFound, err.Error())
@@ -176,5 +186,5 @@ func (s *server) handleConsultEvents(w http.ResponseWriter, r *http.Request, id 
 		return
 	}
 	w.Header().Set("X-Archived-Data", "true")
-	writeJSON(w, http.StatusOK, consultEventsResponse{eventsResponse: newEventsResponse(evs, total, f), Archived: true, Session: id})
+	writeJSON(w, http.StatusOK, consultEventsResponse{eventsResponse: out, Archived: true, Session: id})
 }

@@ -115,6 +115,9 @@ type logicalBatch struct {
 	pos       filePos
 	rowsOut   int64
 	rowsAff   int64
+	// partCount is how many audit rows were collapsed into this batch
+	// (statement parts sharing sequence_group_id, or one).
+	partCount int
 }
 
 func eventStatement(e Event, raw eventRaw) string {
@@ -304,6 +307,7 @@ func groupLogicalBatches(events []Event) []*logicalBatch {
 			duration: rawInt64(raw.DurationMilliseconds),
 			pos:      eventPos(rep, raw),
 			rowsOut:  rawInt64(raw.ResponseRows), rowsAff: rawInt64(raw.AffectedRows),
+			partCount: len(members),
 		})
 	}
 	return out
@@ -313,14 +317,17 @@ func connKey(instance, database, connection string) string {
 	return instance + "\x00" + database + "\x00" + connection
 }
 
-// linkCatalog groups logical batches by instance, database and connection.
+// linkCatalog groups logical batches by instance, database and connection,
+// and indexes them by their logical key.
 type linkCatalog struct {
 	byConn map[string][]*logicalBatch
+	byKey  map[string]*logicalBatch
 }
 
 func buildLinkCatalog(batchEvents []Event) *linkCatalog {
-	cat := &linkCatalog{byConn: map[string][]*logicalBatch{}}
+	cat := &linkCatalog{byConn: map[string][]*logicalBatch{}, byKey: map[string]*logicalBatch{}}
 	for _, b := range groupLogicalBatches(batchEvents) {
+		cat.byKey[b.key] = b
 		conn := b.raw.ConnectionID
 		if conn == "" || b.rep.DatabaseName == nil {
 			continue
@@ -349,6 +356,13 @@ type linkResult struct {
 // batch statement contains the normalized access statement) breaks the tie;
 // otherwise the link is ambiguous. Stored/file order never decides a link.
 func linkAccessToCatalog(access Event, raw eventRaw, cat *linkCatalog) linkResult {
+	return linkAccessToCatalogWithStatement(access, raw, eventStatement(access, raw), cat)
+}
+
+// linkAccessToCatalogWithStatement is linkAccessToCatalog with an explicit
+// statement text for the tie-break correspondence (the joined statement of a
+// split access event).
+func linkAccessToCatalogWithStatement(access Event, raw eventRaw, statement string, cat *linkCatalog) linkResult {
 	if access.DatabaseName == nil || raw.ConnectionID == "" {
 		return linkResult{unlinked: "missing"}
 	}
@@ -379,7 +393,7 @@ func linkAccessToCatalog(access Event, raw eventRaw, cat *linkCatalog) linkResul
 	if len(winners) == 1 {
 		return linkResult{batch: winners[0]}
 	}
-	accessStmt := normalizeLinkStatement(eventStatement(access, raw))
+	accessStmt := normalizeLinkStatement(statement)
 	if accessStmt == "" {
 		return linkResult{unlinked: "ambiguous"}
 	}
