@@ -91,6 +91,9 @@ const SEEDS = {
     errors: "errors", busy: "busy", actionError: "actionError", notice: "notice",
     enrollment: "enrollment", copied: "copied",
   },
+  "SettingsView.svelte": {
+    activeTab: "activeTab", storage: "storage", loading: "loading", shortcutsOpen: "shortcutsOpen",
+  },
 };
 
 // A server render runs no handlers. For the flow tests the components hand
@@ -117,6 +120,7 @@ const EXPOSED = {
   "Login.svelte": "submitDirectory, submit, switchMode, cancelMfa, setCode: (value) => { code = value; }, mfaStep: () => mfaStep, code: () => code, username: () => username, password: () => password, rejected: () => rejected, mode: () => mode",
   "MfaSettings.svelte": "loadMfa, enrollMfa, confirmMfa, disableMfa, copySecret, copyUri, copyCodes, dismissEnrollment, setConfirmCode: (value) => { confirmCode = value; }, setDisableCode: (value) => { disableCode = value; }, mfa: () => mfa, enrollment: () => enrollment, loaded: () => loaded, loading: () => loading, loadError: () => loadError, unavailable: () => unavailable, errors: () => errors, actionError: () => actionError, notice: () => notice, busy: () => busy, copied: () => copied, confirmCode: () => confirmCode, disableCode: () => disableCode",
   "Dashboard.svelte": "attention: () => attention, activateAttention, openMaintenance",
+  "SettingsView.svelte": "selectTab, syncFromHash, toggleShortcuts, closeShortcuts, shortcutsKeydown, onWindowClick, activeTab: () => activeTab, shortcutsOpen: () => shortcutsOpen",
 };
 
 function seeded(file) {
@@ -155,6 +159,7 @@ async function moduleURL(file) {
 
 const { auth } = await load("auth.svelte.js");
 const { setLocale, dictionaries } = await load("i18n.svelte.js");
+const { platformZone } = await load("platformZone.svelte.js");
 const backupHelpers = await load("backup.js");
 
 async function renderView(name, seed, props = {}, role = "admin", contentLocale = "es") {
@@ -168,6 +173,11 @@ async function renderView(name, seed, props = {}, role = "admin", contentLocale 
 
 const has = (html, ...parts) => parts.forEach((part) => assert.ok(html.includes(part), "missing: " + part));
 const lacks = (html, ...parts) => parts.forEach((part) => assert.ok(!html.includes(part), "unexpected: " + part));
+const paneOf = (html) => {
+  const at = html.indexOf('id="settings-pane"');
+  assert.ok(at >= 0, "missing settings pane");
+  return html.slice(at);
+};
 
 const inv = (database_name, status, extra = {}) => ({
   instance_id: "i1", database_name, status, tables: 0, columns: 0, updated_at: "",
@@ -2459,8 +2469,8 @@ test("backup settings warn when the passphrase is missing and show the last erro
 });
 
 test("settings view includes the backups section", async () => {
-  const html = await renderView("SettingsView.svelte", {}, {});
-  has(html, "Copias de seguridad");
+  const html = await renderView("SettingsView.svelte", { activeTab: "backup" }, {});
+  has(html, "Copias de seguridad", 'aria-labelledby="settings-tab-backup"', "Copias automáticas de la base de datos");
 });
 
 test("backup strings exist in ES and EN with key parity", () => {
@@ -2789,8 +2799,131 @@ test("audit settings render entries and load more with before_id cursor", async 
 });
 
 test("settings view includes the security area", async () => {
+  const html = await renderView("SettingsView.svelte", { activeTab: "tokens" }, {});
+  has(html, "Acceso y seguridad", "Tokens de API", "Sesiones activas", "MFA", "Directorio (LDAP)", "Auditoría administrativa",
+    'aria-labelledby="settings-tab-tokens"');
+});
+
+test("settings rail groups web sections and renders only the active pane", async () => {
   const html = await renderView("SettingsView.svelte", {}, {});
-  has(html, "Seguridad", "Tokens de API", "Sesiones activas", "Registro de auditoría de administración");
+  has(html, "<nav", 'aria-label="Secciones de Ajustes"', "General", "Datos", "Copias de seguridad",
+    "Acceso y seguridad", "Avisos y canales", "Servidor", "Almacenamiento", "Zona horaria", "Archivo",
+    "Copia manual", "Copias programadas", "Directorio (LDAP)", "MFA", "Tokens de API", "Sesiones activas",
+    "Auditoría administrativa", "Correo (SMTP)", "Canales de notificación", "Historial de envíos", "Salud de la auditoría",
+    'title="Servidor"');
+  assert.match(html, /<button[^>]*aria-current="true"[^>]*>\s*Servidor\s*<\/button>/);
+  assert.equal((html.match(/aria-current="true"/g) || []).length, 1);
+  const pane = paneOf(html);
+  has(pane, 'id="settings-pane"', 'aria-labelledby="settings-tab-server"', "Plano de control", "Base de la API");
+  lacks(pane, "Copias automáticas de la base de datos", "Los días anteriores a la ventana en caliente",
+    "La copia se cifra con la contraseña", "Tokens de API con ámbito para automatización",
+    "Destinos reutilizables para reglas de alarma", "Cada notificación enviada por alarmas",
+    "Todas las pantallas, informes y notificaciones");
+});
+
+test("each settings tab renders its existing section component in the active pane", async () => {
+  const renderTab = async (tab, expected, extra = {}) => {
+    const html = await renderView("SettingsView.svelte", { activeTab: tab, ...extra }, {});
+    const pane = paneOf(html);
+    has(pane, 'aria-labelledby="settings-tab-' + tab + '"');
+    expected.forEach((part) => assert.ok(pane.includes(part), tab + " missing: " + part));
+    return pane;
+  };
+  await renderTab("server", ["Plano de control", "Base de la API"]);
+  await renderTab("storage", ["Tamaño de la base de datos", "Días en caliente (retención)"], {
+    loading: false, storage: { db_bytes: 1024, wal_bytes: 2048, events: 5 },
+  });
+  const previousZone = { ...platformZone };
+  try {
+    platformZone.zone = "America/Tegucigalpa";
+    platformZone.status = "ready";
+    await renderTab("zone", ["Zona horaria", "Todas las pantallas, informes y notificaciones muestran las horas en esta zona."]);
+  } finally {
+    Object.assign(platformZone, previousZone);
+  }
+  await renderTab("archive", ["Archivo", "Los días anteriores a la ventana en caliente"]);
+  await renderTab("manual-backup", ["Copia de seguridad", "La copia se cifra con la contraseña"]);
+  await renderTab("backup", ["Copias de seguridad", "Copias automáticas de la base de datos"]);
+  await renderTab("ldap", ["Directorio (LDAP)", "ldap-panel"]);
+  await renderTab("mfa", ["Autenticación en dos pasos (MFA)", "Verificación TOTP opcional"]);
+  await renderTab("tokens", ["Tokens de API", "Tokens de API con ámbito para automatización."]);
+  await renderTab("sessions", ["Sesiones activas", "Sesiones de directorio (LDAP) abiertas en la consola."]);
+  await renderTab("audit", ["Registro de auditoría de administración", "Acciones de administración en el plano de control"]);
+  await renderTab("smtp", ["Correo (SMTP)"]);
+  await renderTab("channels", ["Canales de notificación", "Destinos reutilizables para reglas de alarma", "Nuevo canal"]);
+  await renderTab("deliveries", ["Historial de envíos", "Cada notificación enviada por alarmas"]);
+  await renderTab("health", ["Salud de la auditoría", "Canales que se avisan cuando la salud de la auditoría"]);
+});
+
+test("settings tab switching and hash sync update the active tab and URL", async () => {
+  const calls = [];
+  const previousWindow = globalThis.window;
+  globalThis.window = {
+    location: { pathname: "/", search: "?view=settings", hash: "#settings/server" },
+    history: { replaceState: (...args) => calls.push(args) },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  try {
+    await renderView("SettingsView.svelte", {}, {});
+    const view = globalThis.exposedByComponent["SettingsView.svelte"];
+    assert.equal(view.activeTab(), "server");
+    view.selectTab("tokens");
+    assert.equal(view.activeTab(), "tokens");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][2], "/?view=settings#settings/tokens");
+
+    globalThis.window.location.hash = "#settings/audit";
+    view.syncFromHash();
+    assert.equal(view.activeTab(), "audit");
+    assert.equal(calls.length, 1);
+
+    globalThis.window.location.hash = "#settings/unknown";
+    view.syncFromHash();
+    assert.equal(view.activeTab(), "server");
+    assert.equal(calls.at(-1)[2], "/?view=settings#settings/server");
+
+    view.selectTab("not-a-tab");
+    assert.equal(view.activeTab(), "server");
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
+
+test("settings shortcuts help opens, lists real web shortcuts and closes with Escape or outside click", async () => {
+  const closed = await renderView("SettingsView.svelte", {}, {});
+  has(closed, "Atajos", 'aria-haspopup="dialog"', 'aria-expanded="false"', 'aria-controls="settings-shortcuts-dialog"');
+  lacks(closed, 'id="settings-shortcuts-dialog"', "Atajos de teclado");
+  const open = await renderView("SettingsView.svelte", { shortcutsOpen: true }, {});
+  has(open, 'aria-expanded="true"', 'id="settings-shortcuts-dialog"', 'role="dialog"',
+    'aria-labelledby="settings-shortcuts-title"', "Atajos de teclado", "Cerrar atajos", "Ctrl", "K",
+    "Abrir la paleta de comandos", "Mostrar u ocultar la barra lateral",
+    "Moverse entre las secciones de Ajustes", "Primera o última sección de Ajustes");
+  const view = globalThis.exposedByComponent["SettingsView.svelte"];
+  assert.equal(view.shortcutsOpen(), true);
+  view.shortcutsKeydown({ key: "Escape", preventDefault() {}, stopPropagation() {} });
+  assert.equal(view.shortcutsOpen(), false);
+  view.toggleShortcuts();
+  assert.equal(view.shortcutsOpen(), true);
+  view.onWindowClick({ target: {} });
+  assert.equal(view.shortcutsOpen(), false);
+});
+
+test("settings navigation has a mobile select and a 900px breakpoint", async () => {
+  const html = await renderView("SettingsView.svelte", {}, {});
+  has(html, 'class="settings-mobile-nav"', 'id="settings-mobile-select"',
+    '<optgroup label="Copias de seguridad"', '<optgroup label="Acceso y seguridad"');
+  const css = readFileSync(new URL("../src/app.css", import.meta.url), "utf8");
+  assert.match(css, /@media \(max-width: 900px\)[\s\S]*?\.settings-mobile-nav\s*\{[\s\S]*?display:\s*block/);
+  assert.match(css, /\.settings-mobile-select\s*\{[\s\S]*?min-height:\s*44px/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
+});
+
+test("settings navigation labels and subtitle are translated to English", async () => {
+  const html = await renderView("SettingsView.svelte", {}, {}, "admin", "en");
+  has(html, 'aria-label="Settings sections"', "Access &amp; security", "Alerts &amp; channels", "Manual backup", "Scheduled backups");
+  lacks(html, "Acceso y seguridad");
 });
 
 test("security strings exist in ES and EN with key parity", () => {
