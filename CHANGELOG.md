@@ -5,6 +5,47 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.60] - 2026-12-25
+
+### Antes de actualizar
+
+- Haga una copia de seguridad.
+- Actualice el servidor, los agentes y las consolas; esta versión cambia el agente (decodifica
+  los nombres de inventario y reporta los avisos en la salud), el servidor (agrega la migración
+  automática de base de datos 0045 con la columna de avisos y actualiza los scripts generados)
+  y las dos consolas (muestran el aviso y el motivo de las auditorías).
+- Regenere y aplique los scripts `server-spec` y `row_counts` si recreó su auditoría del
+  servidor, para limpiar especificaciones obsoletas.
+
+### Novedades
+
+- Los avisos informativos de lectura de auditoría (registros ilegibles, ruta no leída) se
+  separan ahora de los errores reales de lectura en la salud de auditoría: nuevo campo `notice`
+  y motivo de advertencia `audit_notice`, mostrados en las consolas web y de escritorio.
+- El monitoreo de salud notifica ambos por separado, de modo que un error real de lectura dentro
+  de los 10 minutos siguientes a un aviso ya no queda silenciado.
+- Los incidentes de registros ilegibles listan sus eventos en la web, el escritorio y la API
+  (consistente con la evaluación de alarmas).
+- El inventario de SQL Server tolera nombres inválidos y aísla los fallos por base de datos, de
+  modo que el pedido de inventario se completa.
+
+### Mejoras
+
+- Los nombres de inventario se leen como varbinary acotado con decodificación UTF-16 tolerante
+  (los caracteres inválidos se convierten en U+FFFD; esa base de datos informa un error mientras
+  el resto continúa).
+- Los scripts `server-spec` y `row_counts` reemplazan una especificación de auditoría obsoleta
+  ligada a una auditoría recreada en lugar de fallar con 50005.
+
+### Correcciones
+
+- El script `server-spec` ya no falla con 50005 tras eliminar y recrear la auditoría del
+  servidor.
+- Los incidentes de registros ilegibles ya no aparecen vacíos.
+- Un aviso de registro ilegible ya no oculta un error real de lectura durante 10 minutos.
+- Una base de datos con un nombre de inventario inválido ya no interrumpe todo el inventario ni
+  el pedido.
+
 ## [0.1.59] - 2026-12-25
 
 ### Antes de actualizar
