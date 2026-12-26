@@ -11807,3 +11807,346 @@ mod report_schedule_api_tests {
         assert_eq!(server.join().unwrap().len(), 1);
     }
 }
+
+pub const BACKUP_SCHEDULE_PATH: &str = "/api/backup-schedule";
+pub const BACKUPS_PATH: &str = "/api/backups";
+pub const BACKUPS_RUN_PATH: &str = "/api/backups/run";
+
+/// Scheduled backup settings and last run state from `GET`/`PUT`
+/// `/api/backup-schedule`. The server owns the passphrase; the UI only sees
+/// whether it is configured.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct BackupSchedule {
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub enabled: bool,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub cadence: String,
+    #[serde(default)]
+    pub weekday: Option<i64>,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub time_of_day: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub destination: String,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub retention_count: i64,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub passphrase_configured: bool,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub timezone: String,
+    #[serde(default)]
+    pub last_run_at: Option<String>,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub last_status: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub last_error: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub last_file: String,
+}
+
+/// One backup file of the destination folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct BackupEntry {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub name: String,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub size_bytes: i64,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub created_at: String,
+}
+
+/// `GET /api/backups`: destination folder and its platform backups, newest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct BackupList {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub directory: String,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub backups: Vec<BackupEntry>,
+}
+
+pub fn backup_schedule_path() -> &'static str {
+    BACKUP_SCHEDULE_PATH
+}
+
+pub fn backups_path() -> &'static str {
+    BACKUPS_PATH
+}
+
+pub fn backups_run_path() -> &'static str {
+    BACKUPS_RUN_PATH
+}
+
+fn parse_backup_json<T: DeserializeOwned>(body: &[u8]) -> Result<T, String> {
+    serde_json::from_slice(body)
+        .map_err(|err| i18n::t_fmt("api.invalid_response", &[("err", &err.to_string())]))
+}
+
+pub fn parse_backup_schedule(body: &[u8]) -> Result<BackupSchedule, String> {
+    parse_backup_json(body)
+}
+
+pub fn parse_backup_list(body: &[u8]) -> Result<BackupList, String> {
+    parse_backup_json(body)
+}
+
+pub fn parse_backup_entry(body: &[u8]) -> Result<BackupEntry, String> {
+    parse_backup_json(body)
+}
+
+/// `GET /api/backup-schedule` (admin only; viewers get 403).
+pub fn fetch_backup_schedule(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+) -> Result<BackupSchedule, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    get_json(&agent, base, token, backup_schedule_path())
+}
+
+/// `PUT /api/backup-schedule` (admin only): saves the schedule and returns the
+/// stored settings with the current passphrase, timezone and last run state.
+pub fn update_backup_schedule(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    body: &Value,
+) -> Result<BackupSchedule, String> {
+    let bytes = send_request(
+        base,
+        token,
+        tls,
+        "PUT",
+        backup_schedule_path(),
+        Some(body),
+        ACTION_TIMEOUT,
+    )?;
+    parse_backup_schedule(&bytes)
+}
+
+/// `GET /api/backups` (admin only): backups present in the destination folder.
+pub fn fetch_backups(base: &str, token: &str, tls: &TlsConfig) -> Result<BackupList, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    get_json(&agent, base, token, backups_path())
+}
+
+/// `POST /api/backups/run` (admin only): starts an encrypted backup now and
+/// returns the created file. 400/409/500 details are kept in the message.
+pub fn run_backup_now(base: &str, token: &str, tls: &TlsConfig) -> Result<BackupEntry, String> {
+    let bytes = send_request(
+        base,
+        token,
+        tls,
+        "POST",
+        backups_run_path(),
+        None,
+        Duration::from_secs(120),
+    )?;
+    parse_backup_entry(&bytes)
+}
+
+#[cfg(test)]
+mod backup_api_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    fn request_complete(request: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(request);
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+            return false;
+        };
+        let length = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())?
+            })
+            .unwrap_or(0);
+        body.len() >= length
+    }
+
+    fn serve(
+        answers: Vec<(u16, &'static str)>,
+    ) -> (String, std::thread::JoinHandle<Vec<(String, String)>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (code, body) in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut buf = [0u8; 4096];
+                let mut n = stream.read(&mut buf).unwrap();
+                while !request_complete(&buf[..n]) {
+                    let more = stream.read(&mut buf[n..]).unwrap();
+                    if more == 0 {
+                        break;
+                    }
+                    n += more;
+                }
+                let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                let head = text.split("\r\n\r\n").next().unwrap_or("");
+                let line = head.lines().next().unwrap_or("").to_string();
+                let sent_body = text
+                    .split_once("\r\n\r\n")
+                    .map(|(_, body)| body.to_string())
+                    .unwrap_or_default();
+                seen.push((line, sent_body));
+                let response = format!(
+                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+            seen
+        });
+        (format!("http://127.0.0.1:{port}"), handle)
+    }
+
+    const SCHEDULE: &str = r#"{"enabled":true,"cadence":"weekly","weekday":2,"time_of_day":"09:30","destination":"C:\\Backups","retention_count":14,"passphrase_configured":true,"timezone":"America/Tegucigalpa","last_run_at":"2026-05-01T08:00:00Z","last_status":"ok","last_error":"","last_file":"sqlaudit-backup.sqlbackup"}"#;
+    const LIST: &str = r#"{"directory":"C:\\Backups","backups":[{"name":"b.sqlbackup","size_bytes":2048,"created_at":"2026-05-02T10:00:00Z"},{"name":"a.sqlbackup","size_bytes":1024,"created_at":"2026-05-01T08:00:00Z"}]}"#;
+    const ENTRY: &str = r#"{"name":"new.sqlbackup","size_bytes":4096,"created_at":"2026-05-03T11:00:00Z"}"#;
+
+    #[test]
+    fn backup_parsers_tolerate_missing_and_null_fields_and_reject_garbage() {
+        let schedule: BackupSchedule = serde_json::from_str(SCHEDULE).unwrap();
+        assert!(schedule.enabled);
+        assert_eq!(schedule.cadence, "weekly");
+        assert_eq!(schedule.weekday, Some(2));
+        assert_eq!(schedule.time_of_day, "09:30");
+        assert_eq!(schedule.destination, "C:\\Backups");
+        assert_eq!(schedule.retention_count, 14);
+        assert!(schedule.passphrase_configured);
+        assert_eq!(schedule.timezone, "America/Tegucigalpa");
+        assert_eq!(schedule.last_run_at.as_deref(), Some("2026-05-01T08:00:00Z"));
+        assert_eq!(schedule.last_status, "ok");
+        assert_eq!(schedule.last_file, "sqlaudit-backup.sqlbackup");
+
+        let empty: BackupSchedule = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, BackupSchedule::default());
+        let nulls: BackupSchedule = serde_json::from_str(
+            r#"{"enabled":null,"cadence":null,"weekday":null,"time_of_day":null,
+                "destination":null,"retention_count":null,"passphrase_configured":null,
+                "timezone":null,"last_run_at":null,"last_status":null,
+                "last_error":null,"last_file":null}"#,
+        )
+        .unwrap();
+        assert_eq!(nulls, BackupSchedule::default());
+
+        let list: BackupList = serde_json::from_str(LIST).unwrap();
+        assert_eq!(list.directory, "C:\\Backups");
+        assert_eq!(list.backups.len(), 2);
+        assert_eq!(list.backups[0].name, "b.sqlbackup");
+        assert_eq!(list.backups[0].size_bytes, 2048);
+        assert_eq!(
+            list.backups[0].created_at,
+            "2026-05-02T10:00:00Z"
+        );
+        let empty_list: BackupList =
+            serde_json::from_str(r#"{"directory":null,"backups":null}"#).unwrap();
+        assert_eq!(empty_list, BackupList::default());
+
+        let entry: BackupEntry = serde_json::from_str(ENTRY).unwrap();
+        assert_eq!(entry.name, "new.sqlbackup");
+        assert_eq!(entry.size_bytes, 4096);
+        assert_eq!(entry.created_at, "2026-05-03T11:00:00Z");
+        assert_eq!(BackupEntry::default(), BackupEntry { name: String::new(), size_bytes: 0, created_at: String::new() });
+
+        assert!(parse_backup_schedule(b"{").is_err());
+        assert!(parse_backup_list(b"not json").is_err());
+        assert!(parse_backup_entry(b"").is_err());
+    }
+
+    #[test]
+    fn backup_paths_and_requests_match_the_contract() {
+        assert_eq!(backup_schedule_path(), "/api/backup-schedule");
+        assert_eq!(backups_path(), "/api/backups");
+        assert_eq!(backups_run_path(), "/api/backups/run");
+        let tls = TlsConfig::default();
+        let body = serde_json::json!({
+            "enabled": true,
+            "cadence": "weekly",
+            "weekday": 2,
+            "time_of_day": "09:30",
+            "destination": "C:\\Backups",
+            "retention_count": 14,
+        });
+        let (base, server) = serve(vec![
+            (200, SCHEDULE),
+            (200, SCHEDULE),
+            (200, LIST),
+            (200, ENTRY),
+        ]);
+        let schedule = fetch_backup_schedule(&base, "tok", &tls).unwrap();
+        assert_eq!(schedule.weekday, Some(2));
+        let updated = update_backup_schedule(&base, "tok", &tls, &body).unwrap();
+        assert_eq!(updated.destination, "C:\\Backups");
+        let list = fetch_backups(&base, "tok", &tls).unwrap();
+        assert_eq!(list.backups.len(), 2);
+        let entry = run_backup_now(&base, "tok", &tls).unwrap();
+        assert_eq!(entry.name, "new.sqlbackup");
+
+        let seen = server.join().unwrap();
+        assert_eq!(
+            seen.iter().map(|(line, _)| line.as_str()).collect::<Vec<_>>(),
+            vec![
+                "GET /api/backup-schedule HTTP/1.1",
+                "PUT /api/backup-schedule HTTP/1.1",
+                "GET /api/backups HTTP/1.1",
+                "POST /api/backups/run HTTP/1.1",
+            ]
+        );
+        let sent: Value = serde_json::from_str(&seen[1].1).unwrap();
+        assert_eq!(sent, body);
+        assert_eq!(seen[3].1, "");
+    }
+
+    #[test]
+    fn backup_errors_map_auth_forbidden_conflict_and_details() {
+        let tls = TlsConfig::default();
+        let (base, server) = serve(vec![
+            (401, r#"{"error":"unauthorized"}"#),
+            (403, r#"{"error":"forbidden"}"#),
+            (401, r#"{"error":"unauthorized"}"#),
+        ]);
+        let err = fetch_backup_schedule(&base, "tok", &tls).unwrap_err();
+        assert_eq!(err, FetchError::Unauthorized);
+        let err = fetch_backups(&base, "tok", &tls).unwrap_err();
+        assert_eq!(err, FetchError::Other(crate::auth::viewer_hint().to_string()));
+        let body = serde_json::json!({});
+        let err = update_backup_schedule(&base, "tok", &tls, &body).unwrap_err();
+        assert_eq!(err, unauthorized_message());
+        assert_eq!(server.join().unwrap().len(), 3);
+
+        let (base, server) = serve(vec![
+            (403, r#"{"error":"forbidden"}"#),
+            (409, r#"{"error":"backup already running"}"#),
+            (400, r#"{"error":"destination is not configured"}"#),
+            (500, r#"{"error":"passphrase not configured"}"#),
+        ]);
+        let err = fetch_backup_schedule(&base, "tok", &tls).unwrap_err();
+        assert_eq!(err, FetchError::Other(crate::auth::viewer_hint().to_string()));
+        let err = run_backup_now(&base, "tok", &tls).unwrap_err();
+        assert!(err.contains("backup already running"), "{err}");
+        let err = run_backup_now(&base, "tok", &tls).unwrap_err();
+        assert!(err.contains("destination is not configured"), "{err}");
+        let err = run_backup_now(&base, "tok", &tls).unwrap_err();
+        assert!(err.contains("passphrase not configured"), "{err}");
+        assert_eq!(server.join().unwrap().len(), 4);
+
+        let (base, server) = serve(vec![(403, r#"{"error":"forbidden"}"#)]);
+        let err = update_backup_schedule(
+            &base,
+            "tok",
+            &tls,
+            &serde_json::json!({"enabled": true}),
+        )
+        .unwrap_err();
+        assert_eq!(err, crate::auth::viewer_hint());
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+}

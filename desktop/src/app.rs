@@ -38,6 +38,8 @@ use crate::titlebar;
 mod archive_model;
 mod archive_view;
 mod auth_view;
+mod backup_model;
+mod backup_view;
 mod certificates_view;
 mod channels_model;
 mod channels_view;
@@ -2364,6 +2366,7 @@ pub struct ControlPlane {
     maintenance_scroll: ScrollHandle,
     ldap: ldap::LdapForm,
     backup_form: Option<backup::BackupForm>,
+    backup_schedule: backup_model::BackupState,
     zone: zone_view::ZoneState,
     /// Who the token belongs to; `None` until `/api/auth/me` answers.
     session: Option<auth::Session>,
@@ -2490,6 +2493,7 @@ impl ControlPlane {
             maintenance_scroll: ScrollHandle::new(),
             ldap: ldap::LdapForm::default(),
             backup_form: None,
+            backup_schedule: backup_model::BackupState::new(),
             zone: zone_view::ZoneState::default(),
             session: None,
             login: auth::LoginForm::default(),
@@ -3020,6 +3024,9 @@ impl ControlPlane {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.needs_login() {
+            self.backup_schedule.reset();
+        }
         if self.view == View::Dashboard {
             self.refresh_dashboard(cx);
         }
@@ -3042,6 +3049,7 @@ impl ControlPlane {
             self.refresh_archive(cx);
             self.refresh_ldap(cx);
             self.refresh_notifications(cx);
+            self.refresh_backup_settings(cx);
         }
         if self.view == View::Logs {
             self.fetch_logs(logs_view::LogsFetch::Latest, cx);
@@ -3942,6 +3950,7 @@ impl ControlPlane {
                 self.reports.schedules.leave();
             }
             self.zone.close();
+            self.backup_schedule.leave();
             if view == View::Settings {
                 self.refresh_zone_options(cx);
             }
@@ -3976,6 +3985,7 @@ impl ControlPlane {
                 self.refresh_archive(cx);
                 self.refresh_ldap(cx);
                 self.refresh_notifications(cx);
+                self.refresh_backup_settings(cx);
             }
             if view == View::Agents {
                 self.probe_remote(cx);
@@ -4827,6 +4837,7 @@ impl ControlPlane {
             self.toggle_sidebar(cx);
             return;
         }
+        self.blur_backup_if_other_focused();
         if self.text_field_key(event, cx) {
             return;
         }
@@ -4948,6 +4959,10 @@ impl ControlPlane {
         }
         if self.view == View::Settings && self.retention_focused {
             self.on_retention_key(event, cx);
+            return;
+        }
+        if self.view == View::Settings && self.backup_schedule_focused() {
+            self.backup_schedule_key(event, cx);
             return;
         }
         if primary || alt {
@@ -9542,9 +9557,13 @@ impl ControlPlane {
             .child(storage_section)
             .child(retention_section)
             .child(log_section);
+        let backup_schedule_section = self.render_backup_schedule_section(cx);
         if !auth::can_mutate(self.session.as_ref()) {
             // Mail, directory and backup reveal secrets or change config.
-            return root.child(body.child(self.render_admin_only_section()));
+            return root.child(
+                body.child(backup_schedule_section)
+                    .child(self.render_admin_only_section()),
+            );
         }
         root.child(
             // Keep in step with `SECTION_CHILD` in `smtp_view.rs` and
@@ -9555,7 +9574,8 @@ impl ControlPlane {
                 .child(self.render_health_channels_section(cx))
                 .child(self.render_ldap_section(cx))
                 .child(self.render_archive_section(cx))
-                .child(backup_section),
+                .child(backup_section)
+                .child(backup_schedule_section),
         )
     }
 

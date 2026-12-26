@@ -55,6 +55,8 @@ pub enum FieldId {
     ReportComment,
     /// Scheduled report form: name, user pattern or time.
     ReportSchedule(usize),
+    /// Scheduled backup form: time, destination or retention count.
+    BackupSchedule(usize),
     /// Field of the recommended-alarm activation panel.
     Template(usize),
     /// Timeline view: account and client host/IP inputs.

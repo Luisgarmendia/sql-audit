@@ -222,6 +222,27 @@ macro_rules! field_slot {
                     )),
                     _ => None,
                 }),
+            FieldId::BackupSchedule(index) => match index {
+                backup_model::TIME_FIELD => Some((
+                    &$($m)? $this.backup_schedule.form.time_of_day,
+                    &$($m)? $this.backup_schedule.form.time_edit,
+                    EditOpts::default(),
+                )),
+                backup_model::DESTINATION_FIELD => Some((
+                    &$($m)? $this.backup_schedule.form.destination,
+                    &$($m)? $this.backup_schedule.form.destination_edit,
+                    EditOpts::default(),
+                )),
+                backup_model::RETENTION_FIELD => Some((
+                    &$($m)? $this.backup_schedule.form.retention_count,
+                    &$($m)? $this.backup_schedule.form.retention_edit,
+                    EditOpts {
+                        digits_only: true,
+                        ..EditOpts::default()
+                    },
+                )),
+                _ => None,
+            },
             FieldId::TimelinePrincipal => Some((
                 &$($m)? $this.timeline.principal,
                 &$($m)? $this.timeline.principal_edit,
@@ -453,6 +474,12 @@ impl ControlPlane {
         }
         if self.view == View::Settings && self.retention_focused {
             return Some(FieldId::Retention);
+        }
+        if self.view == View::Settings && self.backup_schedule_focused() {
+            return self
+                .backup_schedule
+                .focused_field
+                .map(FieldId::BackupSchedule);
         }
         if self.view == View::Reports {
             if self.reports.show_schedules {
@@ -690,6 +717,7 @@ impl ControlPlane {
                 }
             }
             FieldId::ReportSchedule(index) => self.report_schedule_edited(index),
+            FieldId::BackupSchedule(index) => self.backup_schedule_edited(index),
             FieldId::TimelinePrincipal | FieldId::TimelineHost => {}
             FieldId::NoiseValueFilter => self.noise.value_filter_changed(),
             FieldId::Maintenance(index) => self.maintenance_edited(index),
