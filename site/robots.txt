@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://luisgarmendia.github.io/sql-audit/sitemap.xml

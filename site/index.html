@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SQL Audit Platform — self-hosted SQL Server auditing</title>
+  <meta name="description" content="Centralized SQL Server auditing, self-hosted without the cloud. Rust agent over mTLS gRPC, Go control plane with embedded SQLite, web, desktop and TUI consoles. MIT open source.">
+  <link rel="canonical" href="https://luisgarmendia.github.io/sql-audit/">
+  <link rel="alternate" hreflang="en" href="https://luisgarmendia.github.io/sql-audit/">
+  <link rel="alternate" hreflang="es" href="https://luisgarmendia.github.io/sql-audit/es/">
+  <link rel="alternate" hreflang="x-default" href="https://luisgarmendia.github.io/sql-audit/">
+  <meta name="theme-color" content="#0b0f14">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
+  <link rel="apple-touch-icon" href="assets/mark-512.png">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="SQL Audit Platform">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="es_ES">
+  <meta property="og:title" content="SQL Audit Platform — self-hosted SQL Server auditing">
+  <meta property="og:description" content="Centralized SQL Server auditing — self-hosted, without the cloud. Rust agent over mTLS gRPC, Go control plane with embedded SQLite, web + desktop + TUI consoles.">
+  <meta property="og:url" content="https://luisgarmendia.github.io/sql-audit/">
+  <meta property="og:image" content="https://luisgarmendia.github.io/sql-audit/assets/og-image.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="SQL Audit Platform — centralized SQL Server auditing, self-hosted, without the cloud">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="SQL Audit Platform — self-hosted SQL Server auditing">
+  <meta name="twitter:description" content="Centralized SQL Server auditing — self-hosted, without the cloud. Rust agent, Go control plane with embedded SQLite, web + desktop + TUI consoles. MIT.">
+  <meta name="twitter:image" content="https://luisgarmendia.github.io/sql-audit/assets/og-image.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./" aria-label="SQL Audit Platform home">
+        <img src="assets/mark.svg" alt="" width="34" height="34">
+        <span>SQL Audit<span class="brand-sub">Platform</span></span>
+      </a>
+      <nav class="site-nav" aria-label="Main">
+        <a href="#why">Why</a>
+        <a href="#features">Features</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#quickstart">Quickstart</a>
+        <a href="#security">Security</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <div class="header-actions">
+        <div class="lang-switch" aria-label="Language">
+          <span aria-current="true" lang="en">EN</span>
+          <a href="es/" lang="es" hreflang="es">ES</a>
+        </div>
+        <a class="btn btn-ghost" href="https://github.com/Luisgarmendia/sql-audit">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.4 5.4 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></svg>
+          GitHub
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="wrap hero-grid">
+        <div>
+          <div class="pill-row">
+            <span class="pill"><span class="dot" aria-hidden="true"></span> MIT open source</span>
+            <span class="pill">Windows &amp; Linux</span>
+            <span class="pill">Self-hosted</span>
+          </div>
+          <h1 id="hero-title">Centralized SQL Server auditing — <span class="hl">self-hosted, without the cloud</span></h1>
+          <p class="lede">A Rust agent collects SQL Server audit events and ships them over mTLS gRPC to a lightweight Go control plane with embedded SQLite. Inspect everything from a web console (Svelte 5), a native desktop app (GPUI), or a terminal TUI.</p>
+          <div class="hero-ctas">
+            <a class="btn btn-primary" href="https://github.com/Luisgarmendia/sql-audit/releases/latest">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>
+              Download latest release
+            </a>
+            <a class="btn" href="https://github.com/Luisgarmendia/sql-audit">View on GitHub</a>
+            <a class="btn btn-ghost" href="https://github.com/Luisgarmendia/sql-audit/blob/main/README.md">Read docs</a>
+          </div>
+          <p class="hero-note">v1 targets Microsoft SQL Server. Free and open source under the MIT license.</p>
+        </div>
+        <figure class="hero-shot">
+          <div class="shot-frame">
+            <img src="assets/screenshots/dashboard.png" width="1920" height="1080" alt="SQL Audit web console dashboard showing audit overview, category counts and the grouped audit log table" fetchpriority="high">
+            <figcaption>Real console capture — web UI dashboard.</figcaption>
+          </div>
+        </figure>
+      </div>
+    </section>
+
+    <section id="why" aria-labelledby="why-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Why SQL Audit</p>
+          <h2 id="why-title">Audit evidence you can actually query</h2>
+          <p class="lede">SQL Server writes audit data to files on each host. Correlating events across instances by hand is slow, and shipping audit logs to a third-party cloud is often not an option.</p>
+        </div>
+        <div class="why-grid">
+          <div class="panel panel-problem">
+            <h3>Working from scattered audit files</h3>
+            <ul class="plain-list">
+              <li>Audit files live on each SQL Server host, one directory and file pattern at a time.</li>
+              <li>Events from multiple instances have no single searchable timeline.</li>
+              <li>Reading and decoding audit files manually does not scale to incident response.</li>
+              <li>External SaaS collection raises data-residency and compliance questions.</li>
+            </ul>
+          </div>
+          <div class="panel panel-solution">
+            <h3>One self-hosted control plane</h3>
+            <ul class="check-list">
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Agents stream audit events over mutually authenticated gRPC into your own server.</li>
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Global, per-instance and per-database views over a single embedded SQLite database.</li>
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Search, filters, timeline, reports and alarm incidents built on the same audit log.</li>
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>No external database, no cloud account, no telemetry — everything runs on infrastructure you control.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" aria-labelledby="features-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Features</p>
+          <h2 id="features-title">Built for DBAs and SQL Server security teams</h2>
+          <p class="lede">Accurate, shipped capabilities — no roadmap promises.</p>
+        </div>
+        <div class="cards">
+          <article class="card">
+            <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg></div>
+            <h3>Centralized collection</h3>
+            <p>A Rust agent runs on each SQL Server host, reads SQL Server audit events and ships them to the control plane over mTLS gRPC. A local disk buffer keeps events while the server is unreachable.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M9 20V9"/></svg></div>
+            <h3>Single Go binary, embedded SQLite</h3>
+            <p>The control plane (<code>controld</code>) embeds SQLite and serves the JSON API plus the web console. No external database or cache to install or operate.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg></div>
+            <h3>Web, desktop and terminal consoles</h3>
+            <p>Use the Svelte 5 web console in the browser, the native GPUI desktop app on Windows, or <code>sqlaudit-tui</code> for keyboard-only triage from a terminal.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg></div>
+            <h3>Grouped, readable audit log</h3>
+            <p>One row per query or batch with expandable child statements, full SQL text, reconstructed split statements and copy SQL. Switch to a flat row view when you need raw events.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></div>
+            <h3>Filters, timeline and reports</h3>
+            <p>Filter by instance, database, category, outcome and time range, search the log, follow activity on the timeline and generate scheduled reports over the stored audit history.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></div>
+            <h3>Alarms, incidents and noise exclusions</h3>
+            <p>Rules detect incident recurrence across audit events and open alarms with incidents. Exclusions and maintenance windows keep known noisy activity out of alarm evaluation.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></div>
+            <h3>Integrity seals and evidence packages</h3>
+            <p>Integrity seals and a hash archive help prove the audit store was not altered. Signed evidence packages can be exported and verified offline with the built-in public key.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
+            <h3>Encrypted backups with retention</h3>
+            <p>Scheduled backups of the control-plane database are encrypted with AES-256-GCM using an Argon2id-derived key. Retention is configurable and restore is available from the CLI.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M4 9h16"/><path d="M9 20V9"/><path d="M14 13h3"/></svg></div>
+            <h3>Notifications and delivery tracking</h3>
+            <p>Route alarm notifications through SMTP, webhooks and notification channels, with a deliveries view that records what was sent and whether it succeeded.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="screenshots" aria-labelledby="screenshots-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Screenshots</p>
+          <h2 id="screenshots-title">Real console captures</h2>
+          <p class="lede">Taken from the running application during a demo session.</p>
+        </div>
+        <div class="gallery">
+          <figure>
+            <img src="assets/screenshots/dashboard.png" width="1920" height="1080" loading="lazy" alt="Web console dashboard with overview counts by category, filters and a table of grouped audit events">
+            <figcaption><strong>Dashboard</strong>Overview strip, category counts, filters and the audit log table in the Svelte web console.</figcaption>
+          </figure>
+          <figure>
+            <img src="assets/screenshots/alarms.png" width="1920" height="1080" loading="lazy" alt="Alarms view showing alarm rules, incident status and recent incidents raised from audit events">
+            <figcaption><strong>Alarms &amp; incidents</strong>Alarm rules, incidents and maintenance context used to triage recurring activity.</figcaption>
+          </figure>
+          <figure>
+            <img src="assets/screenshots/agents.png" width="1920" height="1080" loading="lazy" alt="Agents view listing connected SQL Server agents with their status and details">
+            <figcaption><strong>Agents</strong>Connected agents and their status, as reported to the Go control plane.</figcaption>
+          </figure>
+          <figure>
+            <img src="assets/screenshots/integrity.png" width="1920" height="1080" loading="lazy" alt="Integrity view showing seals and archive verification state for the audit store">
+            <figcaption><strong>Integrity</strong>Seals and archive verification for the audit store, plus evidence export.</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture" aria-labelledby="architecture-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Architecture</p>
+          <h2 id="architecture-title">How it works</h2>
+          <p class="lede">Three moving parts, one binary on the control-plane host and one agent per SQL Server host.</p>
+        </div>
+        <div class="arch-grid">
+          <figure class="diagram-frame">
+            <img src="assets/c4-containers.svg" width="1200" height="800" loading="lazy" alt="C4 container diagram: Rust agent reads SQL Server audit files and reports over mTLS gRPC to the Go controld daemon, which stores data in embedded SQLite and serves the web SPA, desktop console and TUI over its JSON API.">
+          </figure>
+          <ol class="flow">
+            <li><strong>Agent → SQL Server.</strong> The Rust agent reads SQL Server audit files read-only via <code>fn_get_audit_file</code>, applies its exclusion filter and buffers events on disk if the link is down.</li>
+            <li><strong>Agent → controld.</strong> Events are reported over mTLS gRPC (<code>ReportEvents</code>, port 9443). Agent identity is bound to its client certificate.</li>
+            <li><strong>controld → SQLite.</strong> The Go daemon stores events, applies alarm rules, builds integrity seals and signs evidence packages, all against embedded SQLite.</li>
+            <li><strong>API → consoles.</strong> Operators use the embedded Svelte web SPA, the GPUI desktop app or <code>sqlaudit-tui</code> against the JSON API on port 8080.</li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart" aria-labelledby="quickstart-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Quickstart</p>
+          <h2 id="quickstart-title">Install on your own hosts</h2>
+          <p class="lede">SQL Audit Platform is self-hosted: you run <code>controld</code> on a server you control and install an agent on each SQL Server host. Release artifacts are published on GitHub Releases with SHA-256 checksums and a signed update descriptor.</p>
+        </div>
+        <div class="quickstart">
+          <div class="step">
+            <span class="step-tag">Windows host</span>
+            <h3>Platform installer</h3>
+            <p>One setup executable bundles <code>controld</code>, the GPUI desktop console, the TUI and the agent. Open the latest release and download the <code>sqlaudit-platform-setup-&lt;version&gt;.exe</code> installer.</p>
+            <a class="btn btn-primary" href="https://github.com/Luisgarmendia/sql-audit/releases/latest">Download installer</a>
+          </div>
+          <div class="step">
+            <span class="step-tag">Linux host</span>
+            <h3>Control plane &amp; agent tarballs</h3>
+            <p>Download the Linux amd64 tarballs from the latest release: <code>sqlaudit-controld-&lt;version&gt;-linux-amd64.tar.gz</code> and <code>sqlaudit-agent-&lt;version&gt;-linux-amd64.tar.gz</code>, each with its <code>.sha256</code> file.</p>
+            <a class="btn btn-primary" href="https://github.com/Luisgarmendia/sql-audit/releases/latest">Linux tarballs</a>
+          </div>
+          <div class="step">
+            <span class="step-tag">Build &amp; operate</span>
+            <h3>Docs and source</h3>
+            <p>Build from source with the Makefile, read the architecture notes, and follow the operational docs for deployment, agents, security and the TUI.</p>
+            <pre><code>make build
+make test</code></pre>
+            <a class="btn" href="https://github.com/Luisgarmendia/sql-audit/blob/main/README.md">Read the README</a>
+          </div>
+        </div>
+        <p class="quickstart-note">Requires SQL Server Audit enabled on the monitored instances. See <a href="https://github.com/Luisgarmendia/sql-audit/tree/main/docs">docs/</a> and <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/architecture.md">docs/architecture.md</a> for details.</p>
+      </div>
+    </section>
+
+    <section id="security" aria-labelledby="security-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Security</p>
+          <h2 id="security-title">Security built into the protocol and the console</h2>
+          <p class="lede">Audit data is sensitive by nature. The platform is designed for closed networks with strong defaults.</p>
+        </div>
+        <div class="security-grid">
+          <div class="sec-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <div>
+              <h3>mTLS gRPC only</h3>
+              <p>Agent traffic is always mutually authenticated TLS over gRPC. Agent identity comes from its certificate; identity and claim mismatches are rejected.</p>
+            </div>
+          </div>
+          <div class="sec-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <div>
+              <h3>Encrypted secrets at rest</h3>
+              <p>SQL credentials and CA keys are encrypted at rest. Backups use AES-256-GCM with an Argon2id-derived key and the TOTP secret is encrypted with the master key.</p>
+            </div>
+          </div>
+          <div class="sec-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="m16 11 2 2 4-4"/></svg>
+            <div>
+              <h3>LDAP login + TOTP MFA</h3>
+              <p>Operators sign in against LDAP(S) with optional TOTP two-factor authentication, and active sessions are listed and can be revoked.</p>
+            </div>
+          </div>
+          <div class="sec-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+            <div>
+              <h3>Scoped API tokens</h3>
+              <p>Create scoped API tokens for automation instead of sharing the administrator token, and review actions in the admin audit trail.</p>
+            </div>
+          </div>
+          <div class="sec-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+            <div>
+              <h3>Tamper-evident audit history</h3>
+              <p>Integrity seals and archive checks detect alteration of stored events. Evidence packages are signed and can be verified offline with the public key.</p>
+            </div>
+          </div>
+          <div class="sec-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v4l3 2"/></svg>
+            <div>
+              <h3>Admin audit trail</h3>
+              <p>Administrative and configuration changes are recorded in an audit trail, alongside delivery tracking for alarm notifications.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" aria-labelledby="faq-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">FAQ</p>
+          <h2 id="faq-title">Common questions</h2>
+        </div>
+        <div class="faq">
+          <details open>
+            <summary>What gets audited?</summary>
+            <div class="faq-body">
+              <p>The agent reads SQL Server audit events written by SQL Server Audit — for example logins, DDL, DML, permission and admin activity — and ships them to the control plane. Events are grouped per query or batch, with child statements and the full SQL text available.</p>
+            </div>
+          </details>
+          <details>
+            <summary>Is it cloud-hosted? Does it send data anywhere?</summary>
+            <div class="faq-body">
+              <p>No. SQL Audit Platform is self-hosted. You run the control plane on your own server, with an embedded SQLite database, and agents connect only to that server over mTLS gRPC. There is no cloud service and no telemetry.</p>
+            </div>
+          </details>
+          <details>
+            <summary>What do I need on SQL Server?</summary>
+            <div class="faq-body">
+              <p>SQL Server Audit must be enabled on each monitored instance so the agent can read audit files read-only via <code>fn_get_audit_file</code>. Version 1 targets SQL Server; other database engines are not supported.</p>
+            </div>
+          </details>
+          <details>
+            <summary>Which platforms are supported?</summary>
+            <div class="faq-body">
+              <p>Windows and Linux. Windows ships a single platform installer with <code>controld</code>, the GPUI desktop console, <code>sqlaudit-tui</code> and the agent setup. Linux ships amd64 tarballs for <code>controld</code> and the agent, with the web console served by <code>controld</code>.</p>
+            </div>
+          </details>
+          <details>
+            <summary>What license does it use? Is it free?</summary>
+            <div class="faq-body">
+              <p>MIT. It is free and open source, and you can build it from source, inspect it and modify it under the terms of the <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/LICENSE">MIT License</a>.</p>
+            </div>
+          </details>
+          <details>
+            <summary>Which languages are available?</summary>
+            <div class="faq-body">
+              <p>The web console, desktop app and terminal TUI ship in English and Spanish (ES/EN). Documentation is in English, with a Spanish README available in the repository.</p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section class="cta" aria-labelledby="cta-title">
+      <div class="wrap">
+        <div class="cta-box">
+          <div>
+            <h2 id="cta-title">Start auditing your SQL Server today</h2>
+            <p>Download the latest release, run the control plane on your own infrastructure, and connect your first agent.</p>
+          </div>
+          <div class="cta-actions">
+            <a class="btn btn-primary" href="https://github.com/Luisgarmendia/sql-audit/releases/latest">Download latest release</a>
+            <a class="btn" href="https://github.com/Luisgarmendia/sql-audit">View on GitHub</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="./" aria-label="SQL Audit Platform home">
+            <img src="assets/mark.svg" alt="" width="34" height="34">
+            <span>SQL Audit<span class="brand-sub">Platform</span></span>
+          </a>
+          <p>Centralized SQL Server auditing — self-hosted, without the cloud. MIT open source for Windows and Linux.</p>
+        </div>
+        <div class="footer-col">
+          <h2>Project</h2>
+          <ul>
+            <li><a href="https://github.com/Luisgarmendia/sql-audit">GitHub</a></li>
+            <li><a href="https://github.com/Luisgarmendia/sql-audit/releases">Releases</a></li>
+            <li><a href="https://github.com/Luisgarmendia/sql-audit/blob/main/LICENSE">License (MIT)</a></li>
+            <li><a href="https://github.com/Luisgarmendia/sql-audit/blob/main/SECURITY.md">Security policy</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Documentation</h2>
+          <ul>
+            <li><a href="https://github.com/Luisgarmendia/sql-audit/blob/main/README.md">README (EN)</a></li>
+            <li><a href="https://github.com/Luisgarmendia/sql-audit/blob/main/README.es.md">README (ES)</a></li>
+            <li><a href="https://github.com/Luisgarmendia/sql-audit/tree/main/docs">Docs</a></li>
+            <li><a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/architecture.md">Architecture</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Site</h2>
+          <ul>
+            <li><a href="#features">Features</a></li>
+            <li><a href="#quickstart">Quickstart</a></li>
+            <li><a href="#security">Security</a></li>
+            <li><a href="es/" hreflang="es" lang="es">Versión en español</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>© SQL Audit Platform contributors · <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/LICENSE">MIT License</a></span>
+        <span>Self-hosted · no cloud · no telemetry</span>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

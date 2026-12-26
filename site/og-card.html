@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>SQL Audit Platform — OG card</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; width: 1280px; height: 640px; overflow: hidden; }
+    body {
+      background:
+        radial-gradient(760px 420px at 88% 8%, rgba(76, 154, 255, 0.22), transparent 70%),
+        radial-gradient(600px 360px at 0% 100%, rgba(74, 222, 128, 0.08), transparent 65%),
+        #0b0f14;
+      color: #e6edf5;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      display: flex;
+      align-items: center;
+      padding: 56px 64px;
+    }
+    .left { width: 540px; flex: none; }
+    .brand { display: flex; align-items: center; gap: 16px; }
+    .brand img { width: 64px; height: 64px; border-radius: 14px; display: block; }
+    .brand-name { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 24px; font-weight: 700; letter-spacing: 0.02em; }
+    .brand-sub { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; font-weight: 600; letter-spacing: 0.22em; color: #93a4b8; text-transform: uppercase; }
+    .pills { display: flex; gap: 8px; margin-top: 30px; }
+    .pill {
+      padding: 4px 12px; border: 1px solid #2b4b74; border-radius: 999px;
+      background: #152a44; color: #cfe3ff; font-size: 13px; font-weight: 600;
+    }
+    h1 { margin: 20px 0 0; font-size: 54px; line-height: 1.06; letter-spacing: -0.025em; font-weight: 700; }
+    h1 span { color: #4c9aff; }
+    p { margin: 18px 0 0; font-size: 19px; line-height: 1.45; color: #b7c5d6; max-width: 30ch; }
+    .foot { margin-top: 26px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; letter-spacing: 0.04em; color: #93a4b8; }
+    .right { flex: 1; margin-left: 48px; }
+    .shot {
+      border: 1px solid #243040; border-radius: 16px; background: #11161d; padding: 8px;
+      box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+      transform: rotate(-1.2deg);
+    }
+    .shot img { display: block; width: 100%; height: 336px; object-fit: cover; object-position: top left; border-radius: 10px; border: 1px solid #1a222d; }
+    .shot-cap { padding: 8px 8px 2px; font-size: 12px; color: #93a4b8; }
+  </style>
+</head>
+<body>
+  <div class="left">
+    <div class="brand">
+      <img src="assets/mark.svg" alt="">
+      <div>
+        <div class="brand-name">SQL Audit Platform</div>
+        <div class="brand-sub">Self-hosted · Control Plane</div>
+      </div>
+    </div>
+    <div class="pills">
+      <span class="pill">MIT open source</span>
+      <span class="pill">Windows &amp; Linux</span>
+      <span class="pill">Self-hosted</span>
+    </div>
+    <h1>Centralized SQL Server auditing — <span>self-hosted, without the cloud</span></h1>
+    <p>Rust agent · Go control plane + embedded SQLite · Web, desktop &amp; TUI consoles.</p>
+    <div class="foot">github.com/Luisgarmendia/sql-audit</div>
+  </div>
+  <div class="right">
+    <div class="shot">
+      <img src="assets/screenshots/dashboard.png" alt="">
+      <div class="shot-cap">SQL Audit console — dashboard</div>
+    </div>
+  </div>
+</body>
+</html>
