@@ -254,17 +254,96 @@ header when it is wrong (`requireGET`, `handler.go:459`; `methodNotAllowed`,
 | `success` | `true` or `false` |
 | `from`, `to` | RFC3339 timestamps |
 | `include_batches` | `1` shows `BATCH_COMPLETED`/`RPC_COMPLETED` (and sensitive variants) rows for troubleshooting; `0` or absent hides them (default). A value other than `0` or `1` is 400 `include_batches must be 0 or 1` |
+| `grouped` | `1` returns logical query groups instead of raw rows (see [Grouped audit list](#grouped-audit-list)); `0` or absent keeps the flat per-event list (default). A value other than `0` or `1` is 400 `grouped must be 0 or 1` |
 | `limit` | positive integer, clamped to `store.MaxEventLimit` |
 | `offset` | non-negative integer |
 
 Validation errors are 400 with these exact messages: `unknown category`,
 `success must be true or false`, `from must be RFC3339`, `to must be RFC3339`,
-`include_batches must be 0 or 1`, `limit must be a positive integer`, `offset must be a non-negative integer`
+`include_batches must be 0 or 1`, `grouped must be 0 or 1`, `limit must be a positive integer`, `offset must be a non-negative integer`
 (`handler.go:handleEvents`).
 
 Recovered rows (`audit_events.recovered = 1`, from the agent's safe recovery pass) are
 returned like any other event; the internal `recovered` and `source_key` columns are not
 exposed in `eventResponse`.
+
+#### Grouped audit list
+
+`GET /api/events?grouped=1` is additive: `grouped=0` or absent keeps the flat
+per-event response unchanged. Grouped mode pages logical query groups, not raw
+rows, so a group never splits across pages. `total` counts matching groups
+ignoring `limit`/`offset`; `limit` defaults to 50 and is clamped to 500;
+`offset` skips groups and an empty page is `"items":[]`. Groups are ordered by
+their latest matched occurrence descending (`sequence_no` descending, then `id`
+ascending on ties).
+
+Each item is the `eventResponse` of its base/parent event plus additive group
+fields:
+
+| Field | Meaning |
+|---|---|
+| `group_id` | group identity: the batch parent id for a batch group, or the event/first statement-part id for a standalone group |
+| `group_role` | `parent` for a logical batch/RPC group, `standalone` otherwise (children appear only inside `children`) |
+| `group_parent_id` | parent group id on child items and on a child detail `group`; absent for list parent/standalone items |
+| `group_count` | number of children in the group, including `0` |
+| `group_link` | `linked` for a batch parent; `missing` or `ambiguous` for an unlinked standalone event |
+| `children` | up to 100 child summaries, chronological ascending; omitted when empty |
+| `children_total` | real child count on a parent with children (can exceed `len(children)`); omitted when `0` |
+| `children_truncated` | true when `children_total` exceeds the returned `children`; omitted when false |
+| `split_part` | true when the item represents a split statement run |
+| `statement` | full/joined SQL for a split run or batch parent; otherwise the stored statement |
+| `statement_incomplete`, `missing_parts`, `missing_end` | present when applicable with the same meaning as in the detail |
+
+A child summary carries `id`, `occurred_at`, `received_at`, `instance_id`,
+`database_name`, `engine`, `category`, `action`, `principal`, `client_host`,
+`object_name`, `success`, `severity`, `session_id`, `sequence_no`,
+`application_name`, `statement`, `split_part`, `group_id`, `group_role`
+(`child`), `group_parent_id`, `group_link` (`linked`) and, when applicable,
+`statement_incomplete`, `missing_parts`, `missing_end`; it never includes
+`raw`. When the child's database has row counts enabled, the derived
+`query_rows`/`query_ms` or `query_unlinked` annotations are included too.
+
+- **Split statements collapse to one item.** Rows joined by the
+  [split statement rule](#split-statements) (`statementRuns`) become one
+  standalone row, or one child of a batch group, with the representative id
+  being the first part in audit/file order and `statement` the reconstructed
+  joined SQL (bounded to 64 parts and 256 KiB, with `statement_incomplete`,
+  `missing_parts` and `missing_end` when parts are missing or the end may be
+  cut). A filter matching any part still returns that one group once.
+- **Batch groups have a logical batch parent.** A logical
+  `BATCH_COMPLETED`/`RPC_COMPLETED` (including the sensitive variants), with
+  split batch rows sharing `sequence_group_id` collapsed to one batch, is the
+  `parent`; matched access events linked to it by the existing link rule
+  (same `connection_id` and `database_name`, batch duration window, smallest
+  `batch_end`, statement tie-break; see [Row counts](#row-counts)) are its
+  `children`. The parent shows the batch statement (joined when the batch
+  itself was split), not "subqueries": children are the audited statements
+  and actions of that batch. Hidden batch rows are not listed by themselves,
+  but a hidden batch becomes the parent when only its linked children match
+  the request filter. `include_batches=1` keeps the same group without
+  duplicating the parent and adds batch-only rows when they match.
+- **Ambiguous and missing links never merge.** An access event whose link is
+  `ambiguous` or `missing` stays a standalone item with that `group_link`; a
+  batch row that matches no confident link is never used to absorb unrelated
+  rows. Rows sharing only a time and a `session_id` are never grouped:
+  `session_id` is reused across connections, and only the split-statement rule
+  and the batch link rule above join rows.
+- **Filtered child counts.** In the list, `group_count`/`children_total` and
+  `children` count and list only the linked children matching the request
+  filters. The detail `group` instead lists every linked child of the batch.
+- **Query-result annotation preserved.** Standalone access items and child
+  summaries keep the same derived row-count annotation as the flat list; batch
+  parent items carry none (they are not access events).
+
+Grouping is derived at read time with no schema or migration. A grouped
+request loads the rows matching the filters to build and count groups before
+paging, plus a bounded batch context of at most 2000 batch/RPC rows per
+`(instance_id, database_name)` from the oldest matched time. Large unfiltered
+historical grouped queries are therefore expensive and may miss older batches
+beyond that bound (their access events stay standalone). Legacy split rows
+without `sequence_group_id` rely on the conservative `statementRuns` fallback.
+Detail child lookup also caps candidate access rows (at most 5000 per
+instance/database window) and reloads batches with the same 2000-row bound.
 
 #### Timeline
 
@@ -306,7 +385,9 @@ page. Timestamps are UTC RFC3339Nano (`handler.go:487-488`).
 database and instance counts, dashboard counts, reports, followed-table and
 incident event/breakdown lists by default; totals always match the visible
 rows. `/api/events?include_batches=1` (and the archive consult events endpoint,
-which shares the parser) shows them for troubleshooting. Hidden batches never
+which shares the parser) shows them for troubleshooting. In grouped mode a
+hidden batch row still serves as the parent of its matched children (see
+[Grouped audit list](#grouped-audit-list)). Hidden batches never
 reduce the totals of other filters.
 
 Access events of a database with row counts enabled also carry the derived
@@ -327,18 +408,44 @@ share `sequence_group_id` and count once. See
 [Row counts](#row-counts).
 
 `GET /api/events/{id}` returns one `eventDetailResponse`: the `eventResponse`
-fields plus the additive `parts` and `joined_statement`, reconstructed at read
-time from the stored events (`EventParts`, `control-plane/internal/store/event_parts.go`).
-`parts` is `[{id, sequence_no, statement, is_this}]` in order: the events of
-the requested event's statement, with `is_this` true for the requested one.
-`joined_statement` is their statements concatenated with nothing between them, as SQL
-Server split them (a character cut in two between parts is put back together),
-bounded to 64 parts and 256 KiB; a single-part statement returns one element and
-`joined_statement` equal to its `statement`. Each part's `statement` and the joined
-text come from `raw.statement` when present, so events whose column an older agent
-cut show the whole text. It is 404
-`{"error":"event not found"}` when the ID is unknown (`handler.go:458`), and 404
-`{"error":"not found"}` for an empty or nested ID (`handler.go:451-455`).
+fields plus the additive `split_part`, `parts`, `joined_statement`,
+`statement_incomplete`, `missing_parts`, `missing_end`, `query_result` when
+applicable, and `group`, reconstructed at read time from the stored events
+(`EventParts`, `control-plane/internal/store/event_parts.go`).
+`parts` is `[{id, sequence_no, statement, is_this, offset, length}]` in order:
+the events of the requested event's statement, with `is_this` true for the
+requested one. `offset` and `length` are UTF-8 byte positions into
+`joined_statement`; `length` may be `0` for an unread part or a part whose
+whole text was a surrogate half rejoined with the next part (the rejoined
+character is attributed to the later part). `joined_statement` is their
+statements concatenated with nothing between them, as SQL Server split them (a
+character cut in two between parts is put back together), bounded to 64 parts
+and 256 KiB; a single-part statement returns one element whose `offset` is `0`
+and `length` its byte length, and `joined_statement` equals its statement text.
+Each part's `statement` and the joined text come from `raw.statement` when
+present, so events whose column an older agent cut show the whole text. The
+top-level `statement` stays the stored column (which may carry the agent's
+truncation marker); the complete reconstructed SQL is `joined_statement`.
+It is 404 `{"error":"event not found"}` when the ID is unknown
+(`handler.go:458`), and 404 `{"error":"not found"}` for an empty or nested ID
+(`handler.go:451-455`).
+
+The detail also carries the additive `group` object:
+`{group_id, group_role, group_parent_id?, group_link, group_count, statement,
+joined_statement, split_part, statement_incomplete, missing_parts,
+missing_end, children, children_total, children_truncated}`. `group_role` is
+`parent` for a batch/RPC event, `child` for a linked access event and
+`standalone` otherwise; `group_id` is the batch parent id for a parent or
+child and the event (or first statement-part) id for standalone;
+`group_parent_id` is present for `child`. In the group object `statement`,
+`joined_statement`, `split_part`, `statement_incomplete`, `missing_parts` and
+`missing_end` describe the group's parent SQL (the batch statement for a
+parent/child group, or the standalone statement/joined split statement), while
+the top-level detail fields describe the requested event itself. `children`
+lists up to 100 linked children chronologically (`[]` when none; for a parent
+or child this is all linked children of the batch, not limited by the list
+filter), `children_total` is the real count and `children_truncated` is true
+when only the first 100 are returned.
 
 For an access event of a database with row counts enabled the detail also
 carries `query_result`: `{rows_returned, rows_affected, duration_ms, tables,
@@ -397,9 +504,11 @@ THROW 50005; a missing server audit still raises THROW 50001/50004.
 `download=1` adds `Content-Disposition`. Missing parameters are 400, an unknown
 instance 404, and an invalid database identifier 400.
 
-The detail also carries `statement_incomplete`, `missing_parts` and `missing_end`.
-Clients (the desktop included) read `statement_incomplete`: when `true`, neither
-`statement` nor `joined_statement` may be shown as the whole statement.
+The detail also carries `statement_incomplete`, `missing_parts` and `missing_end`
+(the grouped list items and detail `group` carry the same fields when
+applicable). Clients (the desktop included) read `statement_incomplete`: when
+`true`, neither `statement` nor `joined_statement` may be shown as the whole
+statement.
 `missing_parts` is `[{from, to}]`, the `sequence_number` ranges absent before or
 between the parts (a part whose statement the agent could not read, or one cut off
 by the 64-part or 256 KiB bound, counts as absent); `[]` when none. `missing_end`
@@ -423,7 +532,8 @@ always share instance, `occurred_at` and `session_id`, and:
   and every part but the last holding at least 4000 characters of statement
   (read from `raw`, which keeps what the agent cuts at 4096 bytes).
 
-When in doubt, events are not joined.
+When in doubt, events are not joined. The grouped list collapses each run into
+one logical item; time and `session_id` alone never group or join events.
 
 #### Unreadable audit records in alarms
 
@@ -1380,7 +1490,10 @@ All admin-only. Operations guide: [Archive runbook](../operations/runbooks/archi
 - **`GET /api/archive/consult/{session}/events`** takes the same query parameters and returns the same shape as
   `GET /api/events` (filters, `limit`, `offset`, same 400 messages), over the loaded archive only, plus `"archived": true`
   and `"session"`, and the header `X-Archived-Data: true`. `q` is a case-insensitive substring match (LIKE), without the
-  search index. Every call resets the 30-minute idle timer; 404 `archive consult session not found or expired`.
+  search index. With `grouped=1` it returns the same [Grouped audit list](#grouped-audit-list) contract over the archived rows
+  (validation, logical group counting/pagination, collapsed split statements and batch parents with linked children); as
+  with the flat archive response, the live row-count annotation pass is not run, so `query_rows`/`query_ms`/`query_unlinked`
+  are absent. Every call resets the 30-minute idle timer; 404 `archive consult session not found or expired`.
 - **`DELETE /api/archive/consult/{session}`** drops the session and its temporary file (204, or 404 as above). Idle sessions
   expire after 30 minutes (a background task checks every minute), all are dropped when controld shuts down, and leftovers are removed at startup.
 

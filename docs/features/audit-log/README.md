@@ -4,9 +4,14 @@ owner: TBD
 sources:
   - control-plane/internal/store/query.go
   - control-plane/internal/store/store.go
+  - control-plane/internal/store/event_groups.go
+  - control-plane/internal/store/event_parts.go
+  - control-plane/internal/store/statement_parts.go
+  - control-plane/internal/store/link.go
   - control-plane/internal/store/exclusions.go
   - control-plane/internal/store/migrations/*.sql
   - control-plane/internal/api/handler.go
+  - control-plane/internal/api/event_groups.go
   - control-plane/internal/api/exclusions.go
   - control-plane/internal/ingest/ingest.go
   - web/src/App.svelte
@@ -87,6 +92,58 @@ Who uses it:
   `include_batches=1` to show them for troubleshooting, and a batch row detail
   shows its linked access events when the API supplies them.
 
+## Logical query grouping and full SQL
+
+- **What SQL Server emits.** SQL Server writes one audit row per audited
+  action/object access and, when batch auditing (`BATCH_COMPLETED_GROUP`) is
+  enabled, one `BATCH_COMPLETED`/`RPC_COMPLETED` row per batch or RPC. It does
+  **not** emit one row per subquery: subqueries live inside one statement
+  text. A statement longer than one audit record is split into several rows
+  sharing `sequence_group_id` and increasing `sequence_number`.
+- **Grouped list.** The web and desktop audit views request
+  `GET /api/events?grouped=1`; a flat-view toggle preserves the current
+  per-event listing. Split rows of one statement (`statementRuns`) collapse
+  into **one logical row** whose `statement` is the joined full SQL, with an
+  incomplete warning when parts are missing. Access events confidently linked
+  to one logical batch by the existing rule (`connection_id` + database,
+  batch duration window, smallest `batch_end`, statement tie-break; see
+  [Audit ingestion § Row counts](../audit-ingestion/README.md#row-counts))
+  collapse under **one parent row** for the batch (labelled as the base
+  query/batch, never as a subquery), with its audited statements/actions as
+  expandable children. Standalone events remain single rows;
+  `ambiguous`/`missing` links are surfaced and never silently merge rows.
+  A group carries its stable id, role, parent id, link state, child count,
+  and parent/child SQL; paging pages groups, so a group never splits across
+  pages.
+- **Detail and UI.** The event detail (`GET /api/events/{id}`) returns
+  `split_part`, the reconstructed `joined_statement`, bounded `parts` with
+  UTF-8 byte `offset`/`length`, incomplete/missing-part warnings and the
+  additive `group` context (parent or standalone with its children). Both
+  consoles show the **complete SQL** (`joined_statement` when split or
+  reconstructed, otherwise the stored statement) as the primary block by
+  default, not hidden behind a toggle, with a **Copiar SQL** (Copy SQL)
+  button and an explicit truncation badge (`Truncada` / `[truncated]`) plus
+  start/end context. Split statements show numbered parts (`Parte 1/N`) with
+  where each begins/ends in the joined SQL, missing part ranges and an
+  incomplete warning. A batch parent shows its full statement and
+  expandable children, each with full SQL and copy. Copy has feedback in both
+  consoles (web clipboard with fallback; desktop clipboard pattern).
+- **Grouped rows are one parent plus expandable children.** The list shows a
+  parent row with its count badge and expandable child rows; the `⋯` marker
+  is shown **only** for genuine split statements, from the API `split_part`
+  field (desktop no longer recomputes a time+session heuristic).
+- **Link and bound limits.** `session_id` is reused across connections, so
+  time and session alone never group or join rows. A hidden batch row can
+  still act as the parent of its matched children, and in the list the child
+  count reflects only children matching the request filter. Grouping is
+  derived at read time (no schema change); a grouped request loads the
+  filtered rows plus a batch context bounded to 2000 batch rows per
+  instance/database from the oldest matched time, so large unfiltered
+  historical queries are expensive and may miss older batches. Legacy split
+  rows without `sequence_group_id` rely on the conservative `statementRuns`
+  fallback; detail reconstructs at most 64 parts / 256 KiB. See
+  [HTTP API § Grouped audit list](../../api/http.md#grouped-audit-list).
+
 ## Components (C4 level 3)
 
 ```mermaid
@@ -138,15 +195,16 @@ flowchart TB
 |---|---|---|
 | `App.svelte` | Builds the `/api` query strings, keeps filters and page in the URL, loads events, overview and options, aborts superseded requests and reports errors | `web/src/App.svelte` |
 | `TimelineView.svelte` | Account/client IP timeline across instances: stable URL filters, platform-zone day groups, chronological rows, inline event detail, paging/truncated indicator | `web/src/lib/TimelineView.svelte`, `web/src/lib/timeline.js` |
-| `Filters.svelte` | Filter bar: category tabs with counts, search, label, time range, instance, database, outcome and the off-by-default advanced batch filter | `web/src/lib/Filters.svelte` |
-| `EventsTable.svelte` | Renders one page of events, the rows chip on linked access rows, empty and error states | `web/src/lib/EventsTable.svelte`, `web/src/lib/QueryChip.svelte` |
-| `EventDrawer.svelte` | Expanded event detail: every field, "Resultado de la consulta" block (rows, duration, tables touched in order), raw JSON, truncated statement | `web/src/lib/EventDrawer.svelte`, `web/src/lib/rowCounts.js` |
+| `Filters.svelte` | Filter bar: category tabs with counts, search, label, time range, instance, database, outcome, the off-by-default advanced batch filter and the grouped/flat view toggle | `web/src/lib/Filters.svelte` |
+| `EventsTable.svelte` | Renders one page of logical groups (parent rows with count badge and expandable child rows) or the flat rows, the `⋯` split marker only from `split_part`, the rows chip on linked access rows, empty and error states | `web/src/lib/EventsTable.svelte`, `web/src/lib/QueryChip.svelte` |
+| `EventDrawer.svelte` | Expanded event detail: full SQL primary block with copy and truncation badge, numbered parts with offsets and missing/incomplete warnings, group children for a batch, "Resultado de la consulta" block (rows, duration, tables touched in order), raw JSON | `web/src/lib/EventDrawer.svelte`, `web/src/lib/rowCounts.js` |
 | `InstancesTable.svelte` / `DatabasesView.svelte` | Instance and database summaries; drill into the log | `web/src/lib/InstancesTable.svelte`, `web/src/lib/DatabasesView.svelte` |
 | `NoiseView.svelte` | Exclusion suggestions, preview, rule create/edit/enable/delete | `web/src/lib/NoiseView.svelte` |
 | `handleEvents` / `handleEventByID` | HTTP validation, filter mapping, response shaping | `control-plane/internal/api/handler.go:363`, `handler.go:447` |
 | `handleInstances` / `handleDatabases` / `handleOverview` | Instance and database lists, scoped totals | `handler.go:515`, `handler.go:552`, `handler.go:623` |
 | `handleExclusions` / `handleExclusionSub` | Exclusion CRUD, preview, suggestions | `control-plane/internal/api/exclusions.go:104`, `exclusions.go:146` |
 | `QueryEvents` / `EventByID` / `Overview` | SQL filters, ordering, pagination, scoped aggregates | `control-plane/internal/store/query.go:183`, `query.go:221`, `query.go:235` |
+| `QueryEventGroups` / `EventGroupForEvent` / `EventParts` | Logical query groups, split-statement collapse (`statementRuns`), batch parent/children, full SQL reconstruction and part offsets | `control-plane/internal/store/event_groups.go`, `event_parts.go`, `statement_parts.go` |
 | `ListInstances` / `ListDatabases` | Instance and database read projections | `query.go:289`, `query.go:352` |
 | Exclusion store | Validation, CRUD, effective rules, preview, suggestions | `control-plane/internal/store/exclusions.go:207`, `exclusions.go:289`, `exclusions.go:408`, `exclusions.go:440` |
 

@@ -49,6 +49,9 @@ without a source stay `TBD (owner: ...)` and are repeated under Open questions.
 | Inventory read timeout | 30 s | timeout | `INVENTORY_TIMEOUT` | `agent/crates/agent-core/src/sqlserver_inventory.rs:22` |
 | Inventory snapshot caps | 50 000 tables, 2 000 000 columns | hard limit | `maxInventoryTables`, `maxInventoryColumns` | `control-plane/internal/ingest/ingest.go:37` |
 | Event page | 50 default, 500 maximum | limit | `DefaultEventLimit`, `MaxEventLimit` | `control-plane/internal/store/query.go:43` |
+| Grouped event children | at most 100 returned per group; `children_total` keeps the real count | limit | `MaxGroupChildren` | `control-plane/internal/store/event_groups.go` |
+| Detail statement parts | at most 64 parts and 256 KiB joined SQL | hard limit | `MaxStatementParts`, `MaxJoinedStatementBytes` | `control-plane/internal/store/event_parts.go` |
+| Grouped batch/access context | 2000 batch rows per instance/database from oldest matched time; 5000 candidate access rows per instance/database window | query bound | `loadBatchEventsFor`, `linkedAccessEventsForTargets` | `control-plane/internal/store/link.go` |
 | Event retention | 90 days default; `0` keeps forever; checked every 1 h; 5000 rows per delete | default and batching | `retentionDaysDefault`, `retentionIntervalDefault`, `retentionBatchSize` | `control-plane/internal/config/config.go:127`; `control-plane/cmd/controld/retention.go:13` |
 | Expired session purge | 10 min | interval | `sessionPurgeInterval` | `control-plane/cmd/controld/sessions.go:11` |
 | Directory session lifetime | 8 h default, 1 h to 720 h accepted | default and limit | `defaultSessionHours`, `maxSessionHours` | `control-plane/internal/api/login.go:17`; `control-plane/internal/api/ldap_settings.go:16` |

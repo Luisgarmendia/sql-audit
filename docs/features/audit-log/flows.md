@@ -3,8 +3,13 @@ title: Audit log - flows
 owner: TBD
 sources:
   - control-plane/internal/store/query.go
+  - control-plane/internal/store/event_groups.go
+  - control-plane/internal/store/event_parts.go
+  - control-plane/internal/store/statement_parts.go
+  - control-plane/internal/store/link.go
   - control-plane/internal/store/exclusions.go
   - control-plane/internal/api/handler.go
+  - control-plane/internal/api/event_groups.go
   - control-plane/internal/api/exclusions.go
   - control-plane/internal/ingest/ingest.go
   - web/src/App.svelte
@@ -95,6 +100,75 @@ sequenceDiagram
   `eventConditions` with `scopeOnly`, so only those three filters affect the
   totals (`query.go:235-269`).
 
+## Grouped audit list and full SQL
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Op as Operator
+    participant App as Web / desktop audit table
+    participant API as controld /api
+    participant St as store.Store
+    participant DB as SQLite
+
+    Op->>App: open the audit log (grouped view) or toggle flat
+    App->>API: GET /api/events?grouped=1 (or grouped=0 for flat)
+    API->>API: parseEventFilter validates grouped is 0 or 1
+    alt invalid grouped
+        API-->>App: 400 {"error":"grouped must be 0 or 1"}
+    else valid grouped
+        API->>St: QueryEventGroups(EventFilter)
+        St->>DB: all rows matching the filters
+        St->>St: statementRuns collapses split statement runs
+        St->>DB: bounded batch context (2000 batch rows per instance/database)
+        St->>St: link access rows to logical batches, build parents/children, order groups
+        St-->>API: groups, total (groups)
+        API->>St: AnnotateEventQueryResults (row counts)
+        API-->>App: 200 {items, total, limit, offset}
+        App-->>Op: parent rows + expandable children (or flat rows); split mark only from split_part
+    end
+    Op->>App: open an event or a child row
+    App->>API: GET /api/events/{id}
+    API->>St: EventParts + EventGroupForEvent + QueryResultForEvent
+    St-->>API: parts (offset/length), joined_statement, group (parent/child/standalone, children)
+    API-->>App: 200 eventDetailResponse
+    App-->>Op: full SQL by default, Copiar SQL, truncation badge, numbered parts, group children
+```
+
+- **Request mode.** The web and desktop audit tables request
+  `GET /api/events?grouped=1` (consoles page logical groups; a group never
+  splits across pages). The flat-view toggle preserves the per-event listing
+  (`grouped=0` or absent). Invalid `grouped` is 400 `grouped must be 0 or 1`;
+  store failures remain the logged 500 `internal server error`.
+- **Logical grouping.** SQL Server records one audit row per audited
+  action/object access and, when batch auditing is enabled, one
+  `BATCH_COMPLETED`/`RPC_COMPLETED` row per batch/RPC; it does not record one
+  per subquery. `QueryEventGroups` collapses each split statement run
+  (`statementRuns`) into one logical item with the joined full SQL (and
+  incomplete warnings when parts are missing), and nests access events
+  confidently linked to one logical batch under its `parent` row. Rows with
+  `ambiguous`/`missing` links stay standalone; `session_id`/time alone never
+  group rows. A hidden batch row may serve as parent when only its matched
+  children match the filter, and in the list the child count reflects those
+  filtered children (detail `group` lists all linked children of the batch).
+- **UI behavior.** One parent row with a child-count badge expands into
+  chronological children labelled as the batch's statements/actions (never
+  "subqueries"); standalone rows stay single. The `⋯` marker is shown only for
+  a true split statement, from API `split_part` (the desktop no longer uses a
+  local occurred_at+session_id heuristic). Detail shows the complete SQL as
+  the primary block by default with a **Copiar SQL** button, explicit
+  truncation badge (`Truncada` / `[truncated]`), numbered parts (`Parte 1/N`)
+  with byte offsets/first lines and missing-range warnings, and expandable
+  children with full SQL/copy for a batch parent. Web copy uses the clipboard
+  with fallback/feedback; desktop uses its clipboard pattern with feedback.
+- **Read-time bounds.** Grouping loads the filtered rows plus a batch context
+  of at most 2000 batch rows per instance/database from the oldest matched
+  time (detail child lookup caps candidate access rows at 5000 per window and
+  reloads batches with the same 2000-row bound), and reconstructs at most 64
+  parts / 256 KiB. Large unfiltered historical grouped queries are expensive
+  and may miss older batches beyond the bound; legacy split rows without
+  `sequence_group_id` rely on `statementRuns`. No schema change is involved.
+
 ## Event detail
 
 ```mermaid
@@ -116,9 +190,9 @@ sequenceDiagram
             St-->>API: ErrEventNotFound
             API-->>App: 404 {"error":"event not found"}
         else found
-            St-->>API: Event
-            API-->>App: 200 eventResponse
-            App-->>Op: EventDrawer fields, raw JSON and statement
+            St-->>API: Event, EventParts, group context
+            API-->>App: 200 eventDetailResponse (parts offsets, joined_statement, group)
+            App-->>Op: EventDrawer fields, full SQL with copy, numbered parts, raw JSON
         end
     end
 ```
@@ -127,8 +201,12 @@ sequenceDiagram
 `loadDetail` (`App.svelte:585`) aborts the previous detail request and guards
 against out-of-order answers. `handleEventByID`
 (`control-plane/internal/api/handler.go:447`) delegates to `EventByID`
-(`query.go:221`), which wraps `sql.ErrNoRows` as `ErrEventNotFound`. The drawer
-renders every field, the pretty-printed `raw` payload and the statement
+(`query.go:221`), which wraps `sql.ErrNoRows` as `ErrEventNotFound`, then
+attaches `SplitPartIDs`, `EventParts`, `EventGroupForEvent` and
+`QueryResultForEvent`. The drawer renders every field, the complete SQL
+(`joined_statement`, or the stored statement for a single non-split event) with
+copy and truncation badge, numbered parts with offsets and missing/incomplete
+warnings, the group context/children, and the pretty-printed `raw` payload
 (`web/src/lib/EventDrawer.svelte`); a failure is shown in the drawer with a
 retry (`onRetryDetail`).
 

@@ -342,6 +342,16 @@ connection's batches. `session_id` is reused across connections, so it cannot li
 them. The agent on this branch stores `connection_id` in `raw` (and
 `sequence_group_id` as lowercase hex), so the control plane uses it at read time.
 
+At read time `statementRuns` decides the parts of one statement and is the single
+rule for `split_part`, `distinct_statements` and grouped rows: with
+`sequence_group_id` the same id ordered by increasing `sequence_number`; without
+it only the conservative legacy fallback (consecutive `sequence_no`, same action,
+object, principal and database, every prior part filling a 4000-unit record).
+The grouped list collapses a run into one logical item with the joined SQL, and
+the detail reconstructs at most 64 parts / 256 KiB with UTF-8 byte `offset` and
+`length` spans and incomplete warnings when sequence numbers are missing or the
+last part filled its record. Time and session alone never join rows.
+
 The agent reads a column only when the server's `sys.fn_get_audit_file` has it
 (probed on connect), so an absent or NULL value is omitted from `raw`, never an error.
 Microsoft's documentation of the function lists:
@@ -354,7 +364,10 @@ Microsoft's documentation of the function lists:
 
 ### Row counts and the batch/access link
 
-`BATCH_COMPLETED` (category `admin`) and `RPC_COMPLETED` (category `dml`) arrive
+SQL Server writes one audit record per audited action/object access and, when
+`BATCH_COMPLETED_GROUP` is enabled, one `BATCH_COMPLETED`/`RPC_COMPLETED` per
+batch/RPC call; it does not write one record per subquery (subqueries are part
+of one statement text). `BATCH_COMPLETED` (category `admin`) and `RPC_COMPLETED` (category `dml`) arrive
 when a DBA adds `BATCH_COMPLETED_GROUP` to a database audit specification. Each
 carries the full batch/RPC statement (literals included), `affected_rows`,
 `response_rows` and `duration_milliseconds` in `raw`; object access events carry
@@ -376,6 +389,15 @@ after the access row). Split batches share `sequence_group_id` and count once,
 never summed. Tables come from the linked access events in order of access, not
 from the batch statement. The stored batch rows are hidden from event and
 incident lists by default (`include_batches=1` shows them for troubleshooting).
+
+In the grouped event list, a long batch split into rows sharing `sequence_group_id`
+is one logical batch parent, and access events whose link resolves to it are
+nested as chronological children under that `BATCH_COMPLETED`/`RPC_COMPLETED`
+row (the batch's audited statements/actions, never called subqueries).
+`ambiguous`/`missing` links stay standalone and are never merged; time and
+`session_id` never group rows. A hidden batch row can still serve as parent when
+only its matched children match the filter, and list child counts reflect the
+filtered children (detail `group` lists every linked child of the batch).
 
 The toggle lives in `row_counts_databases (instance_id, database_name,
   enabled_at, enabled_by)` (`migrations/0038_row_counts_databases.sql`); enabling

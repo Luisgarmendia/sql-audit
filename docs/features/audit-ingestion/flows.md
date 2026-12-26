@@ -329,8 +329,8 @@ sequenceDiagram
     participant UI as Event list / detail
     participant API as controld API
     participant DB as Store
-    UI->>API: GET /api/events (default hides batches)
-    API->>DB: QueryEvents (hidden action filter)
+    UI->>API: GET /api/events (default hides batches; grouped=1 returns logical groups)
+    API->>DB: QueryEvents (hidden action filter) or QueryEventGroups
     API->>DB: AnnotateEventQueryResults(page)
     DB->>DB: load batches for enabled databases, same connection_id + database_name
     DB->>DB: candidates same connection_id + database_name and window contains access time; smallest occurred_at_end wins; tie ambiguous
@@ -342,9 +342,9 @@ sequenceDiagram
         API-->>UI: query_unlinked: true (no number)
     end
     UI->>API: GET /api/events/{id}
-    API->>DB: QueryResultForEvent
+    API->>DB: EventParts + EventGroupForEvent + QueryResultForEvent
     DB->>DB: linked access events of that batch -> tables in access order
-    API-->>UI: query_result {rows_returned, rows_affected, duration_ms, tables, batch_id, batch_occurred_at}
+    API-->>UI: query_result {rows_returned, rows_affected, duration_ms, tables, batch_id, batch_occurred_at}, parts (offset/length), group
 ```
 
 - Only access events of a database with row counts enabled get the derived
@@ -369,6 +369,19 @@ sequenceDiagram
   `sequence_group_id`; the incident stores the batch rows but its related events
   and breakdown list the access events linked to those batches, and its event
   count follows that view.
+- **Grouped reads.** `GET /api/events?grouped=1` calls `QueryEventGroups`: it
+  loads the filtered rows, collapses split statement runs (`statementRuns`, one
+  item with joined SQL and incomplete warnings), loads a bounded batch context
+  (2000 batch rows per instance/database from oldest matched time), links
+  access rows with the rule above and returns one `parent` item per linked
+  batch with chronological child summaries (up to 100 returned, `children_total`
+  keeps the real count) or a standalone item. Groups are ordered by latest
+  matched occurrence and paginated by group so a group never splits across
+  pages. Hidden batch rows can be parents; ambiguous/missing links stay
+  standalone; `session_id` is never a grouping key. The detail also returns the
+  event's `split_part`, reconstructed `joined_statement`, bounded `parts` with
+  UTF-8 byte `offset`/`length`, and a `group` object (`parent`, `child` or
+  `standalone`, with its children).
 
 ## Certificate renewal
 

@@ -63,6 +63,7 @@ Non-`/api` paths skip authentication and go straight to the static file handler
 |---|---|---|---|
 | 400 | `unknown category` | `category` query parameter outside `login`, `ddl`, `dml`, `permission`, `admin` | `control-plane/internal/api/handler.go:handleEvents` |
 | 400 | `success must be true or false` | `success` query parameter is neither `true` nor `false` | `control-plane/internal/api/handler.go:handleEvents` |
+| 400 | `grouped must be 0 or 1` | `grouped` query parameter is neither `0` nor `1` | `control-plane/internal/api/handler.go:handleEvents` |
 | 400 | `from must be RFC3339` | unparsable `from` query parameter | `control-plane/internal/api/handler.go:handleEvents`, `control-plane/internal/api/handler.go:handleOverview` |
 | 400 | `to must be RFC3339` | unparsable `to` query parameter | `control-plane/internal/api/handler.go:handleEvents`, `control-plane/internal/api/handler.go:handleOverview` |
 | 400 | `limit must be a positive integer` | `limit` is not an integer greater than zero | `control-plane/internal/api/handler.go:handleEvents` |

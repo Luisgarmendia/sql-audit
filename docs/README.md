@@ -109,8 +109,8 @@ wire entities), `flows.md` and `states.md` (lifecycles).
 
 ### Audit log
 
-- [Audit log](features/audit-log/README.md) - the read side of the audit trail: listing, search, filters, pagination, event detail, per-instance or per-database drill-down, and signed evidence ZIP download.
-- [Audit log - data model](features/audit-log/data.md) - `audit_events`, the read models built on it, and `exclusion_rules`.
+- [Audit log](features/audit-log/README.md) - the read side of the audit trail: listing, search, filters, logical query/batch grouping, full SQL reconstruction with statement parts, pagination, event detail, per-instance or per-database drill-down, and signed evidence ZIP download.
+- [Audit log - data model](features/audit-log/data.md) - `audit_events`, the read models built on it (including query grouping read models), and `exclusion_rules`.
 - [Audit log - flows](features/audit-log/flows.md) - query with filters and pagination, event detail, drill-down, and how exclusion rules change what is stored or shown.
 
 ### Noise exclusions

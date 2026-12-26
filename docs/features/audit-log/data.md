@@ -4,9 +4,14 @@ owner: TBD
 sources:
   - control-plane/internal/store/query.go
   - control-plane/internal/store/store.go
+  - control-plane/internal/store/event_groups.go
+  - control-plane/internal/store/event_parts.go
+  - control-plane/internal/store/statement_parts.go
+  - control-plane/internal/store/link.go
   - control-plane/internal/store/exclusions.go
   - control-plane/internal/store/migrations/*.sql
   - control-plane/internal/api/handler.go
+  - control-plane/internal/api/event_groups.go
   - agent/crates/agent-core/src/sqlserver_map.rs
   - agent/crates/agent-core/src/sqlserver.rs
   - agent/crates/agent-core/src/exclusions.rs
@@ -176,6 +181,8 @@ parameter names that fill it are owned by
 | `Query` | string | `%pattern%` over `principal`, `action`, `client_host`, `object_name`, `database_name`, `application_name` | Pattern lowercased and `%`, `_`, `\` escaped by `escapeLike`, matched against `LOWER(column)` (`query.go:102`, `query.go:161-165`) |
 | `Limit` | int | `LIMIT ?` | `<= 0` uses 50 (`DefaultEventLimit`); above 500 is clamped to `MaxEventLimit` (`query.go:187-193`) |
 | `Offset` | int | `OFFSET ?` | Must be `>= 0`; a negative value is an error (`query.go:184-186`) |
+| `IncludeBatches` | bool | omits the hidden `BATCH_COMPLETED`/`RPC_COMPLETED` actions when false | `include_batches=1` opts into showing batch rows (`query.go:202-204`) |
+| `Grouped` | bool | selects `QueryEventGroups` instead of `QueryEvents` | `grouped=1` pages logical groups; false keeps the flat list |
 
 `eventConditions` builds the shared WHERE clause (`query.go:115`). With
 `scopeOnly` (used by `Overview`) only instance, database and time range are
@@ -187,6 +194,35 @@ applied, so the overview total always matches the scoped event list
 > (`query.go:15-17` explains why exact matches use
 > `sql_audit_unicode_lower` instead); non-ASCII search terms can therefore miss
 > rows the exact filters would find.
+
+### Query grouping read models
+
+`QueryEventGroups` (selected by `Grouped`) reuses `EventFilter` and read-time
+projections, with no schema change or migration. `EventGroup` is one logical
+list row: `ID`, `Role` (`parent` or `standalone`; a child appears only inside
+its parent's `Children`), optional `ParentID`, `Link` (`linked`, `ambiguous`
+or `missing`), the base `Event`, `Statement` (joined/full for a split run or
+batch parent), `SplitPart`, `StatementIncomplete`, `MissingParts`,
+`MissingEnd`, `Children`, and `ChildrenTotal`. `EventGroupChild` is one child
+summary: the access `Event`, `Statement` (joined when that child was itself a
+split run), `SplitPart`, `StatementIncomplete`, `MissingParts`, `MissingEnd`,
+`Link` (`linked`) and derived query annotations; the JSON child omits `raw`.
+
+| Bound or rule | Value | Source |
+|---|---|---|
+| Children returned per group | at most 100 (`MaxGroupChildren`); `ChildrenTotal` keeps the real count and `children_truncated` flags the cut | `store/event_groups.go` |
+| Split statement reconstruction | at most 64 parts and 256 KiB joined SQL (`MaxStatementParts`, `MaxJoinedStatementBytes`); missing ranges or a full last record set `StatementIncomplete` | `store/event_parts.go` |
+| Child order | chronological ascending by audit file position when available, then `occurred_at`, `sequence_no`, `id` | `store/event_groups.go:sortLogicalUnitsAsc` |
+| Group order and paging | latest matched occurrence descending (`sequence_no` desc, `id` asc ties); `total` counts groups, `limit`/`offset` page groups, never splitting a group | `store/event_groups.go:QueryEventGroups` |
+| Batch context bound | at most 2000 batch/RPC rows per `(instance_id, database_name)` from the oldest matched time; detail child lookup caps candidate access rows at 5000 per instance/database window | `store/link.go:loadBatchEventsFor`, `linkedAccessEventsForTargets` |
+| Split-statement rule | shared `statementRuns`: `sequence_group_id` + increasing `sequence_number`, else the conservative legacy fallback; time+session alone never joins | `store/statement_parts.go`, `store/event_parts.go` |
+| Batch link | same `connection_id` + `database_name`, duration window, smallest `batch_end`, statement containment tie-break; `ambiguous`/`missing` stay standalone; `session_id` never links | `store/link.go` |
+
+The detail `EventGroupForEvent` returns the same `EventGroup` context for one
+event (batch `parent`, linked `child`, or `standalone`) and lists all linked
+children of the batch (bounded to 100 returned, total kept), independent of
+list filters. `EventParts` returns the ordered parts, joined SQL, missing
+ranges and UTF-8 byte `Offset`/`Length` spans into `JoinedStatement`.
 
 ### `Instance` and `Database`
 

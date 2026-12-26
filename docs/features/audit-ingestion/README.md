@@ -60,6 +60,14 @@ Figure — Audit ingestion flow: SQL Server audit files → agent source and dis
   events keep the real counts and batch text in `raw`; the control plane links
   them to access events at read time for databases enabled in
   `row_counts_databases` (see [Row counts](#row-counts)).
+- **Groups stored events for reading**: SQL Server writes one audit row per
+  audited action/object access and (when batch auditing is enabled) one
+  `BATCH_COMPLETED`/`RPC_COMPLETED` per batch/RPC, not one per subquery; long
+  statements span several rows sharing `sequence_group_id`. At read time the
+  control plane collapses split statement runs (`statementRuns`) and groups
+  linked access events under their logical batch for the grouped list and
+  detail, never by time+session alone (see [Row counts](#row-counts) and
+  [Audit log](../audit-log/README.md#logical-query-grouping-and-full-sql)).
 - **Keeps the session current**: `Heartbeat` every 30 s
   (`agent/crates/agent-core/src/client.rs:HEARTBEAT_INTERVAL`), `FetchConfig`
   for exclusion rules every 60 s (`ingest.go:configRefreshSeconds`, clamped by
@@ -272,6 +280,25 @@ the console shows `No se pudo determinar a qué lote corresponde` and never
 another session's numbers. Batch/RPC_COMPLETED rows stay stored but are hidden
 from event and incident lists by default (`include_batches=1` shows them for
 troubleshooting).
+
+**Grouped reads:** `GET /api/events?grouped=1` pages logical query groups
+(newest matched occurrence first). Split statement runs collapse into one row
+with the joined full SQL (and incomplete warnings when parts are missing), and
+access events confidently linked to a batch appear as expandable `children`
+under one `BATCH_COMPLETED`/`RPC_COMPLETED` `parent` row (the audited
+statements/actions of that batch, not "subqueries"). `ambiguous`/`missing`
+links stay standalone and are never merged; `session_id` and time alone never
+group rows. A hidden batch row can still be the parent when only its linked
+children match the filter, and the list's child count reflects matched children
+only. Detail (`GET /api/events/{id}`) returns `split_part`, reconstructed
+`joined_statement`, bounded `parts` with UTF-8 byte `offset`/`length`, and a
+`group` object (`parent`, `child` or `standalone` with its children). Grouping
+is read-time (no schema change): a grouped request loads filtered rows plus at
+most 2000 batch rows per instance/database from the oldest matched time, so
+large unfiltered historical queries are expensive and may miss older batches
+beyond that bound; legacy split rows without `sequence_group_id` rely on the
+conservative `statementRuns` fallback (see
+[HTTP API § Grouped audit list](../../api/http.md#grouped-audit-list)).
 
 ## Open questions
 
