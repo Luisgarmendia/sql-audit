@@ -5,6 +5,37 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.66] - 2026-12-26
+
+### Antes de actualizar
+
+- Haga una copia de seguridad antes de actualizar.
+- Actualice el servidor y las consolas juntos; esta versión solo pule los iconos de las consolas,
+  no cambia la API ni los datos, y la configuración y las copias existentes no se ven afectadas.
+
+### Novedades
+
+- Cada elemento de la navegación lateral de Ajustes muestra ahora su icono en la consola web y
+  en la de escritorio.
+- Los iconos cubren General (Apariencia, Servidor), Datos (Almacenamiento, Zona horaria, Archivo
+  firmado, Registros), Copias (Copia manual, Copias programadas), Acceso y seguridad (Directorio,
+  MFA, Tokens API, Sesiones, Auditoría), Avisos y canales (Correo, Canales, Entregas, Salud) y
+  Sistema.
+- En la consola web, el selector de pestañas de Ajustes en ventanas angostas muestra el icono
+  de la pestaña activa.
+
+### Mejoras
+
+- El color de los iconos de Ajustes acompaña al texto en los estados normal, activo y de
+  selección.
+- Los iconos son decorativos y quedan ocultos para los lectores de pantalla.
+- Los iconos de la consola de escritorio van incorporados en la aplicación y no se agregan
+  dependencias nuevas.
+
+### Correcciones
+
+- Se agregan los iconos que faltaban en el submenú de Ajustes presentado en la versión 0.1.65.
+
 ## [0.1.65] - 2026-12-26
 
 ### Antes de actualizar
