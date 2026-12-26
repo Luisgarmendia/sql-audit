@@ -2714,13 +2714,16 @@ func (*GetAgentUpdateInfoRequest) Descriptor() ([]byte, []int) {
 // GetAgentUpdateInfoResponse describes the agent binary DownloadAgentUpdate
 // streams. version is the control-plane product version the binary was built
 // with, sha256 is the lowercase hex digest of the exact served bytes and size
-// is their length in bytes.
+// is their length in bytes. signature is the release Ed25519 signature over
+// version + "\n" + size + "\n" + sha256 and key_id identifies the signing key.
 type GetAgentUpdateInfoResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Available     bool                   `protobuf:"varint,1,opt,name=available,proto3" json:"available,omitempty"`
 	Version       string                 `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
 	Sha256        string                 `protobuf:"bytes,3,opt,name=sha256,proto3" json:"sha256,omitempty"`
 	Size          uint64                 `protobuf:"varint,4,opt,name=size,proto3" json:"size,omitempty"`
+	Signature     []byte                 `protobuf:"bytes,5,opt,name=signature,proto3" json:"signature,omitempty"`
+	KeyId         string                 `protobuf:"bytes,6,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2781,6 +2784,20 @@ func (x *GetAgentUpdateInfoResponse) GetSize() uint64 {
 		return x.Size
 	}
 	return 0
+}
+
+func (x *GetAgentUpdateInfoResponse) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+func (x *GetAgentUpdateInfoResponse) GetKeyId() string {
+	if x != nil {
+		return x.KeyId
+	}
+	return ""
 }
 
 // DownloadAgentUpdateRequest asks for the agent binary.
@@ -3079,12 +3096,14 @@ const file_audit_v1_audit_proto_rawDesc = "" +
 	"\x0fcertificate_pem\x18\x01 \x01(\fR\x0ecertificatePem\x12\x1b\n" +
 	"\tchain_pem\x18\x02 \x01(\fR\bchainPem\x12$\n" +
 	"\x0enot_after_unix\x18\x03 \x01(\x03R\fnotAfterUnix\"\x1b\n" +
-	"\x19GetAgentUpdateInfoRequest\"\x80\x01\n" +
+	"\x19GetAgentUpdateInfoRequest\"\xb5\x01\n" +
 	"\x1aGetAgentUpdateInfoResponse\x12\x1c\n" +
 	"\tavailable\x18\x01 \x01(\bR\tavailable\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\x16\n" +
 	"\x06sha256\x18\x03 \x01(\tR\x06sha256\x12\x12\n" +
-	"\x04size\x18\x04 \x01(\x04R\x04size\"\x1c\n" +
+	"\x04size\x18\x04 \x01(\x04R\x04size\x12\x1c\n" +
+	"\tsignature\x18\x05 \x01(\fR\tsignature\x12\x15\n" +
+	"\x06key_id\x18\x06 \x01(\tR\x05keyId\"\x1c\n" +
 	"\x1aDownloadAgentUpdateRequest\"1\n" +
 	"\x1bDownloadAgentUpdateResponse\x12\x12\n" +
 	"\x04data\x18\x01 \x01(\fR\x04data*q\n" +

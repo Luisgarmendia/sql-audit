@@ -163,3 +163,67 @@ func TestInstallerURLStaysInDescriptorDirectory(t *testing.T) {
 		}
 	}
 }
+
+func TestCanonicalUpdatePayloadAndSignArtifact(t *testing.T) {
+	if got, want := string(CanonicalUpdatePayload("1.2.3", 4567, "abc")), "1.2.3\n4567\nabc"; got != want {
+		t.Fatalf("CanonicalUpdatePayload = %q, want %q", got, want)
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	sig, err := SignArtifact(priv, "test-key", "1.2.3", 4567, "abc")
+	if err != nil {
+		t.Fatalf("SignArtifact: %v", err)
+	}
+	if sig.KeyID != "test-key" || sig.Version != "1.2.3" || sig.Size != 4567 || sig.SHA256 != "abc" {
+		t.Fatalf("artifact signature = %+v", sig)
+	}
+	if err := sig.Verify(pub, "test-key"); err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	raw, err := sig.SignatureBytes()
+	if err != nil || len(raw) != ed25519.SignatureSize {
+		t.Fatalf("SignatureBytes = %d, %v", len(raw), err)
+	}
+}
+
+func TestArtifactSignatureRejects(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	otherPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate other key: %v", err)
+	}
+	base, err := SignArtifact(priv, "test-key", "1.2.3", 4567, "abc")
+	if err != nil {
+		t.Fatalf("SignArtifact: %v", err)
+	}
+	cases := []struct {
+		name   string
+		pub    ed25519.PublicKey
+		keyID  string
+		mutate func(*ArtifactSignature)
+	}{
+		{"wrong key", otherPub, "test-key", nil},
+		{"wrong key_id", pub, "other-key", nil},
+		{"tampered version", pub, "test-key", func(s *ArtifactSignature) { s.Version = "9.9.9" }},
+		{"tampered size", pub, "test-key", func(s *ArtifactSignature) { s.Size++ }},
+		{"tampered sha256", pub, "test-key", func(s *ArtifactSignature) { s.SHA256 = "def" }},
+		{"missing signature", pub, "test-key", func(s *ArtifactSignature) { s.Signature = "" }},
+		{"malformed signature", pub, "test-key", func(s *ArtifactSignature) { s.Signature = "!!!" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sig := base
+			if tc.mutate != nil {
+				tc.mutate(&sig)
+			}
+			if err := sig.Verify(tc.pub, tc.keyID); err == nil {
+				t.Fatalf("Verify accepted %s", tc.name)
+			}
+		})
+	}
+}

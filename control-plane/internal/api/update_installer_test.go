@@ -2,12 +2,17 @@ package api_test
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -107,5 +112,80 @@ func TestUpdateInstallerUpstreamFailure(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), srv.URL) || strings.Contains(rec.Body.String(), "500") {
 		t.Fatalf("body leaks upstream details: %s", rec.Body.String())
+	}
+}
+
+func signedInstallerStatus(t *testing.T, version, installerName string, body []byte) update.Status {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = pub
+	sig, err := update.SignArtifact(priv, update.ReleaseKeyID, version, uint64(len(body)), updateSHA256Hex(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := installerStatus("https://example.invalid/" + installerName)
+	st.LatestVersion = version
+	st.Installer = installerName
+	st.InstallerSHA256 = sig.SHA256
+	st.InstallerSignature = &sig
+	return st
+}
+
+func updateSHA256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func TestUpdateEndpointExposesSignedInstallerDescriptor(t *testing.T) {
+	body := []byte("MZ signed installer bytes")
+	st := signedInstallerStatus(t, "0.1.7", platformInstallerName, body)
+	rec := get(t, newUpdateInstallerHandler(t, "0.1.6", st, update.Downloader{}), "/api/update")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Installer *update.ArtifactSignature `json:"installer"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode %s: %v", rec.Body.String(), err)
+	}
+	if got.Installer == nil {
+		t.Fatalf("response has no installer descriptor: %s", rec.Body.String())
+	}
+	if got.Installer.Version != "0.1.7" || got.Installer.Size != uint64(len(body)) ||
+		got.Installer.SHA256 != updateSHA256Hex(body) ||
+		got.Installer.KeyID != update.ReleaseKeyID ||
+		got.Installer.Signature != st.InstallerSignature.Signature {
+		t.Fatalf("installer = %+v, want signed descriptor", got.Installer)
+	}
+}
+
+func TestUpdateInstallerHeadersCarrySignedDescriptor(t *testing.T) {
+	body := []byte("MZ signed installer bytes")
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	st := signedInstallerStatus(t, "0.1.7", platformInstallerName, body)
+	st.InstallerURL = srv.URL + "/" + platformInstallerName
+	h := newUpdateInstallerHandler(t, "0.1.6", st, update.Downloader{Client: srv.Client(), MaxBytes: 1 << 20})
+	rec := get(t, h, "/api/update/installer")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	want := map[string]string{
+		"X-Update-Version":   "0.1.7",
+		"X-Update-Size":      strconv.Itoa(len(body)),
+		"X-Update-Sha256":    updateSHA256Hex(body),
+		"X-Update-Key-Id":    update.ReleaseKeyID,
+		"X-Update-Signature": st.InstallerSignature.Signature,
+	}
+	for header, value := range want {
+		if got := rec.Header().Get(header); got != value {
+			t.Errorf("%s = %q, want %q", header, got, value)
+		}
 	}
 }

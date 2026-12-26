@@ -40,6 +40,17 @@ type Descriptor struct {
 	Assets []Asset `json:"assets,omitempty"`
 	// Notes is additive too, decoded apart so bad notes never fail the check.
 	Notes json.RawMessage `json:"notes,omitempty"`
+	// InstallerSignature and AgentUpdates are signed release artifacts
+	// published with the descriptor (additive).
+	InstallerSignature *ArtifactSignature     `json:"installer_signature,omitempty"`
+	AgentUpdates       []AgentUpdateSignature `json:"agent_updates,omitempty"`
+}
+
+// AgentUpdateSignature is one signed agent binary descriptor in latest.json.
+type AgentUpdateSignature struct {
+	OS   string `json:"os"`
+	Arch string `json:"arch"`
+	ArtifactSignature
 }
 
 // Status is the outcome of one update check. LatestVersion and the installer
@@ -54,9 +65,14 @@ type Status struct {
 	// Assets are the valid per-OS/arch files of the release, with URLs.
 	Assets []Asset
 	// Notes are the release notes of the recent versions, newest first.
-	Notes     []Release
-	CheckedAt time.Time
-	Err       string
+	Notes []Release
+	// InstallerSignature is the signed platform installer descriptor, absent
+	// on pre-signing releases. AgentSignatures list the signed agent binaries
+	// per platform.
+	InstallerSignature *ArtifactSignature
+	AgentSignatures    []AgentUpdateSignature
+	CheckedAt          time.Time
+	Err                string
 }
 
 // Checker fetches latest.json and latest.json.sig, verifies the signature
@@ -124,6 +140,36 @@ func (c Checker) Check(ctx context.Context) Status {
 	if d.Version == "" {
 		return fail(errors.New("latest.json: version is empty"))
 	}
+	var installerSig *ArtifactSignature
+	if d.InstallerSignature != nil {
+		sig := *d.InstallerSignature
+		sig.Version = strings.TrimSpace(sig.Version)
+		sig.SHA256 = strings.ToLower(strings.TrimSpace(sig.SHA256))
+		if sig.Version != d.Version {
+			return fail(fmt.Errorf("latest.json: installer signature version %q does not match %q", sig.Version, d.Version))
+		}
+		if sig.SHA256 != strings.ToLower(strings.TrimSpace(d.SHA256)) {
+			return fail(errors.New("latest.json: installer signature sha256 does not match the descriptor"))
+		}
+		if err := sig.Verify(pub, keyID); err != nil {
+			return fail(fmt.Errorf("latest.json: installer signature: %w", err))
+		}
+		installerSig = &sig
+	}
+	var agentSigs []AgentUpdateSignature
+	for _, a := range d.AgentUpdates {
+		a.OS = strings.TrimSpace(a.OS)
+		a.Arch = strings.TrimSpace(a.Arch)
+		a.Version = strings.TrimSpace(a.Version)
+		a.SHA256 = strings.ToLower(strings.TrimSpace(a.SHA256))
+		if a.OS == "" || a.Arch == "" || a.Version == "" {
+			return fail(errors.New("latest.json: agent update signature is missing os, arch or version"))
+		}
+		if err := a.Verify(pub, keyID); err != nil {
+			return fail(fmt.Errorf("latest.json: agent update %s/%s signature: %w", a.OS, a.Arch, err))
+		}
+		agentSigs = append(agentSigs, a)
+	}
 	var assets []Asset
 	for _, a := range d.Assets {
 		a.SHA256 = strings.ToLower(strings.TrimSpace(a.SHA256))
@@ -136,14 +182,27 @@ func (c Checker) Check(ctx context.Context) Status {
 		assets = append(assets, a)
 	}
 	return Status{
-		LatestVersion:   d.Version,
-		Installer:       strings.TrimSpace(d.Installer),
-		InstallerSHA256: strings.ToLower(strings.TrimSpace(d.SHA256)),
-		InstallerURL:    installerURL(url, d.Installer),
-		Assets:          assets,
-		Notes:           decodeNotes(d.Notes),
-		CheckedAt:       now,
+		LatestVersion:      d.Version,
+		Installer:          strings.TrimSpace(d.Installer),
+		InstallerSHA256:    strings.ToLower(strings.TrimSpace(d.SHA256)),
+		InstallerURL:       installerURL(url, d.Installer),
+		Assets:             assets,
+		Notes:              decodeNotes(d.Notes),
+		InstallerSignature: installerSig,
+		AgentSignatures:    agentSigs,
+		CheckedAt:          now,
 	}
+}
+
+// AgentSignature returns the signed agent descriptor matching the served
+// binary's platform, version, size and sha256.
+func (s Status) AgentSignature(goos, goarch, version, sha256 string, size uint64) (ArtifactSignature, bool) {
+	for _, a := range s.AgentSignatures {
+		if a.OS == goos && a.Arch == goarch && a.Version == version && a.Size == size && strings.EqualFold(a.SHA256, sha256) {
+			return a.ArtifactSignature, true
+		}
+	}
+	return ArtifactSignature{}, false
 }
 
 // installerURL resolves the installer asset next to the descriptor URL. It

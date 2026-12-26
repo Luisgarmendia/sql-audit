@@ -243,7 +243,12 @@ jobs:
             echo "SQLAUDIT_UPDATE_SIGNING_KEY is not set; refusing to publish an unsigned update descriptor" >&2
             exit 1
           fi
+          version="${VERSION_TAG#v}"
           cd control-plane
+          go run ./cmd/releasesign -update-signatures -latest ../dist/latest.json \
+            -installer "../dist/sqlaudit-platform-setup-$version.exe" \
+            -agent "windows/amd64=../dist/sqlaudit-platform-setup-$version.exe" \
+            -agent "linux/amd64=../dist/sqlaudit-agent-$version-linux-amd64.tar.gz"
           go run ./cmd/releasesign -latest ../dist/latest.json
           go run ./cmd/releasesign -latest ../dist/latest.json -verify
 

@@ -10,6 +10,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 )
 
 // ReleaseKeyID identifies the release signing key: "sqlaudit-update-" plus the
@@ -124,6 +126,83 @@ func Verify(pub ed25519.PublicKey, expectedKeyID string, payload []byte, env Env
 	}
 	if !ed25519.Verify(pub, payload, sig) {
 		return errors.New("update verify: signature does not match payload")
+	}
+	return nil
+}
+
+// CanonicalUpdatePayload is the exact payload signed for an updated artifact:
+// version + "\n" + size + "\n" + sha256.
+func CanonicalUpdatePayload(version string, size uint64, sha256 string) []byte {
+	return []byte(version + "\n" + strconv.FormatUint(size, 10) + "\n" + sha256)
+}
+
+// ArtifactSignature is the signed descriptor of one release artifact (the
+// platform installer or an agent binary). Signature is base64 raw Ed25519.
+type ArtifactSignature struct {
+	Version   string `json:"version"`
+	Size      uint64 `json:"size"`
+	SHA256    string `json:"sha256"`
+	KeyID     string `json:"key_id"`
+	Signature string `json:"signature"`
+}
+
+// SignArtifact signs the canonical payload of an artifact with priv.
+func SignArtifact(priv ed25519.PrivateKey, keyID, version string, size uint64, sha256 string) (ArtifactSignature, error) {
+	if len(priv) != ed25519.PrivateKeySize {
+		return ArtifactSignature{}, fmt.Errorf("update sign: private key is %d bytes, want %d", len(priv), ed25519.PrivateKeySize)
+	}
+	if keyID == "" {
+		return ArtifactSignature{}, errors.New("update sign: key_id is empty")
+	}
+	version = strings.TrimSpace(version)
+	if version == "" {
+		return ArtifactSignature{}, errors.New("update sign: version is empty")
+	}
+	sha256 = strings.ToLower(strings.TrimSpace(sha256))
+	if sha256 == "" {
+		return ArtifactSignature{}, errors.New("update sign: sha256 is empty")
+	}
+	sig := ed25519.Sign(priv, CanonicalUpdatePayload(version, size, sha256))
+	return ArtifactSignature{
+		Version:   version,
+		Size:      size,
+		SHA256:    sha256,
+		KeyID:     keyID,
+		Signature: base64.StdEncoding.EncodeToString(sig),
+	}, nil
+}
+
+// SignatureBytes decodes the raw Ed25519 signature of a signed artifact.
+func (s ArtifactSignature) SignatureBytes() ([]byte, error) {
+	if strings.TrimSpace(s.Signature) == "" {
+		return nil, errors.New("update signature: signature is empty")
+	}
+	sig, err := base64.StdEncoding.DecodeString(s.Signature)
+	if err != nil {
+		return nil, fmt.Errorf("update signature: signature is not valid base64: %w", err)
+	}
+	if len(sig) != ed25519.SignatureSize {
+		return nil, fmt.Errorf("update signature: signature is %d bytes, want %d", len(sig), ed25519.SignatureSize)
+	}
+	return sig, nil
+}
+
+// Verify checks key_id and the Ed25519 signature over version, size and
+// sha256 under pub.
+func (s ArtifactSignature) Verify(pub ed25519.PublicKey, expectedKeyID string) error {
+	if len(pub) != ed25519.PublicKeySize {
+		return fmt.Errorf("update signature: public key is %d bytes, want %d", len(pub), ed25519.PublicKeySize)
+	}
+	if s.KeyID != expectedKeyID {
+		return fmt.Errorf("update signature: unknown key_id %q, want %q", s.KeyID, expectedKeyID)
+	}
+	sig, err := s.SignatureBytes()
+	if err != nil {
+		return err
+	}
+	payload := CanonicalUpdatePayload(s.Version, s.Size, strings.ToLower(strings.TrimSpace(s.SHA256)))
+	if !ed25519.Verify(pub, payload, sig) {
+		return errors.New("update signature: signature does not match payload")
 	}
 	return nil
 }

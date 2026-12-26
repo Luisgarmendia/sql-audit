@@ -39,8 +39,27 @@ func run(args []string, stdout, stderr io.Writer) error {
 	relVersion := fs.String("version", "", "with -changelog: require the section of this version")
 	bodyPath := fs.String("body", "", "with -changelog and -version: write the release body to this file")
 	previous := fs.String("previous", "", "with -body: preceding tag for the compare link")
+	updateSignatures := fs.Bool("update-signatures", false, "with -latest: add the signed installer and agent update descriptors")
+	installerPath := fs.String("installer", "", "with -update-signatures: platform installer file to sign")
+	var agentSpecs []string
+	fs.Func("agent", "with -update-signatures: os/arch=path of a raw or packaged agent binary (repeatable)", func(v string) error {
+		agentSpecs = append(agentSpecs, v)
+		return nil
+	})
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *updateSignatures {
+		if *changelog != "" || *verifyOnly {
+			return errors.New("-update-signatures cannot be combined with -changelog or -verify")
+		}
+		if *latestPath == "" {
+			return errors.New("-update-signatures needs -latest")
+		}
+		if err := addUpdateSignatures(*latestPath, *installerPath, agentSpecs, *keyEnv, *keyID, stdout); err != nil {
+			return err
+		}
+		return nil
 	}
 	if *changelog != "" {
 		if *verifyOnly {

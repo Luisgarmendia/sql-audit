@@ -30,6 +30,9 @@ type updateResponse struct {
 	Notes []update.Release `json:"notes"`
 	// CurrentNotes are the notes built into this binary for its own version.
 	CurrentNotes *update.Release `json:"current_notes,omitempty"`
+	// Installer is the release-signed platform installer descriptor used by
+	// the console to verify the installer before offering or saving it.
+	Installer *update.ArtifactSignature `json:"installer,omitempty"`
 }
 
 // handleUpdate serves GET /api/update.
@@ -78,6 +81,7 @@ func (s *server) writeUpdateStatus(w http.ResponseWriter, st update.Status) {
 		LastApply:       update.ReadLastApply(s.dataDir, nil),
 		Notes:           []update.Release{},
 		CurrentNotes:    update.InstalledNotes(s.version),
+		Installer:       st.InstallerSignature,
 	}
 	for _, r := range st.Notes {
 		if version.StrictlyNewer(r.Version, s.version) {
@@ -117,6 +121,13 @@ func (s *server) handleUpdateInstaller(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+inst.Name+`"`)
 	w.Header().Set("Cache-Control", "no-store")
+	if sig := st.InstallerSignature; sig != nil {
+		w.Header().Set("X-Update-Version", sig.Version)
+		w.Header().Set("X-Update-Size", strconv.FormatUint(sig.Size, 10))
+		w.Header().Set("X-Update-Sha256", sig.SHA256)
+		w.Header().Set("X-Update-Key-Id", sig.KeyID)
+		w.Header().Set("X-Update-Signature", sig.Signature)
+	}
 	if dl.Size >= 0 {
 		w.Header().Set("Content-Length", strconv.FormatInt(dl.Size, 10))
 	}

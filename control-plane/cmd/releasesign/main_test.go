@@ -1,11 +1,14 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"os"
@@ -13,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sqlaudit/control-plane/internal/packhost"
 	"github.com/sqlaudit/control-plane/internal/update"
 )
 
@@ -197,5 +201,141 @@ func TestVerifyMissingSignature(t *testing.T) {
 func TestLatestRequired(t *testing.T) {
 	if err := run(nil, io.Discard, io.Discard); err == nil {
 		t.Fatal("run accepted a missing -latest")
+	}
+}
+
+func makeTestInstaller(t *testing.T, agent []byte) []byte {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = pub
+	files := []packhost.File{
+		{Name: "controld.exe", Data: []byte("controld")},
+		{Name: "sql-audit-desktop.exe", Data: []byte("desktop")},
+		{Name: "sqlaudit-tui.exe", Data: []byte("tui")},
+		{Name: "agent-bin/agent-bin.exe", Data: agent},
+		{Name: "agent-bin/sqlaudit-agent-setup.exe", Data: []byte("agent-setup")},
+	}
+	zipBytes, err := packhost.BuildZip(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installer, err := packhost.Assemble([]byte("MZ-stub"), zipBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return installer
+}
+
+func makeTestAgentTarball(t *testing.T, version string, agent []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	name := "sqlaudit-agent-" + version + "-linux-amd64/agent-bin"
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(agent)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(agent); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestUpdateSignaturesAddsInstallerAndAgentDescriptors(t *testing.T) {
+	dir := t.TempDir()
+	installerName := "sqlaudit-platform-setup-1.2.3.exe"
+	installerAgent := []byte("windows agent binary")
+	linuxAgent := []byte("linux agent binary")
+	installer := makeTestInstaller(t, installerAgent)
+	installerPath := filepath.Join(dir, installerName)
+	writeFile(t, installerPath, installer)
+	tarballPath := filepath.Join(dir, "sqlaudit-agent-1.2.3-linux-amd64.tar.gz")
+	writeFile(t, tarballPath, makeTestAgentTarball(t, "1.2.3", linuxAgent))
+	latestPath := filepath.Join(dir, "latest.json")
+	descriptor := `{"version":"1.2.3","installer":"` + installerName + `","sha256":"` + packhost.SHA256Hex(installer) + `","manifest":"m.json"}`
+	writeFile(t, latestPath, []byte(descriptor))
+
+	key, pub := ephemeralKey(t)
+	t.Setenv("SQLAUDIT_UPDATE_SIGNING_KEY", key)
+	err := run([]string{
+		"-update-signatures", "-latest", latestPath,
+		"-installer", installerPath,
+		"-agent", "windows/amd64=" + installerPath,
+		"-agent", "linux/amd64=" + tarballPath,
+	}, io.Discard, io.Discard)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	raw, err := os.ReadFile(latestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Version            string                        `json:"version"`
+		InstallerSignature *update.ArtifactSignature     `json:"installer_signature"`
+		AgentUpdates       []update.AgentUpdateSignature `json:"agent_updates"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("decode %s: %v", raw, err)
+	}
+	if got.InstallerSignature == nil {
+		t.Fatalf("missing installer_signature: %s", raw)
+	}
+	if got.InstallerSignature.Size != uint64(len(installer)) || got.InstallerSignature.SHA256 != packhost.SHA256Hex(installer) {
+		t.Fatalf("installer signature = %+v", got.InstallerSignature)
+	}
+	if err := got.InstallerSignature.Verify(pub, update.ReleaseKeyID); err != nil {
+		t.Fatalf("installer signature invalid: %v", err)
+	}
+	if len(got.AgentUpdates) != 2 {
+		t.Fatalf("agent_updates = %+v, want 2", got.AgentUpdates)
+	}
+	want := map[string][]byte{"windows/amd64": installerAgent, "linux/amd64": linuxAgent}
+	for _, a := range got.AgentUpdates {
+		body, ok := want[a.OS+"/"+a.Arch]
+		if !ok {
+			t.Fatalf("unexpected agent update %+v", a)
+		}
+		if a.Version != "1.2.3" || a.Size != uint64(len(body)) || a.SHA256 != packhost.SHA256Hex(body) {
+			t.Errorf("%s/%s descriptor = %+v", a.OS, a.Arch, a)
+		}
+		if err := a.Verify(pub, update.ReleaseKeyID); err != nil {
+			t.Errorf("%s/%s signature invalid: %v", a.OS, a.Arch, err)
+		}
+	}
+}
+
+func TestUpdateSignaturesFailsClosedWithoutChangingLatest(t *testing.T) {
+	dir := t.TempDir()
+	installerName := "sqlaudit-platform-setup-1.2.3.exe"
+	installer := makeTestInstaller(t, []byte("agent"))
+	installerPath := filepath.Join(dir, installerName)
+	writeFile(t, installerPath, installer)
+	latestPath := filepath.Join(dir, "latest.json")
+	original := `{"version":"1.2.3","installer":"` + installerName + `","sha256":"` + strings.Repeat("0", 64) + `","manifest":"m.json"}`
+	writeFile(t, latestPath, []byte(original))
+	key, _ := ephemeralKey(t)
+	t.Setenv("SQLAUDIT_UPDATE_SIGNING_KEY", key)
+	if err := run([]string{"-update-signatures", "-latest", latestPath, "-installer", installerPath}, io.Discard, io.Discard); err == nil {
+		t.Fatal("signed a mismatching installer")
+	}
+	after, _ := os.ReadFile(latestPath)
+	if string(after) != original {
+		t.Fatalf("latest.json changed after a failed run: %s", after)
+	}
+	cleanPath := filepath.Join(dir, "clean.json")
+	writeFile(t, cleanPath, []byte(original))
+	unsetenv(t, "SQLAUDIT_UPDATE_SIGNING_KEY")
+	if err := run([]string{"-update-signatures", "-latest", cleanPath, "-agent", "linux/amd64=" + installerPath}, io.Discard, io.Discard); err == nil {
+		t.Fatal("signed without a signing key")
 	}
 }

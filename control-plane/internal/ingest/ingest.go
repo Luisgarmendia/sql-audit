@@ -91,13 +91,16 @@ type Server struct {
 	log   *slog.Logger
 	now   func() time.Time
 
-	allowInsecure bool
-	renewSigner   RenewalSigner
-	agentBinary   string
-	agentResolver AgentBinaryResolver
-	versionRunner version.Runner
-	servedMu      sync.Mutex
-	served        map[string]*version.Served
+	allowInsecure    bool
+	renewSigner      RenewalSigner
+	agentBinary      string
+	agentResolver    AgentBinaryResolver
+	updateSignatures AgentUpdateSignatureResolver
+	updatePublisher  []byte
+	updateKeyID      string
+	versionRunner    version.Runner
+	servedMu         sync.Mutex
+	served           map[string]*version.Served
 
 	inventoryMaxTables  int
 	inventoryMaxColumns int

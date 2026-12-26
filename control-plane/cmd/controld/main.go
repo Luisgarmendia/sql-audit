@@ -316,11 +316,27 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return resolveAgentBinaryForAbs(cfg.AgentBinaryDir, agentExe, goos, goarch)
 	}
 	log.Info("serving agent binaries for updates", "dir", cfg.AgentBinaryDir, "host_binary", resolveAgent(runtime.GOOS, runtime.GOARCH))
+	// The update status is refreshed once at startup and hourly; the API and
+	// the agent update RPCs only read the cached, verified descriptor, so a
+	// slow or unreachable release host never blocks requests.
+	updateCache := update.NewCache(func(ctx context.Context) update.Status {
+		status := update.Checker{}.Check(ctx)
+		if status.Err != "" {
+			log.Warn("update check failed", "error", status.Err)
+		}
+		return status
+	})
+	updateCtx, stopUpdate := context.WithCancel(ctx)
+	defer stopUpdate()
+	go updateCache.Run(updateCtx, update.RefreshInterval)
 	var (
 		srvOpts   = grpcServerOptions()
 		ingestOpt = []ingest.Option{
 			ingest.WithRenewalSigner(authority.IssueClientCertFromCSR),
 			ingest.WithAgentBinaryResolver(resolveAgent),
+			ingest.WithAgentUpdateSignatures(func(goos, goarch, version, sha256 string, size uint64) (update.ArtifactSignature, bool) {
+				return updateCache.Status().AgentSignature(goos, goarch, version, sha256, size)
+			}),
 		}
 	)
 	if cfg.Insecure {
@@ -349,19 +365,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	ingestSrv := ingest.NewServer(st, log, time.Now, ingestOpt...)
 	pb.RegisterAuditServiceServer(srv, ingestSrv)
 
-	// The update status is refreshed once at startup and hourly; the API only
-	// reads the cached result, so a slow or unreachable release host never
-	// blocks requests.
-	updateCache := update.NewCache(func(ctx context.Context) update.Status {
-		status := update.Checker{}.Check(ctx)
-		if status.Err != "" {
-			log.Warn("update check failed", "error", status.Err)
-		}
-		return status
-	})
-	updateCtx, stopUpdate := context.WithCancel(ctx)
-	defer stopUpdate()
-	go updateCache.Run(updateCtx, update.RefreshInterval)
 	updateApplier := &update.Applier{Status: updateCache.Status, DataDir: cfg.DataDir}
 
 	// /api requires the admin bearer token; Host is checked against loopback

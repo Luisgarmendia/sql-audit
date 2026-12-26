@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -278,4 +279,97 @@ func TestCheckerNoDescriptorPublished(t *testing.T) {
 	if st.Err != "fetch latest.json: unexpected HTTP status 500" {
 		t.Fatalf("500 error = %q, want it unchanged", st.Err)
 	}
+}
+
+func TestCheckerParsesInstallerAndAgentSignatures(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	installerSig, err := SignArtifact(priv, "test-key", "1.2.3", 999, "installer-sha")
+	if err != nil {
+		t.Fatalf("sign installer: %v", err)
+	}
+	agentSig, err := SignArtifact(priv, "test-key", "1.2.3", 111, "agent-sha")
+	if err != nil {
+		t.Fatalf("sign agent: %v", err)
+	}
+	agentJSON, err := json.Marshal(AgentUpdateSignature{OS: "linux", Arch: "amd64", ArtifactSignature: agentSig})
+	if err != nil {
+		t.Fatalf("marshal agent signature: %v", err)
+	}
+	installerJSON, err := json.Marshal(installerSig)
+	if err != nil {
+		t.Fatalf("marshal installer signature: %v", err)
+	}
+	descriptor := `{"version":"1.2.3","installer":"setup.exe","sha256":"installer-sha","manifest":"m.json","installer_signature":` +
+		string(installerJSON) + `,"agent_updates":[` + string(agentJSON) + `]}`
+	env, err := Sign(priv, []byte(descriptor), "test-key")
+	if err != nil {
+		t.Fatalf("sign descriptor: %v", err)
+	}
+	rawEnv, err := env.JSON()
+	if err != nil {
+		t.Fatalf("envelope JSON: %v", err)
+	}
+	srv := newReleaseServer(t, releaseServer{descriptor: []byte(descriptor), sig: rawEnv})
+	st := testChecker(srv, pub).Check(context.Background())
+	if st.Err != "" {
+		t.Fatalf("Check error = %q", st.Err)
+	}
+	if st.InstallerSignature == nil || st.InstallerSignature.Size != 999 || st.InstallerSignature.SHA256 != "installer-sha" {
+		t.Fatalf("installer signature = %+v", st.InstallerSignature)
+	}
+	got, ok := st.AgentSignature("linux", "amd64", "1.2.3", "agent-sha", 111)
+	if !ok || got.KeyID != "test-key" || got.Version != "1.2.3" {
+		t.Fatalf("AgentSignature = %+v, %v", got, ok)
+	}
+	if _, ok := st.AgentSignature("linux", "amd64", "1.2.3", "other-sha", 111); ok {
+		t.Fatal("AgentSignature matched a different sha256")
+	}
+}
+
+func TestCheckerRejectsTamperedInnerSignatures(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	installerSig, err := SignArtifact(priv, "test-key", "1.2.3", 999, "installer-sha")
+	if err != nil {
+		t.Fatalf("sign installer: %v", err)
+	}
+	good, err := json.Marshal(installerSig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badSig := installerSig
+	badSig.Size = 1000
+	bad, err := json.Marshal(badSig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, inner := range map[string]string{
+		"tampered size": string(bad),
+		"missing key_id": func() string {
+			s := installerSig
+			s.KeyID = ""
+			raw, _ := json.Marshal(s)
+			return string(raw)
+		}(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			descriptor := `{"version":"1.2.3","installer":"setup.exe","sha256":"installer-sha","manifest":"m.json","installer_signature":` + inner + `}`
+			env, err := Sign(priv, []byte(descriptor), "test-key")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rawEnv, _ := env.JSON()
+			srv := newReleaseServer(t, releaseServer{descriptor: []byte(descriptor), sig: rawEnv})
+			st := testChecker(srv, pub).Check(context.Background())
+			if st.Err == "" || st.LatestVersion != "" {
+				t.Fatalf("Check accepted %s: %+v", name, st)
+			}
+		})
+	}
+	_ = good
 }

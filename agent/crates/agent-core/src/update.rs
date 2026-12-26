@@ -1,13 +1,14 @@
 //! Agent self-update client (S22-S24): ask controld what it serves and stage a
 //! verified copy of a strictly newer binary.
 //!
-//! Staging is download-and-verify only. The streamed bytes go to a partial file
-//! under the agent data directory, must match the exact size and sha256 of the
-//! info response, and are renamed to a staged name only after both match. The
-//! digest is computed with `ring` and checked against what controld reports over
-//! the same mTLS channel: an integrity check, not a publisher signature. The
-//! running executable, the configuration and the disk buffer are never touched;
-//! applying a staged binary is a separate step (see the `apply` module).
+//! Staging is download-and-verify only. The info response must carry a valid
+//! Ed25519 publisher signature from the pinned release key over version, size
+//! and sha256 before any download starts. The streamed bytes go to a partial
+//! file under the agent data directory, must match the exact size and sha256 of
+//! the signed descriptor, and the staged bytes are re-verified before the
+//! binary is executed for `--version`. The running executable, the configuration
+//! and the disk buffer are never touched; applying a staged binary is a separate
+//! step (see the `apply` module).
 
 use crate::apply::{
     check_binary_version, is_rejected, record_rejected, record_staged, RealFs, RealVersionProbe,
@@ -20,12 +21,13 @@ use crate::pb::{
     GetAgentUpdateInfoResponse,
 };
 use ring::digest::{Context, SHA256};
+use ring::signature;
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 use tonic::metadata::MetadataValue;
 use tonic::{Request, Streaming};
@@ -35,6 +37,65 @@ pub const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// Longest wait for the next streamed chunk before the download is abandoned.
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Pinned release Ed25519 public key (raw 32 bytes; same key as
+/// control-plane/internal/update/update.go ReleasePublicKeyPEM).
+const RELEASE_UPDATE_PUBLIC_KEY: [u8; 32] = [
+    0x71, 0x26, 0xc9, 0xa8, 0x77, 0xf6, 0x5a, 0x2e, 0xae, 0xb5, 0x49, 0x60, 0x21, 0x08, 0xc7, 0xfd,
+    0x3b, 0xc6, 0xa6, 0x78, 0xca, 0x53, 0x3a, 0x73, 0x05, 0x59, 0x22, 0xaa, 0x7b, 0x27, 0xb0, 0x58,
+];
+
+/// Identifier of the pinned release signing key.
+const RELEASE_UPDATE_KEY_ID: &str = "sqlaudit-update-23ef580e";
+
+fn canonical_update_payload(version: &str, size: u64, sha256: &str) -> String {
+    format!("{version}\n{size}\n{sha256}")
+}
+
+fn signature_invalid(reason: impl Into<String>) -> UpdateError {
+    UpdateError::SignatureInvalid {
+        reason: reason.into(),
+    }
+}
+
+fn verify_signature_fields(
+    version: &str,
+    size: u64,
+    sha256: &str,
+    key_id: &str,
+    signature: &[u8],
+    public_key: &[u8; 32],
+    expected_key_id: &str,
+) -> Result<(), UpdateError> {
+    if key_id.trim().is_empty() || signature.is_empty() {
+        return Err(signature_invalid("missing signature or key_id"));
+    }
+    if key_id != expected_key_id {
+        return Err(signature_invalid(format!(
+            "unknown key_id {key_id:?}, want {expected_key_id:?}"
+        )));
+    }
+    let payload = canonical_update_payload(version, size, sha256);
+    signature::UnparsedPublicKey::new(&signature::ED25519, public_key)
+        .verify(payload.as_bytes(), signature)
+        .map_err(|_| signature_invalid("signature does not match version, size and sha256"))
+}
+
+fn verify_update_descriptor(
+    info: &GetAgentUpdateInfoResponse,
+    public_key: &[u8; 32],
+    expected_key_id: &str,
+) -> Result<(), UpdateError> {
+    verify_signature_fields(
+        &info.version,
+        info.size,
+        &info.sha256,
+        &info.key_id,
+        &info.signature,
+        public_key,
+        expected_key_id,
+    )
+}
 
 /// Directory of staged agent updates under the agent data directory.
 pub fn staging_dir(data_dir: &Path) -> PathBuf {
@@ -112,6 +173,10 @@ pub enum UpdateError {
     /// The downloaded binary did not answer `--version` (S42).
     #[error("update binary version (announced {announced}) could not be read: {reason}")]
     VersionUnavailable { announced: String, reason: String },
+    /// The update descriptor or staged bytes do not carry a valid release
+    /// signature from the pinned publisher key.
+    #[error("update descriptor signature is invalid: {reason}")]
+    SignatureInvalid { reason: String },
 }
 
 impl From<tonic::Status> for UpdateError {
@@ -133,6 +198,8 @@ pub struct AgentUpdater {
     current_version: String,
     staging_dir: PathBuf,
     interval: Duration,
+    publisher_key: [u8; 32],
+    publisher_key_id: String,
     probe: Arc<dyn VersionProbe>,
 }
 
@@ -150,8 +217,19 @@ impl AgentUpdater {
             current_version: current_version.into(),
             staging_dir,
             interval: UPDATE_CHECK_INTERVAL,
+            publisher_key: RELEASE_UPDATE_PUBLIC_KEY,
+            publisher_key_id: RELEASE_UPDATE_KEY_ID.to_string(),
             probe: Arc::new(RealVersionProbe),
         }
+    }
+
+    /// Replaces the pinned publisher verification key (tests). Production uses
+    /// the embedded release Ed25519 key.
+    #[must_use]
+    pub fn with_publisher_key(mut self, public_key: [u8; 32], key_id: impl Into<String>) -> Self {
+        self.publisher_key = public_key;
+        self.publisher_key_id = key_id.into();
+        self
     }
 
     /// Replaces the probe that runs `--version` on the download (tests).
@@ -263,6 +341,7 @@ impl AgentUpdater {
             );
             return Ok(None);
         }
+        verify_update_descriptor(&info, &self.publisher_key, &self.publisher_key_id)?;
         if is_rejected(&RealFs, &self.staging_dir, &info.version) {
             tracing::info!(
                 version = %info.version,
@@ -376,6 +455,56 @@ impl AgentUpdater {
         tokio::fs::rename(partial, staged)
             .await
             .map_err(|source| io_error(staged, source))?;
+        let mut staged_file = match tokio::fs::File::open(staged).await {
+            Ok(file) => file,
+            Err(source) => {
+                let _ = tokio::fs::remove_file(staged).await;
+                return Err(io_error(staged, source));
+            }
+        };
+        let mut staged_size: u64 = 0;
+        let mut staged_hasher = Context::new(&SHA256);
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            let read = match staged_file.read(&mut buffer).await {
+                Ok(0) => break,
+                Ok(read) => read,
+                Err(source) => {
+                    let _ = tokio::fs::remove_file(staged).await;
+                    return Err(io_error(staged, source));
+                }
+            };
+            staged_size = staged_size.saturating_add(read as u64);
+            staged_hasher.update(&buffer[..read]);
+        }
+        drop(staged_file);
+        let staged_sha = to_hex(staged_hasher.finish().as_ref());
+        if staged_size != info.size {
+            let _ = tokio::fs::remove_file(staged).await;
+            return Err(UpdateError::SizeMismatch {
+                expected: info.size,
+                actual: staged_size,
+            });
+        }
+        if staged_sha != info.sha256 {
+            let _ = tokio::fs::remove_file(staged).await;
+            return Err(UpdateError::ShaMismatch {
+                expected: info.sha256.clone(),
+                actual: staged_sha,
+            });
+        }
+        if let Err(error) = verify_signature_fields(
+            &info.version,
+            staged_size,
+            &staged_sha,
+            &info.key_id,
+            &info.signature,
+            &self.publisher_key,
+            &self.publisher_key_id,
+        ) {
+            let _ = tokio::fs::remove_file(staged).await;
+            return Err(error);
+        }
         // Created 0644 by the download; the probe and, after the swap, the service run it.
         make_executable(staged).map_err(|source| io_error(staged, source))?;
         self.verify_version(staged, &info.version).await?;

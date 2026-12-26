@@ -2,16 +2,19 @@ package ingest
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"io"
 	"os"
 	"runtime"
+	"strings"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	pb "github.com/sqlaudit/control-plane/internal/pb/audit/v1"
+	"github.com/sqlaudit/control-plane/internal/update"
 	"github.com/sqlaudit/control-plane/internal/version"
 )
 
@@ -51,10 +54,31 @@ func WithAgentVersionRunner(run version.Runner) Option {
 	return func(s *Server) { s.versionRunner = run; s.served = nil }
 }
 
-// agentTarget is the binary one request is served: its path and whether it can
-// be run on this host to learn its version.
+// AgentUpdateSignatureResolver returns the signed descriptor published at
+// release time for the served binary (os, arch, version, sha256, size).
+type AgentUpdateSignatureResolver func(goos, goarch, version, sha256 string, size uint64) (update.ArtifactSignature, bool)
+
+// WithAgentUpdateSignatures sets the source of release-signed agent update
+// descriptors (normally the verified update cache status).
+func WithAgentUpdateSignatures(resolve AgentUpdateSignatureResolver) Option {
+	return func(s *Server) { s.updateSignatures = resolve }
+}
+
+// WithUpdatePublisher overrides the pinned release verification key. Tests
+// inject a throwaway key; production uses the embedded release key.
+func WithUpdatePublisher(pub ed25519.PublicKey, keyID string) Option {
+	return func(s *Server) {
+		s.updatePublisher = append([]byte(nil), pub...)
+		s.updateKeyID = keyID
+	}
+}
+
+// agentTarget is the binary one request is served: its path, platform and
+// whether it can be run on this host to learn its version.
 type agentTarget struct {
 	path    string
+	goos    string
+	goarch  string
 	foreign bool
 }
 
@@ -76,7 +100,7 @@ func validPlatformToken(v string) bool {
 // or the control plane's own platform when the agent names none.
 func (s *Server) agentTargetFor(ctx context.Context) (agentTarget, error) {
 	if s.agentResolver == nil {
-		return agentTarget{path: s.agentBinary}, nil
+		return agentTarget{path: s.agentBinary, goos: runtime.GOOS, goarch: runtime.GOARCH}, nil
 	}
 	goos, goarch := runtime.GOOS, runtime.GOARCH
 	md, _ := metadata.FromIncomingContext(ctx)
@@ -89,6 +113,8 @@ func (s *Server) agentTargetFor(ctx context.Context) (agentTarget, error) {
 	}
 	return agentTarget{
 		path:    s.agentResolver(goos, goarch),
+		goos:    goos,
+		goarch:  goarch,
 		foreign: goos != runtime.GOOS || goarch != runtime.GOARCH,
 	}, nil
 }
@@ -173,12 +199,62 @@ func (s *Server) GetAgentUpdateInfo(ctx context.Context, _ *pb.GetAgentUpdateInf
 		s.log.Warn("served agent version unknown", "path", t.path, "error", err)
 		return &pb.GetAgentUpdateInfoResponse{Available: false}, nil
 	}
+	sig, ok := s.updateSignatureFor(t, info.Version, strings.ToLower(info.Sha256), uint64(info.Size))
+	if !ok {
+		return &pb.GetAgentUpdateInfoResponse{Available: false}, nil
+	}
+	rawSig, err := sig.SignatureBytes()
+	if err != nil {
+		s.log.Warn("signed agent update descriptor has no valid signature", "path", t.path, "error", err)
+		return &pb.GetAgentUpdateInfoResponse{Available: false}, nil
+	}
 	return &pb.GetAgentUpdateInfoResponse{
 		Available: true,
 		Version:   info.Version,
 		Sha256:    info.Sha256,
 		Size:      uint64(info.Size),
+		Signature: rawSig,
+		KeyId:     sig.KeyID,
 	}, nil
+}
+
+// updateSignatureFor resolves and verifies the release-signed descriptor for
+// the served binary. Missing, unknown or invalid signatures yield ok=false so
+// the control plane never serves an unsigned update.
+func (s *Server) updateSignatureFor(t agentTarget, version, sha256 string, size uint64) (update.ArtifactSignature, bool) {
+	if s.updateSignatures == nil {
+		s.log.Warn("served agent binary has no signed update descriptor", "path", t.path, "version", version)
+		return update.ArtifactSignature{}, false
+	}
+	sig, ok := s.updateSignatures(t.goos, t.goarch, version, sha256, size)
+	if !ok {
+		s.log.Warn("served agent binary has no matching signed update descriptor", "path", t.path, "os", t.goos, "arch", t.goarch, "version", version, "size", size)
+		return update.ArtifactSignature{}, false
+	}
+	pub := ed25519.PublicKey(s.updatePublisher)
+	keyID := s.updateKeyID
+	if len(pub) == 0 {
+		var err error
+		pub, err = update.ReleasePublicKey()
+		if err != nil {
+			s.log.Error("release verification key is invalid", "error", err)
+			return update.ArtifactSignature{}, false
+		}
+		keyID = update.ReleaseKeyID
+	}
+	if sig.Version != version || sig.Size != size || !strings.EqualFold(sig.SHA256, sha256) {
+		s.log.Warn("signed agent update descriptor does not match the served binary", "path", t.path, "version", version)
+		return update.ArtifactSignature{}, false
+	}
+	if err := sig.Verify(pub, keyID); err != nil {
+		s.log.Warn("signed agent update descriptor is invalid", "path", t.path, "error", err)
+		return update.ArtifactSignature{}, false
+	}
+	if _, err := sig.SignatureBytes(); err != nil {
+		s.log.Warn("signed agent update descriptor has no valid signature", "path", t.path, "error", err)
+		return update.ArtifactSignature{}, false
+	}
+	return sig, true
 }
 
 // DownloadAgentUpdate streams the agent binary in chunks of at most 1 MiB.
