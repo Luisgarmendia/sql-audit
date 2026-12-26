@@ -1834,6 +1834,10 @@ enum PendingSave {
     ReportScheduleDownload {
         bytes: Vec<u8>,
     },
+    IntegritySeals {
+        bytes: Vec<u8>,
+        seq: u64,
+    },
 }
 
 impl View {
@@ -5910,6 +5914,11 @@ impl ControlPlane {
                         if let PendingSave::Evidence { generation, .. } = &pending {
                             this.evidence.cancel_download(*generation);
                         }
+                        // Cancelling the seals export writes nothing and leaves
+                        // the Integrity view without a notice or error.
+                        if matches!(pending, PendingSave::IntegritySeals { .. }) {
+                            this.integrity.export_busy = false;
+                        }
                     }
                     Ok(Err(err)) => {
                         if matches!(pending, PendingSave::Backup) {
@@ -5944,6 +5953,9 @@ impl ControlPlane {
                                     "{}: {open_error}",
                                     i18n::t("report_schedules.downloadFailed")
                                 ));
+                            }
+                            PendingSave::IntegritySeals { .. } => {
+                                this.integrity.apply_export_error(&open_error);
                             }
                             _ => this.set_notice(open_error, theme().danger, cx),
                         }
@@ -5999,6 +6011,9 @@ impl ControlPlane {
             }
             PendingSave::ReportScheduleDownload { bytes } => {
                 self.start_report_schedule_save(bytes, path, cx);
+            }
+            PendingSave::IntegritySeals { bytes, seq } => {
+                self.start_integrity_seals_save(bytes, seq, path, cx);
             }
         }
     }

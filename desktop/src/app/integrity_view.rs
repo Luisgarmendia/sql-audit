@@ -283,6 +283,22 @@ fn verify_error_text(message: &str) -> String {
     i18n::t_fmt("integrity_view.verify_error", &[("message", message)])
 }
 
+pub(super) fn export_button_label(busy: bool) -> &'static str {
+    if busy {
+        i18n::t("integrity_view.exporting")
+    } else {
+        i18n::t("integrity_view.export_json")
+    }
+}
+
+pub(super) fn export_saved_text(name: &str) -> String {
+    i18n::t_fmt("integrity_view.exported", &[("name", name)])
+}
+
+pub(super) fn export_error_text(message: &str) -> String {
+    i18n::t_fmt("integrity_view.export_error", &[("message", message)])
+}
+
 #[derive(Default)]
 pub(super) struct IntegrityState {
     pub(super) instance: Option<String>,
@@ -300,6 +316,10 @@ pub(super) struct IntegrityState {
     pub(super) verify_result: Option<api::IntegrityVerifyResult>,
     pub(super) verify_error: Option<String>,
     pub(super) verify_seq: u64,
+    pub(super) export_busy: bool,
+    pub(super) export_notice: Option<String>,
+    pub(super) export_error: Option<String>,
+    pub(super) export_seq: u64,
     recon_scroll: ScrollHandle,
 }
 
@@ -332,6 +352,10 @@ impl IntegrityState {
         self.seal_error = None;
         self.seal_busy = false;
         self.seal_generation = self.seal_generation.wrapping_add(1);
+        self.export_notice = None;
+        self.export_error = None;
+        self.export_busy = false;
+        self.export_seq = self.export_seq.wrapping_add(1);
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -357,6 +381,18 @@ impl IntegrityState {
         self.verify_busy = false;
         self.verify_result = None;
         self.verify_error = Some(verify_error_text(message));
+    }
+
+    pub(super) fn apply_export_saved(&mut self, name: &str) {
+        self.export_busy = false;
+        self.export_error = None;
+        self.export_notice = Some(export_saved_text(name));
+    }
+
+    pub(super) fn apply_export_error(&mut self, message: &str) {
+        self.export_busy = false;
+        self.export_notice = None;
+        self.export_error = Some(export_error_text(message));
     }
 }
 
@@ -614,6 +650,105 @@ impl ControlPlane {
         .detach();
     }
 
+    pub(super) fn export_integrity(&mut self, cx: &mut Context<Self>) {
+        if self.integrity.export_busy {
+            return;
+        }
+        let Some(instance) = self.integrity.instance.clone() else {
+            return;
+        };
+        let Some(token) = self.token.clone() else {
+            self.integrity.apply_export_error(api::unauthorized_message());
+            cx.notify();
+            return;
+        };
+        self.integrity.export_busy = true;
+        self.integrity.export_error = None;
+        self.integrity.export_notice = None;
+        self.integrity.export_seq = self.integrity.export_seq.wrapping_add(1);
+        let seq = self.integrity.export_seq;
+        cx.notify();
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let target = instance.clone();
+            let result = executor
+                .spawn(async move {
+                    api::fetch_integrity_seals_export(&api_base, &token, &tls, &target)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.integrity.export_seq != seq {
+                    return;
+                }
+                if this.integrity.instance.as_deref() != Some(instance.as_str()) {
+                    this.integrity.export_busy = false;
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Ok(export) => {
+                        if this.save_dialog_open {
+                            this.integrity.apply_export_error(i18n::t(
+                                "app.save_dialog.already_open",
+                            ));
+                        } else {
+                            this.open_save_chooser(
+                                export.filename,
+                                PendingSave::IntegritySeals {
+                                    bytes: export.bytes,
+                                    seq,
+                                },
+                                cx,
+                            );
+                        }
+                    }
+                    Err(message) if message == api::unauthorized_message() => {
+                        this.integrity.export_busy = false;
+                        this.on_unauthorized();
+                    }
+                    Err(message) => this.integrity.apply_export_error(&message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn start_integrity_seals_save(
+        &mut self,
+        bytes: Vec<u8>,
+        seq: u64,
+        path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { api::save_to_path(&path, &bytes) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.integrity.export_seq != seq {
+                    return;
+                }
+                match result {
+                    Ok(saved) => {
+                        let name = saved
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .map(str::to_string)
+                            .unwrap_or_else(|| saved.display().to_string());
+                        this.integrity.apply_export_saved(&name);
+                    }
+                    Err(message) => this.integrity.apply_export_error(&message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn integrity_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let pressed = event.keystroke.key.as_str();
         let (primary, alt) = key_modifiers(&event.keystroke);
@@ -627,6 +762,10 @@ impl ControlPlane {
             }
             "s" if !event.is_held => {
                 self.seal_integrity(cx);
+                true
+            }
+            "e" if !event.is_held => {
+                self.export_integrity(cx);
                 true
             }
             "v" if !event.is_held => {
@@ -683,6 +822,18 @@ impl ControlPlane {
                     theme().accent,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.seal_integrity(cx))),
+            )
+            .child(
+                action_button(
+                    "integrity-export",
+                    export_button_label(self.integrity.export_busy),
+                    if self.integrity.export_busy {
+                        theme().muted
+                    } else {
+                        theme().text
+                    },
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.export_integrity(cx))),
             )
             .child(
                 action_button(
@@ -760,6 +911,24 @@ impl ControlPlane {
             );
         }
         if let Some(error) = &self.integrity.seal_error {
+            root = root.child(
+                div()
+                    .pb(px(4.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme().danger))
+                    .child(error.clone()),
+            );
+        }
+        if let Some(notice) = &self.integrity.export_notice {
+            root = root.child(
+                div()
+                    .pb(px(4.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme().success))
+                    .child(notice.clone()),
+            );
+        }
+        if let Some(error) = &self.integrity.export_error {
             root = root.child(
                 div()
                     .pb(px(4.0))
@@ -1304,6 +1473,51 @@ mod tests {
     }
 
     #[test]
+    fn seals_export_copy_and_state_match_the_web_panel() {
+        assert_eq!(export_button_label(false), "Exportar JSON");
+        assert_eq!(export_button_label(true), "Exportando…");
+        assert_eq!(
+            export_saved_text("integrity-seals-sql-01.json"),
+            "Sellos exportados: integrity-seals-sql-01.json"
+        );
+        assert_eq!(
+            export_error_text("sin conexión"),
+            "No se pudieron exportar los sellos: sin conexión"
+        );
+        let en = |key: &str| {
+            i18n::tables::integrity_view::EN
+                .iter()
+                .find(|(entry_key, _)| *entry_key == key)
+                .map(|(_, value)| *value)
+                .unwrap_or("")
+        };
+        assert_eq!(en("integrity_view.export_json"), "Export JSON");
+        assert_eq!(en("integrity_view.exporting"), "Exporting…");
+        assert_eq!(en("integrity_view.exported"), "Seals exported: {name}");
+        assert_eq!(en("integrity_view.export_error"), "Could not export seals: {message}");
+
+        let mut state = IntegrityState::new();
+        state.instance = Some("sql-01".into());
+        state.export_busy = true;
+        state.apply_export_saved("integrity-seals-sql-01.json");
+        assert!(!state.export_busy);
+        assert_eq!(state.export_error, None);
+        assert_eq!(
+            state.export_notice.as_deref(),
+            Some("Sellos exportados: integrity-seals-sql-01.json")
+        );
+
+        state.export_busy = true;
+        state.apply_export_error("sin conexión");
+        assert!(!state.export_busy);
+        assert_eq!(state.export_notice, None);
+        assert_eq!(
+            state.export_error.as_deref(),
+            Some("No se pudieron exportar los sellos: sin conexión")
+        );
+    }
+
+    #[test]
     fn seal_and_verify_results_update_the_view_state() {
         let mut state = IntegrityState::new();
         state.instance = Some("sql-01".into());
@@ -1363,6 +1577,9 @@ mod tests {
         state.seal_notice = Some("x".into());
         state.seal_error = Some("x".into());
         state.seal_busy = true;
+        state.export_notice = Some("x".into());
+        state.export_error = Some("x".into());
+        state.export_busy = true;
         state.verify_busy = true;
         state.clear_for_instance_change();
         assert_eq!(state.instance.as_deref(), Some("sql-01"));
@@ -1374,7 +1591,10 @@ mod tests {
         assert_eq!(state.reconciliation_error, None);
         assert_eq!(state.seal_notice, None);
         assert_eq!(state.seal_error, None);
+        assert_eq!(state.export_notice, None);
+        assert_eq!(state.export_error, None);
         assert!(!state.seal_busy);
+        assert!(!state.export_busy);
         assert!(!state.verify_busy);
         assert_eq!(
             state.status_line(),

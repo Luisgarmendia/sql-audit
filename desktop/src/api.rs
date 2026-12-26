@@ -3962,6 +3962,28 @@ pub fn integrity_reconciliation_path(instance_id: &str) -> String {
     )
 }
 
+pub fn integrity_seals_export_path(instance_id: &str) -> String {
+    format!(
+        "/api/integrity/seals?instance_id={}&format=json",
+        encode_query_value(instance_id)
+    )
+}
+
+pub fn integrity_seals_fallback_filename(instance_id: &str) -> String {
+    format!(
+        "integrity-seals-{}.json",
+        safe_file_component(instance_id.trim())
+    )
+}
+
+/// Export file name: the server's `Content-Disposition` when it carries a safe
+/// name, else `integrity-seals-<id>.json`.
+pub fn integrity_seals_export_filename(disposition: Option<&str>, instance_id: &str) -> String {
+    disposition
+        .and_then(crate::backup::filename_from_disposition)
+        .unwrap_or_else(|| integrity_seals_fallback_filename(instance_id))
+}
+
 pub fn integrity_verify_path(instance_id: &str, from: Option<&str>, to: Option<&str>) -> String {
     let mut query = vec![format!("instance_id={}", encode_query_value(instance_id))];
     push_param(&mut query, "from", from);
@@ -4060,6 +4082,37 @@ pub fn fetch_integrity_reconciliation(
     let path = integrity_reconciliation_path(instance_id);
     let bytes = send_request(base, token, tls, "GET", &path, None, ACTION_TIMEOUT)?;
     parse_integrity_reconciliation(&bytes)
+}
+
+/// Exported seals JSON plus its suggested filename.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntegritySealsExport {
+    pub bytes: Vec<u8>,
+    pub filename: String,
+}
+
+/// `GET /api/integrity/seals?instance_id=<id>&format=json` (viewer readable).
+pub fn fetch_integrity_seals_export(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    instance_id: &str,
+) -> Result<IntegritySealsExport, String> {
+    let path = integrity_seals_export_path(instance_id);
+    let response = send_request_full(
+        base,
+        token,
+        tls,
+        "GET",
+        &path,
+        None,
+        Duration::from_secs(120),
+    )
+    .map_err(String::from)?;
+    Ok(IntegritySealsExport {
+        filename: integrity_seals_export_filename(response.disposition.as_deref(), instance_id),
+        bytes: response.bytes,
+    })
 }
 
 pub fn fetch_events(
@@ -10393,14 +10446,14 @@ mod integrity_api_tests {
         body.len() >= length
     }
 
-    fn serve(
-        answers: Vec<(u16, &'static str)>,
+    fn serve_answers(
+        answers: Vec<(u16, Option<&'static str>, &'static str)>,
     ) -> (String, std::thread::JoinHandle<Vec<(String, String)>>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let handle = std::thread::spawn(move || {
             let mut seen = Vec::new();
-            for (code, body) in answers {
+            for (code, disposition, body) in answers {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
@@ -10422,8 +10475,11 @@ mod integrity_api_tests {
                     .map(|(_, body)| body.to_string())
                     .unwrap_or_default();
                 seen.push((line, sent_body));
+                let disposition = disposition
+                    .map(|value| format!("Content-Disposition: {value}\r\n"))
+                    .unwrap_or_default();
                 let response = format!(
-                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\n{disposition}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 stream.write_all(response.as_bytes()).unwrap();
@@ -10431,6 +10487,17 @@ mod integrity_api_tests {
             seen
         });
         (format!("http://127.0.0.1:{port}"), handle)
+    }
+
+    fn serve(
+        answers: Vec<(u16, &'static str)>,
+    ) -> (String, std::thread::JoinHandle<Vec<(String, String)>>) {
+        serve_answers(
+            answers
+                .into_iter()
+                .map(|(code, body)| (code, None, body))
+                .collect(),
+        )
     }
 
     #[test]
@@ -10556,6 +10623,70 @@ mod integrity_api_tests {
             server.join().unwrap()[0].0,
             "GET /api/integrity/reconciliation?instance_id=sql-01 HTTP/1.1"
         );
+    }
+
+    #[test]
+    fn integrity_seals_export_path_and_filename_follow_the_contract() {
+        assert_eq!(
+            integrity_seals_export_path("sql 01"),
+            "/api/integrity/seals?instance_id=sql%2001&format=json"
+        );
+        assert_eq!(
+            integrity_seals_export_path("sql/01&x=1"),
+            "/api/integrity/seals?instance_id=sql%2F01%26x%3D1&format=json"
+        );
+        assert_eq!(
+            integrity_seals_fallback_filename("sql-01"),
+            "integrity-seals-sql-01.json"
+        );
+        assert_eq!(
+            integrity_seals_export_filename(
+                Some("attachment; filename=\"seals-2026.json\""),
+                "sql-01"
+            ),
+            "seals-2026.json"
+        );
+        assert_eq!(
+            integrity_seals_export_filename(Some("attachment"), "sql-01"),
+            "integrity-seals-sql-01.json"
+        );
+        assert_eq!(
+            integrity_seals_export_filename(None, "sql 01"),
+            "integrity-seals-sql_01.json"
+        );
+    }
+
+    #[test]
+    fn integrity_seals_export_downloads_json_and_maps_errors() {
+        let tls = TlsConfig::default();
+        let (base, server) = serve_answers(vec![(
+            200,
+            Some("attachment; filename=\"seals-export.json\""),
+            r#"[{"id":1,"hash":"h"}]"#,
+        )]);
+        let exported = fetch_integrity_seals_export(&base, "tok", &tls, "sql 01").unwrap();
+        assert_eq!(exported.bytes, br#"[{"id":1,"hash":"h"}]"#);
+        assert_eq!(exported.filename, "seals-export.json");
+        assert_eq!(
+            server.join().unwrap()[0].0,
+            "GET /api/integrity/seals?instance_id=sql%2001&format=json HTTP/1.1"
+        );
+
+        let (base, server) = serve(vec![(401, r#"{"error":"unauthorized"}"#)]);
+        let err = fetch_integrity_seals_export(&base, "tok", &tls, "sql-01").unwrap_err();
+        assert_eq!(err, unauthorized_message());
+        assert_eq!(server.join().unwrap().len(), 1);
+
+        let (base, server) = serve(vec![(403, r#"{"error":"forbidden"}"#)]);
+        let err = fetch_integrity_seals_export(&base, "tok", &tls, "sql-01").unwrap_err();
+        assert_eq!(err, crate::auth::viewer_hint());
+        assert_eq!(server.join().unwrap().len(), 1);
+
+        let (base, server) = serve(vec![(500, r#"{"error":"boom"}"#)]);
+        let err = fetch_integrity_seals_export(&base, "tok", &tls, "sql-01").unwrap_err();
+        assert!(err.contains("HTTP 500"), "{err}");
+        assert!(err.contains("boom"), "{err}");
+        assert_eq!(server.join().unwrap().len(), 1);
     }
 
     #[test]
