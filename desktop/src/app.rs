@@ -8526,6 +8526,25 @@ impl ControlPlane {
         if self.evidence.is_open() {
             content = content.child(self.render_evidence_panel(cx));
         }
+        if let Some(notice) = audit_scan_capped_notice(events) {
+            content = content.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .bg(rgb(theme().bg2))
+                    .border_t_1()
+                    .border_b_1()
+                    .border_color(rgb(theme().line))
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme().warn))
+                    .child("ℹ")
+                    .child(div().min_w_0().child(notice)),
+            );
+        }
         content
             .child(list_head)
             .child(table_head)
@@ -10609,6 +10628,11 @@ fn find_audit_event<'a>(page: &'a api::AuditEventsResponse, id: &str) -> Option<
         }
     }
     None
+}
+
+fn audit_scan_capped_notice(page: &api::AuditEventsResponse) -> Option<&'static str> {
+    page.scan_capped
+        .then(|| i18n::t("app.audit.scan_capped_notice"))
 }
 
 fn audit_group_key(item: &api::AuditEvent) -> &str {
@@ -17292,10 +17316,25 @@ mod tests {
     }
 
     #[test]
+    fn scan_capped_notice_tracks_the_response_flag() {
+        let mut page: api::AuditEventsResponse =
+            serde_json::from_str(r#"{"items":[],"total":0}"#).unwrap();
+        assert_eq!(audit_scan_capped_notice(&page), None);
+        page = serde_json::from_str(r#"{"items":[],"total":25,"scan_capped":true}"#).unwrap();
+        assert_eq!(
+            audit_scan_capped_notice(&page).as_deref(),
+            Some(i18n::t("app.audit.scan_capped_notice"))
+        );
+        page = serde_json::from_str(r#"{"items":[],"total":25,"scan_capped":false}"#).unwrap();
+        assert_eq!(audit_scan_capped_notice(&page), None);
+    }
+
+    #[test]
     fn group_and_flat_labels_exist_in_both_languages() {
         for (key, es, en) in [
             ("app.audit.flat_view", "Vista plana", "Flat view"),
             ("app.audit.flat_view_tip", "Mostrar cada evento por separado en lugar de agrupar por consulta o lote", "Show each event separately instead of grouping by query or batch"),
+            ("app.audit.scan_capped_notice", "Se agruparon los eventos más recientes; afiná los filtros o usá Vista plana.", "The most recent events were grouped; narrow the filters or use Flat view."),
             ("app.detail.copy_sql", "Copiar SQL", "Copy SQL"),
             ("app.copy.sql_label", "SQL", "SQL"),
             ("app.detail.part_title", "Parte {index}/{total}", "Part {index}/{total}"),

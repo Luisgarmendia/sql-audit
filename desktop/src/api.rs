@@ -21,6 +21,8 @@ use crate::logging;
 
 pub const DEFAULT_API_BASE: &str = "http://127.0.0.1:8080";
 pub const EVENT_PAGE_LIMIT: usize = 200;
+/// Audit list reads may scan a large events database; allow them 20s.
+pub const AUDIT_READ_TIMEOUT: Duration = Duration::from_secs(20);
 pub const DEFAULT_TOKEN_FILE: &str = "controld-data/admin.token";
 /// Message returned by a 401 without a valid token.
 pub fn unauthorized_message() -> &'static str {
@@ -504,6 +506,10 @@ pub struct AuditEventsResponse {
     #[serde(default)]
     #[allow(dead_code)]
     pub offset: usize,
+    /// The grouped server reached its bounded scan window; older groups may
+    /// exist beyond it. Older control planes omit the field.
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub scan_capped: bool,
 }
 
 /// One enabled row-counts database from `GET /api/row-counts`.
@@ -3829,6 +3835,87 @@ pub fn unreachable_message(base: &str) -> String {
     i18n::t_fmt("api.unreachable", &[("base", base)])
 }
 
+pub fn timeout_message(base: &str) -> String {
+    i18n::t_fmt("api.timeout", &[("base", base)])
+}
+
+/// Whether a ureq transport failure was a timeout. Timeouts surface as
+/// `ErrorKind::Io` (or a connect failure) whose message or source chain
+/// carries the timeout/deadline marker.
+fn is_timeout_error(error: &ureq::Error) -> bool {
+    let ureq::Error::Transport(transport) = error else {
+        return false;
+    };
+    if let Some(message) = transport.message() {
+        let lower = message.to_ascii_lowercase();
+        if lower.contains("timed out") || lower.contains("timeout") || lower.contains("deadline") {
+            return true;
+        }
+    }
+    let mut source = std::error::Error::source(transport);
+    while let Some(err) = source {
+        if let Some(io_error) = err.downcast_ref::<std::io::Error>() {
+            if matches!(
+                io_error.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) {
+                return true;
+            }
+        }
+        let text = err.to_string().to_ascii_lowercase();
+        if text.contains("timed out") || text.contains("timeout") {
+            return true;
+        }
+        source = err.source();
+    }
+    let text = error.to_string().to_ascii_lowercase();
+    text.contains("timed out") || text.contains("timeout") || text.contains("deadline")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TransportFailure {
+    timeout: bool,
+    message: String,
+    error_text: String,
+}
+
+fn transport_failure(base: &str, error: &ureq::Error) -> TransportFailure {
+    let timeout = is_timeout_error(error);
+    TransportFailure {
+        timeout,
+        message: if timeout {
+            timeout_message(base)
+        } else {
+            unreachable_message(base)
+        },
+        error_text: error.to_string(),
+    }
+}
+
+fn transport_error_log_line(method: &str, path: &str, failure: &TransportFailure) -> String {
+    let shown_path = logging::redact_path(path);
+    let short = logging::short_error(&logging::redact(&failure.error_text), 300);
+    let key = if failure.timeout {
+        "api.log_timeout"
+    } else {
+        "api.log_offline"
+    };
+    i18n::t_fmt(
+        key,
+        &[
+            ("method", method),
+            ("path", &shown_path),
+            ("error", &short),
+        ],
+    )
+}
+
+fn log_transport_failure(base: &str, method: &str, path: &str, error: &ureq::Error) -> String {
+    let failure = transport_failure(base, error);
+    logging::error(transport_error_log_line(method, path, &failure));
+    failure.message
+}
+
 /// The `error` text of a JSON error body, else the trimmed body.
 fn error_detail(body: &str) -> String {
     serde_json::from_str::<Value>(body)
@@ -4063,18 +4150,8 @@ fn request_json<T: DeserializeOwned>(
             ));
             Err((FetchError::Other(message), Some(code)))
         }
-        Err(_) => {
-            let message = unreachable_message(base);
-            let shown_path = logging::redact_path(path);
-            let short = logging::short_error(&message, 300);
-            logging::error(i18n::t_fmt(
-                "api.log_offline",
-                &[
-                    ("method", method),
-                    ("path", &shown_path),
-                    ("error", &short),
-                ],
-            ));
+        Err(error) => {
+            let message = log_transport_failure(base, method, path, &error);
             Err((FetchError::Other(message), None))
         }
     }
@@ -4391,7 +4468,7 @@ pub fn fetch_events(
     offset: usize,
     tls: &TlsConfig,
 ) -> Result<EventsResponse, FetchError> {
-    let agent = tls.agent(Duration::from_secs(3));
+    let agent = tls.agent(AUDIT_READ_TIMEOUT);
     let now = Utc::now();
     get_json(&agent, base, token, &events_path(filters, now, offset))
 }
@@ -4405,7 +4482,7 @@ pub fn fetch_audit_events(
     offset: usize,
     tls: &TlsConfig,
 ) -> Result<AuditEventsResponse, FetchError> {
-    let agent = tls.agent(Duration::from_secs(3));
+    let agent = tls.agent(AUDIT_READ_TIMEOUT);
     let now = Utc::now();
     get_json(&agent, base, token, &events_path(filters, now, offset))
 }
@@ -4446,9 +4523,15 @@ pub fn fetch_snapshot(
     tls: &TlsConfig,
 ) -> Result<Snapshot, FetchError> {
     let agent = tls.agent(Duration::from_secs(3));
+    let events_agent = tls.agent(AUDIT_READ_TIMEOUT);
     let now = Utc::now();
     let overview = get_json(&agent, base, token, &overview_path(filters, now))?;
-    let events = get_json(&agent, base, token, &events_path(filters, now, offset))?;
+    let events = get_json(
+        &events_agent,
+        base,
+        token,
+        &events_path(filters, now, offset),
+    )?;
     let instances = get_json(&agent, base, token, "/api/instances")?;
     let databases = get_json(&agent, base, token, "/api/databases")?;
     let agents = get_json(&agent, base, token, "/api/agents")?;
@@ -4640,18 +4723,8 @@ fn send_request_full_body(
                 body,
             ))
         }
-        Err(_) => {
-            let message = unreachable_message(base);
-            let shown_path = logging::redact_path(path);
-            let short = logging::short_error(&message, 300);
-            logging::error(i18n::t_fmt(
-                "api.log_offline",
-                &[
-                    ("method", method),
-                    ("path", &shown_path),
-                    ("error", &short),
-                ],
-            ));
+        Err(error) => {
+            let message = log_transport_failure(base, method, path, &error);
             Err((message.into(), String::new()))
         }
     }
@@ -9245,6 +9318,239 @@ mod tests {
         let nulled: UpdateApply =
             serde_json::from_str(r#"{"target_version":null,"status":null}"#).unwrap();
         assert_eq!(nulled, UpdateApply::default());
+    }
+}
+
+#[cfg(test)]
+mod audit_hotfix_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn request_complete(request: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(request);
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+            return false;
+        };
+        let length = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())?
+            })
+            .unwrap_or(0);
+        body.len() >= length
+    }
+
+    /// Serves `connections` requests, each delayed by `delay`, with a body
+    /// chosen from the request path. Every worker runs independently so the
+    /// client calls can overlap.
+    fn serve_delayed(
+        delay: Duration,
+        connections: usize,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut workers = Vec::new();
+            for _ in 0..connections {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    continue;
+                };
+                workers.push(std::thread::spawn(move || {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                    let mut buf = [0u8; 8192];
+                    let mut n = 0;
+                    loop {
+                        match stream.read(&mut buf[n..]) {
+                            Ok(0) => break,
+                            Ok(read) => {
+                                n += read;
+                                if request_complete(&buf[..n]) {
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&buf[..n]);
+                    let line = text.lines().next().unwrap_or("");
+                    let path = line.split_whitespace().nth(1).unwrap_or("/");
+                    let body = if path.starts_with("/api/events") {
+                        r#"{"items":[],"total":0,"limit":200,"offset":0}"#
+                    } else if path.starts_with("/api/overview") {
+                        r#"{"event_count":0}"#
+                    } else {
+                        "[]"
+                    };
+                    if path.starts_with("/api/events") {
+                        std::thread::sleep(delay);
+                    }
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                }));
+            }
+            for worker in workers {
+                let _ = worker.join();
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), handle)
+    }
+
+    #[test]
+    fn audit_list_and_flat_fetches_wait_past_the_old_three_second_timeout() {
+        let delay = Duration::from_millis(3200);
+        let (base, server) = serve_delayed(delay, 2);
+        let tls = TlsConfig::default();
+        let flat = Filters {
+            grouped: false,
+            ..Filters::default()
+        };
+        let base_flat = base.clone();
+        let tls_flat = tls.clone();
+        let flat_fetch = std::thread::spawn(move || {
+            fetch_events(&base_flat, "tok", &flat, 0, &tls_flat)
+        });
+        let base_grouped = base.clone();
+        let grouped_fetch = std::thread::spawn(move || {
+            fetch_audit_events(&base_grouped, "tok", &Filters::default(), 0, &tls)
+        });
+        let flat = flat_fetch.join().unwrap().unwrap();
+        let grouped = grouped_fetch.join().unwrap().unwrap();
+        assert_eq!(flat.total, 0);
+        assert_eq!(grouped.total, 0);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn snapshot_event_fetch_waits_past_the_old_three_second_timeout() {
+        let delay = Duration::from_millis(3200);
+        let (base, server) = serve_delayed(delay, 8);
+        let tls = TlsConfig::default();
+        let snapshot = fetch_snapshot(&base, "tok", &Filters::default(), 0, &tls).unwrap();
+        assert_eq!(snapshot.events.total, 0);
+        assert_eq!(snapshot.overview.event_count, 0);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn transport_timeouts_are_classified_as_timeout_in_both_request_paths() {
+        let delay = Duration::from_millis(250);
+        let (base, server) = serve_delayed(delay, 2);
+        let tls = TlsConfig::default();
+        let expected = i18n::t_fmt("api.timeout", &[("base", &base)]);
+        let err = send_request(
+            &base,
+            "tok",
+            &tls,
+            "GET",
+            "/api/events?grouped=1",
+            None,
+            Duration::from_millis(80),
+        )
+        .unwrap_err();
+        assert_eq!(err, expected);
+        assert_ne!(err, unreachable_message(&base));
+
+        let agent = tls.agent(Duration::from_millis(80));
+        let (err, status) = request_json::<EventsResponse>(
+            "GET",
+            &agent,
+            &base,
+            "tok",
+            "/api/events?grouped=1",
+        )
+        .unwrap_err();
+        assert_eq!(status, None);
+        assert_eq!(err, FetchError::Other(expected));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn transport_failure_retains_error_text_and_redacts_logged_path() {
+        let tls = TlsConfig::default();
+        let (base, server) = serve_delayed(Duration::from_millis(250), 1);
+        let agent = tls.agent(Duration::from_millis(80));
+        let raw = agent
+            .request(
+                "GET",
+                &format!("{base}/api/events?grouped=1&token=abc123SECRET"),
+            )
+            .call()
+            .unwrap_err();
+        let failure = transport_failure(&base, &raw);
+        assert!(failure.timeout);
+        assert_eq!(failure.message, timeout_message(&base));
+        assert!(!failure.error_text.is_empty());
+        let expected_error = logging::short_error(&logging::redact(&failure.error_text), 300);
+        let log_line =
+            transport_error_log_line("GET", "/api/events?token=abc123SECRET&grouped=1", &failure);
+        assert!(log_line.contains(&expected_error), "{log_line}");
+        assert!(!log_line.contains("api.log_timeout"), "{log_line}");
+        assert!(!log_line.contains("abc123SECRET"), "{log_line}");
+        assert!(
+            log_line.contains("/api/events?token=[redacted]&grouped=1"),
+            "{log_line}"
+        );
+        server.join().unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let base = format!("http://127.0.0.1:{port}");
+        let agent = tls.agent(Duration::from_secs(1));
+        let raw = agent
+            .request("GET", &format!("{base}/api/events?token=abc123SECRET"))
+            .call()
+            .unwrap_err();
+        let failure = transport_failure(&base, &raw);
+        assert!(!failure.timeout);
+        assert_eq!(failure.message, unreachable_message(&base));
+        assert!(!failure.error_text.is_empty());
+        let expected_error = logging::short_error(&logging::redact(&failure.error_text), 300);
+        let log_line = transport_error_log_line("GET", "/api/events?token=abc123SECRET", &failure);
+        assert!(log_line.contains(&expected_error), "{log_line}");
+        assert!(!log_line.contains("abc123SECRET"), "{log_line}");
+    }
+
+    #[test]
+    fn audit_read_timeout_is_twenty_seconds_and_other_timeouts_stay() {
+        assert_eq!(AUDIT_READ_TIMEOUT, Duration::from_secs(20));
+        assert_eq!(EVENT_READ_TIMEOUT, Duration::from_secs(8));
+        assert_eq!(INCIDENT_READ_TIMEOUT, Duration::from_secs(8));
+        assert_eq!(ACTION_TIMEOUT, Duration::from_secs(10));
+    }
+
+    #[test]
+    fn audit_events_response_parses_scan_capped_default_and_true() {
+        let old: AuditEventsResponse = serde_json::from_str(r#"{"items":[],"total":0}"#).unwrap();
+        assert!(!old.scan_capped);
+        let capped: AuditEventsResponse =
+            serde_json::from_str(r#"{"items":[],"total":50,"scan_capped":true}"#).unwrap();
+        assert!(capped.scan_capped);
+        let explicit: AuditEventsResponse =
+            serde_json::from_str(r#"{"items":[],"total":50,"scan_capped":false}"#).unwrap();
+        assert!(!explicit.scan_capped);
+    }
+
+    #[test]
+    fn transport_connection_failure_keeps_the_unreachable_message() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let base = format!("http://127.0.0.1:{port}");
+        let flat = Filters {
+            grouped: false,
+            ..Filters::default()
+        };
+        let err = fetch_events(&base, "tok", &flat, 0, &TlsConfig::default()).unwrap_err();
+        assert_eq!(err, FetchError::Other(unreachable_message(&base)));
     }
 }
 

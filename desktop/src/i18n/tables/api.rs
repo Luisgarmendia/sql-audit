@@ -184,6 +184,10 @@ pub static ES: &[(&str, &str)] = &[
         "El plano de control no está accesible en {base} — en este host inicia el servicio: sc start SqlAuditPlatformControl",
     ),
     (
+        "api.timeout",
+        "El plano de control no respondió a tiempo en {base}",
+    ),
+    (
         "api.http_error",
         "El plano de control devolvió HTTP {code} para {path}",
     ),
@@ -217,6 +221,10 @@ pub static ES: &[(&str, &str)] = &[
     (
         "api.log_offline",
         "API {method} {path} -> sin conexión: {error}",
+    ),
+    (
+        "api.log_timeout",
+        "API {method} {path} -> tiempo de espera agotado: {error}",
     ),
     (
         "api.log_http_status",
@@ -527,6 +535,10 @@ pub static EN: &[(&str, &str)] = &[
         "The control plane is not reachable at {base} — on this host start the service: sc start SqlAuditPlatformControl",
     ),
     (
+        "api.timeout",
+        "The control plane did not respond in time at {base}",
+    ),
+    (
         "api.http_error",
         "The control plane returned HTTP {code} for {path}",
     ),
@@ -560,6 +572,10 @@ pub static EN: &[(&str, &str)] = &[
     (
         "api.log_offline",
         "API {method} {path} -> offline: {error}",
+    ),
+    (
+        "api.log_timeout",
+        "API {method} {path} -> timeout: {error}",
     ),
     (
         "api.log_http_status",
