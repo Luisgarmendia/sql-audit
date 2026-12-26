@@ -53,6 +53,8 @@ pub enum FieldId {
     Report(usize),
     /// Comment field of the decision form.
     ReportComment,
+    /// Scheduled report form: name, user pattern or time.
+    ReportSchedule(usize),
     /// Field of the recommended-alarm activation panel.
     Template(usize),
     /// Timeline view: account and client host/IP inputs.

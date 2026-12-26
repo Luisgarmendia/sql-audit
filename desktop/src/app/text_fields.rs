@@ -191,6 +191,32 @@ macro_rules! field_slot {
                 };
                 (&$($m)? form.comment, &$($m)? form.comment_edit, opts)
             }),
+            FieldId::ReportSchedule(index) => $this
+                .reports
+                .schedules
+                .form
+                .$as()
+                .and_then(|form| match index {
+                    report_schedules_model::NAME_FIELD => Some((
+                        &$($m)? form.name,
+                        &$($m)? form.name_edit,
+                        EditOpts {
+                            max_chars: Some(crate::api::REPORT_SCHEDULE_NAME_MAX),
+                            ..EditOpts::default()
+                        },
+                    )),
+                    report_schedules_model::PRINCIPAL_FIELD => Some((
+                        &$($m)? form.principal,
+                        &$($m)? form.principal_edit,
+                        EditOpts::default(),
+                    )),
+                    report_schedules_model::TIME_FIELD => Some((
+                        &$($m)? form.time_of_day,
+                        &$($m)? form.time_edit,
+                        EditOpts::default(),
+                    )),
+                    _ => None,
+                }),
             FieldId::TimelinePrincipal => Some((
                 &$($m)? $this.timeline.principal,
                 &$($m)? $this.timeline.principal_edit,
@@ -421,6 +447,13 @@ impl ControlPlane {
             return Some(FieldId::Retention);
         }
         if self.view == View::Reports {
+            if self.reports.show_schedules {
+                return self
+                    .reports
+                    .schedules
+                    .focused_slot()
+                    .map(FieldId::ReportSchedule);
+            }
             if let Some(form) = &self.reports.decision_form {
                 if form.active == reports_view::DecisionField::Comment {
                     return Some(FieldId::ReportComment);
@@ -647,6 +680,7 @@ impl ControlPlane {
                     form.error = None;
                 }
             }
+            FieldId::ReportSchedule(index) => self.report_schedule_edited(index),
             FieldId::TimelinePrincipal | FieldId::TimelineHost => {}
             FieldId::NoiseValueFilter => self.noise.value_filter_changed(),
             FieldId::Maintenance(index) => self.maintenance_edited(index),

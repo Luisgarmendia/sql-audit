@@ -538,6 +538,9 @@ pub(super) struct ReportsState {
     pub(super) loading: bool,
     pub(super) error: Option<String>,
     pub(super) generation: u64,
+    /// Whether the "Programados" panel replaces the report tabs' content.
+    pub(super) show_schedules: bool,
+    pub(super) schedules: super::report_schedules_model::ReportSchedulesState,
 }
 
 impl ReportsState {
@@ -582,6 +585,8 @@ impl ReportsState {
             loading: false,
             error: None,
             generation: 0,
+            show_schedules: false,
+            schedules: super::report_schedules_model::ReportSchedulesState::default(),
         }
     }
 
@@ -1519,6 +1524,11 @@ impl ControlPlane {
     }
 
     fn set_report_tab(&mut self, tab: ReportTab, cx: &mut Context<Self>) {
+        if self.reports.show_schedules {
+            self.reports.show_schedules = false;
+            self.reports.schedules.leave();
+            self.dropdown.close();
+        }
         if self.reports.tab == tab {
             cx.notify();
             return;
@@ -1948,6 +1958,9 @@ impl ControlPlane {
         if primary || alt {
             return false;
         }
+        if self.reports.show_schedules {
+            return self.report_schedules_key(event, cx);
+        }
         if self.reports.decision_form.is_some() {
             return self.decision_form_key(pressed, cx);
         }
@@ -1982,7 +1995,13 @@ impl ControlPlane {
                 self.reports.focused = Some(FIELD_PRINCIPAL);
                 cx.notify();
             }
-            "tab" => self.set_report_tab(self.reports.tab.next(), cx),
+            "tab" => {
+                if self.reports.tab == ReportTab::Decisions {
+                    self.show_report_schedules(cx);
+                } else {
+                    self.set_report_tab(self.reports.tab.next(), cx);
+                }
+            }
             "t" => self.set_report_range(self.reports.range.next(), cx),
             "i" => self.toggle_picker(Picker::ReportInstance, cx),
             "/" => {
@@ -2075,50 +2094,71 @@ impl ControlPlane {
 
 impl ControlPlane {
     pub(super) fn render_reports(&self, _now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
-        let header = view_header(
-            i18n::t("reports_view.title"),
-            i18n::t_fmt(
-                "reports_view.header_subtitle",
-                &[
-                    ("range", self.reports.range.label()),
-                    (
-                        "instance",
-                        self.reports
-                            .instance
-                            .as_deref()
-                            .unwrap_or_else(|| i18n::t("reports_view.all_instances_short")),
-                    ),
-                    ("tab", self.reports.tab.label()),
-                ],
-            ),
-            i18n::t("reports_view.hint"),
-        );
-        let content = match self.reports.tab {
-            ReportTab::User => self.render_principal_tab(cx),
-            ReportTab::Instance => self.render_instance_tab(cx),
-            ReportTab::Risk => self.render_risk_tab(cx),
-            ReportTab::Trends => self.render_trends_tab(),
-            ReportTab::Decisions => self.render_decisions_tab(cx),
+        let show_schedules = self.reports.show_schedules;
+        let header = if show_schedules {
+            view_header(
+                i18n::t("reports_view.title"),
+                i18n::t_fmt(
+                    "reports_view.header_subtitle_schedules",
+                    &[("zone", &format::zone_label())],
+                ),
+                i18n::t("reports_view.hint_schedules"),
+            )
+        } else {
+            view_header(
+                i18n::t("reports_view.title"),
+                i18n::t_fmt(
+                    "reports_view.header_subtitle",
+                    &[
+                        ("range", self.reports.range.label()),
+                        (
+                            "instance",
+                            self.reports
+                                .instance
+                                .as_deref()
+                                .unwrap_or_else(|| i18n::t("reports_view.all_instances_short")),
+                        ),
+                        ("tab", self.reports.tab.label()),
+                    ],
+                ),
+                i18n::t("reports_view.hint"),
+            )
         };
-        div()
+        let content = if show_schedules {
+            self.report_body(self.render_report_schedules_content(cx))
+        } else {
+            match self.reports.tab {
+                ReportTab::User => self.render_principal_tab(cx),
+                ReportTab::Instance => self.render_instance_tab(cx),
+                ReportTab::Risk => self.render_risk_tab(cx),
+                ReportTab::Trends => self.render_trends_tab(),
+                ReportTab::Decisions => self.render_decisions_tab(cx),
+            }
+        };
+        let mut root = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .child(header)
-            .child(self.render_range_bar(cx))
-            .child(self.render_report_tabs(cx))
-            .children(self.render_period())
-            .children(self.render_export_row(cx))
-            .children(self.reports.error.as_ref().map(|error| {
-                div()
-                    .py(px(4.0))
-                    .text_size(px(10.5))
-                    .text_color(rgb(theme().danger))
-                    .child(error.clone())
-            }))
-            .child(content)
+            .child(header);
+        if !show_schedules {
+            root = root.child(self.render_range_bar(cx));
+        }
+        root = root.child(self.render_report_tabs(cx));
+        if !show_schedules {
+            root = root
+                .children(self.render_period())
+                .children(self.render_export_row(cx))
+                .children(self.reports.error.as_ref().map(|error| {
+                    div()
+                        .py(px(4.0))
+                        .text_size(px(10.5))
+                        .text_color(rgb(theme().danger))
+                        .child(error.clone())
+                }));
+        }
+        root.child(content)
     }
 
     /// A text field of the view in the console's input box; a click anywhere on
@@ -2314,7 +2354,7 @@ impl ControlPlane {
             .border_b_1()
             .border_color(rgb(theme().line));
         for tab in ReportTab::ALL {
-            let active = self.reports.tab == tab;
+            let active = !self.reports.show_schedules && self.reports.tab == tab;
             row = row.child(
                 div()
                     .id(SharedString::from(format!("report-tab-{:?}", tab)))
@@ -2335,7 +2375,26 @@ impl ControlPlane {
                     .on_click(cx.listener(move |this, _, _, cx| this.set_report_tab(tab, cx))),
             );
         }
-        row
+        let active = self.reports.show_schedules;
+        row.child(
+            div()
+                .id("report-tab-schedules")
+                .flex_none()
+                .px(px(8.0))
+                .py(px(5.0))
+                .cursor_pointer()
+                .text_size(px(11.0))
+                .border_b_2()
+                .border_color(if active {
+                    rgb(theme().sel_bar)
+                } else {
+                    rgb(theme().bg2)
+                })
+                .text_color(rgb(if active { theme().text } else { theme().muted }))
+                .hover(|style| style.text_color(rgb(theme().text)))
+                .child(i18n::t("reports_view.tab_schedules"))
+                .on_click(cx.listener(|this, _, _, cx| this.show_report_schedules(cx))),
+        )
     }
 
     fn render_export_row(&self, cx: &mut Context<Self>) -> Option<Div> {

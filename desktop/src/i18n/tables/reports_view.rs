@@ -30,6 +30,15 @@ pub static ES: &[(&str, &str)] = &[
     ("reports_view.tab_risk", "Actividad para revisar"),
     ("reports_view.tab_trends", "Tendencias"),
     ("reports_view.tab_decisions", "Decisiones"),
+    ("reports_view.tab_schedules", "Programados"),
+    (
+        "reports_view.header_subtitle_schedules",
+        "Programados · zona {zone}",
+    ),
+    (
+        "reports_view.hint_schedules",
+        "r actualizar · Esc cerrar formulario o confirmación",
+    ),
     ("reports_view.preset_bruteforce", "Fuerza bruta con éxito"),
     ("reports_view.preset_offhours", "Permisos fuera de horario"),
     ("reports_view.preset_ddl_non_dba", "DDL de no DBA"),
@@ -318,6 +327,15 @@ pub static EN: &[(&str, &str)] = &[
     ("reports_view.tab_risk", "Activity to review"),
     ("reports_view.tab_trends", "Trends"),
     ("reports_view.tab_decisions", "Decisions"),
+    ("reports_view.tab_schedules", "Scheduled"),
+    (
+        "reports_view.header_subtitle_schedules",
+        "Scheduled · zone {zone}",
+    ),
+    (
+        "reports_view.hint_schedules",
+        "r refresh · Esc closes the form or confirmation",
+    ),
     ("reports_view.preset_bruteforce", "Successful brute force"),
     ("reports_view.preset_offhours", "Off-hours permissions"),
     ("reports_view.preset_ddl_non_dba", "Non-DBA DDL"),

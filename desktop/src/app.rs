@@ -55,6 +55,8 @@ mod noise_view;
 mod notes_view;
 mod recommended_view;
 mod remote_view;
+mod report_schedules_model;
+mod report_schedules_view;
 mod reports_view;
 mod scripts_view;
 pub mod sidebar;
@@ -319,6 +321,13 @@ enum Picker {
     TimelineInstance,
     IntegrityInstance,
     MaintenanceInstance,
+    ReportScheduleKind,
+    ReportScheduleInstance,
+    ReportSchedulePreset,
+    ReportScheduleRange,
+    ReportScheduleCadence,
+    ReportScheduleWeekday,
+    ReportScheduleFormat,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -342,6 +351,13 @@ enum PickerValue {
     TimelineInstance(Option<String>),
     IntegrityInstance(Option<String>),
     MaintenanceInstance(Option<String>),
+    ReportScheduleKind(String),
+    ReportScheduleInstance(Option<String>),
+    ReportSchedulePreset(String),
+    ReportScheduleRange(String),
+    ReportScheduleCadence(String),
+    ReportScheduleWeekday(String),
+    ReportScheduleFormat(String),
 }
 
 #[derive(Clone, Debug)]
@@ -384,6 +400,13 @@ fn picker_id(picker: Picker) -> String {
         Picker::TimelineInstance => "timeline-instance".to_string(),
         Picker::IntegrityInstance => "integrity-instance".to_string(),
         Picker::MaintenanceInstance => "maintenance-instance".to_string(),
+        Picker::ReportScheduleKind => "report-schedule-kind".to_string(),
+        Picker::ReportScheduleInstance => "report-schedule-instance".to_string(),
+        Picker::ReportSchedulePreset => "report-schedule-preset".to_string(),
+        Picker::ReportScheduleRange => "report-schedule-range".to_string(),
+        Picker::ReportScheduleCadence => "report-schedule-cadence".to_string(),
+        Picker::ReportScheduleWeekday => "report-schedule-weekday".to_string(),
+        Picker::ReportScheduleFormat => "report-schedule-format".to_string(),
     }
 }
 
@@ -1804,6 +1827,9 @@ enum PendingSave {
         generation: u64,
     },
     IncidentEvidence {
+        bytes: Vec<u8>,
+    },
+    ReportScheduleDownload {
         bytes: Vec<u8>,
     },
 }
@@ -3899,6 +3925,7 @@ impl ControlPlane {
                 // Drop an in-flight report answer and the field focus.
                 self.reports.generation = self.reports.generation.wrapping_add(1);
                 self.reports.focused = None;
+                self.reports.schedules.leave();
             }
             self.zone.close();
             if view == View::Settings {
@@ -3950,6 +3977,8 @@ impl ControlPlane {
             }
             if view == View::Reports {
                 self.refresh_reports(cx);
+                self.refresh_report_schedules(cx);
+                self.refresh_report_schedule_channels(cx);
             }
             if view == View::Integridad {
                 self.refresh_integrity(cx);
@@ -4104,6 +4133,92 @@ impl ControlPlane {
                     })
                     .collect()
             }
+            Picker::ReportScheduleKind => report_schedules_model::KINDS
+                .iter()
+                .map(|kind| PickerOption {
+                    value: PickerValue::ReportScheduleKind((*kind).to_string()),
+                    label: report_schedules_model::kind_label(kind),
+                })
+                .collect(),
+            Picker::ReportScheduleInstance => {
+                let instances = self
+                    .snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.instances.as_slice())
+                    .unwrap_or(&[]);
+                let current = self
+                    .reports
+                    .schedules
+                    .form
+                    .as_ref()
+                    .map(|form| form.instance_id.as_str())
+                    .unwrap_or("");
+                report_schedules_model::instance_choices(current, instances)
+                    .into_iter()
+                    .map(|(value, label)| PickerOption {
+                        value: PickerValue::ReportScheduleInstance(value),
+                        label,
+                    })
+                    .collect()
+            }
+            Picker::ReportSchedulePreset => {
+                let current = self
+                    .reports
+                    .schedules
+                    .form
+                    .as_ref()
+                    .map(|form| form.preset.clone())
+                    .unwrap_or_default();
+                let mut options = vec![PickerOption {
+                    value: PickerValue::ReportSchedulePreset(String::new()),
+                    label: i18n::t("report_schedules.fPresetDefault").to_string(),
+                }];
+                for preset in report_schedules_model::PRESETS {
+                    options.push(PickerOption {
+                        value: PickerValue::ReportSchedulePreset(preset.key().to_string()),
+                        label: preset.label().to_string(),
+                    });
+                }
+                if !current.trim().is_empty()
+                    && !report_schedules_model::PRESETS
+                        .iter()
+                        .any(|preset| preset.key() == current.trim())
+                {
+                    options.push(PickerOption {
+                        value: PickerValue::ReportSchedulePreset(current.clone()),
+                        label: current,
+                    });
+                }
+                options
+            }
+            Picker::ReportScheduleRange => report_schedules_model::RANGES
+                .iter()
+                .map(|range| PickerOption {
+                    value: PickerValue::ReportScheduleRange((*range).to_string()),
+                    label: report_schedules_model::range_label(range),
+                })
+                .collect(),
+            Picker::ReportScheduleCadence => report_schedules_model::CADENCES
+                .iter()
+                .map(|cadence| PickerOption {
+                    value: PickerValue::ReportScheduleCadence((*cadence).to_string()),
+                    label: report_schedules_model::cadence_label(cadence),
+                })
+                .collect(),
+            Picker::ReportScheduleWeekday => report_schedules_model::WEEKDAYS
+                .iter()
+                .map(|day| PickerOption {
+                    value: PickerValue::ReportScheduleWeekday(day.to_string()),
+                    label: report_schedules_model::weekday_label(*day),
+                })
+                .collect(),
+            Picker::ReportScheduleFormat => report_schedules_model::FORMATS
+                .iter()
+                .map(|format| PickerOption {
+                    value: PickerValue::ReportScheduleFormat((*format).to_string()),
+                    label: report_schedules_model::format_label(format),
+                })
+                .collect(),
         }
     }
 
@@ -4217,6 +4332,63 @@ impl ControlPlane {
                     .as_ref()
                     .and_then(|form| form.instance_id.clone()),
             ),
+            Picker::ReportScheduleKind => PickerValue::ReportScheduleKind(
+                self.reports
+                    .schedules
+                    .form
+                    .as_ref()
+                    .map(|form| form.kind.clone())
+                    .unwrap_or_default(),
+            ),
+            Picker::ReportScheduleInstance => PickerValue::ReportScheduleInstance(
+                self.reports
+                    .schedules
+                    .form
+                    .as_ref()
+                    .map(|form| form.instance_id.trim())
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string),
+            ),
+            Picker::ReportSchedulePreset => PickerValue::ReportSchedulePreset(
+                self.reports
+                    .schedules
+                    .form
+                    .as_ref()
+                    .map(|form| form.preset.clone())
+                    .unwrap_or_default(),
+            ),
+            Picker::ReportScheduleRange => PickerValue::ReportScheduleRange(
+                self.reports
+                    .schedules
+                    .form
+                    .as_ref()
+                    .map(|form| form.range.clone())
+                    .unwrap_or_default(),
+            ),
+            Picker::ReportScheduleCadence => PickerValue::ReportScheduleCadence(
+                self.reports
+                    .schedules
+                    .form
+                    .as_ref()
+                    .map(|form| form.cadence.clone())
+                    .unwrap_or_default(),
+            ),
+            Picker::ReportScheduleWeekday => PickerValue::ReportScheduleWeekday(
+                self.reports
+                    .schedules
+                    .form
+                    .as_ref()
+                    .map(|form| form.weekday.clone())
+                    .unwrap_or_default(),
+            ),
+            Picker::ReportScheduleFormat => PickerValue::ReportScheduleFormat(
+                self.reports
+                    .schedules
+                    .form
+                    .as_ref()
+                    .map(|form| form.format.clone())
+                    .unwrap_or_default(),
+            ),
         }
     }
 
@@ -4232,6 +4404,18 @@ impl ControlPlane {
             };
             form.active = maintenance_model::FormField::Instance;
             self.maintenance.focused = true;
+        }
+        if matches!(
+            picker,
+            Picker::ReportScheduleKind
+                | Picker::ReportScheduleInstance
+                | Picker::ReportSchedulePreset
+                | Picker::ReportScheduleRange
+                | Picker::ReportScheduleCadence
+                | Picker::ReportScheduleWeekday
+                | Picker::ReportScheduleFormat
+        ) {
+            self.reports.schedules.set_focused_field(None);
         }
         let options = self.picker_options(picker);
         let current = self.picker_current_value(picker);
@@ -4429,6 +4613,47 @@ impl ControlPlane {
             }
             (Picker::MaintenanceInstance, PickerValue::MaintenanceInstance(instance)) => {
                 self.set_maintenance_instance(instance, cx);
+                return;
+            }
+            (Picker::ReportScheduleKind, PickerValue::ReportScheduleKind(value)) => {
+                self.edit_report_schedule_form(|form| form.kind = value, cx);
+                return;
+            }
+            (Picker::ReportScheduleInstance, PickerValue::ReportScheduleInstance(value)) => {
+                self.edit_report_schedule_form(
+                    |form| form.instance_id = value.unwrap_or_default(),
+                    cx,
+                );
+                return;
+            }
+            (Picker::ReportSchedulePreset, PickerValue::ReportSchedulePreset(value)) => {
+                self.edit_report_schedule_form(|form| form.preset = value, cx);
+                return;
+            }
+            (Picker::ReportScheduleRange, PickerValue::ReportScheduleRange(value)) => {
+                self.edit_report_schedule_form(|form| form.range = value, cx);
+                return;
+            }
+            (Picker::ReportScheduleCadence, PickerValue::ReportScheduleCadence(value)) => {
+                self.edit_report_schedule_form(
+                    |form| {
+                        form.cadence = value;
+                        if form.cadence == "weekly"
+                            && report_schedules_model::parse_weekday(&form.weekday).is_none()
+                        {
+                            form.weekday = "0".to_string();
+                        }
+                    },
+                    cx,
+                );
+                return;
+            }
+            (Picker::ReportScheduleWeekday, PickerValue::ReportScheduleWeekday(value)) => {
+                self.edit_report_schedule_form(|form| form.weekday = value, cx);
+                return;
+            }
+            (Picker::ReportScheduleFormat, PickerValue::ReportScheduleFormat(value)) => {
+                self.edit_report_schedule_form(|form| form.format = value, cx);
                 return;
             }
             _ => {
@@ -5691,6 +5916,12 @@ impl ControlPlane {
                                     cx,
                                 );
                             }
+                            PendingSave::ReportScheduleDownload { .. } => {
+                                this.reports.schedules.action_error = Some(format!(
+                                    "{}: {open_error}",
+                                    i18n::t("report_schedules.downloadFailed")
+                                ));
+                            }
                             _ => this.set_notice(open_error, theme().danger, cx),
                         }
                     }
@@ -5742,6 +5973,9 @@ impl ControlPlane {
             }
             PendingSave::IncidentEvidence { bytes } => {
                 self.start_incident_evidence_save(bytes, path, cx);
+            }
+            PendingSave::ReportScheduleDownload { bytes } => {
+                self.start_report_schedule_save(bytes, path, cx);
             }
         }
     }

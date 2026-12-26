@@ -11051,3 +11051,485 @@ mod evidence_api_tests {
         assert_eq!(server.join().unwrap().len(), 1);
     }
 }
+
+// ---- scheduled reports ---------------------------------------------------
+
+pub const REPORT_SCHEDULES_PATH: &str = "/api/report-schedules";
+pub const NOTIFICATION_CHANNELS_PATH: &str = "/api/notification-channels";
+pub const REPORT_SCHEDULE_NAME_MAX: usize = 200;
+pub const REPORT_SCHEDULE_CHANNELS_MAX: usize = 50;
+
+/// One scheduled report of `/api/report-schedules` and its last run state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ReportSchedule {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub name: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub kind: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub instance_id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub range: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub cadence: String,
+    #[serde(default)]
+    pub weekday: Option<i64>,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub time_of_day: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub format: String,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub channel_ids: Vec<String>,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub last_run_at: Option<String>,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub last_status: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub last_file: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub principal: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub preset: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub created_at: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub created_by: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub updated_at: String,
+}
+
+/// A notification channel offered by the schedule form.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct NotificationChannel {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub name: String,
+    #[serde(default, rename = "type", deserialize_with = "null_as_empty_string")]
+    pub kind: String,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+pub fn report_schedules_path() -> &'static str {
+    REPORT_SCHEDULES_PATH
+}
+
+pub fn report_schedule_path(id: &str) -> String {
+    format!("{}/{}", REPORT_SCHEDULES_PATH, encode_query_value(id))
+}
+
+pub fn report_schedule_latest_path(id: &str) -> String {
+    format!("{}/latest", report_schedule_path(id))
+}
+
+/// Suggested file name when the download has no usable `Content-Disposition`:
+/// `report-<id>.<format>` with `bin` when the format is absent.
+pub fn report_schedule_fallback_filename(id: &str, format: &str) -> String {
+    let id = safe_file_component(id.trim());
+    let format = format.trim();
+    let extension = if format.is_empty() {
+        "bin".to_string()
+    } else {
+        safe_file_component(format)
+    };
+    format!("report-{id}.{extension}")
+}
+
+/// File name of a latest-report download: the server's `Content-Disposition`
+/// when it carries a safe file name, otherwise the local fallback.
+pub fn report_schedule_download_filename(
+    disposition: Option<&str>,
+    id: &str,
+    format: &str,
+) -> String {
+    disposition
+        .and_then(crate::backup::filename_from_disposition)
+        .unwrap_or_else(|| report_schedule_fallback_filename(id, format))
+}
+
+fn parse_report_schedule(body: &[u8]) -> Result<ReportSchedule, String> {
+    serde_json::from_slice(body)
+        .map_err(|err| i18n::t_fmt("api.invalid_response", &[("err", &err.to_string())]))
+}
+
+/// `GET /api/report-schedules` (viewer readable).
+pub fn fetch_report_schedules(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+) -> Result<Vec<ReportSchedule>, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    let rows: Option<Vec<ReportSchedule>> =
+        get_json(&agent, base, token, report_schedules_path())?;
+    Ok(rows.unwrap_or_default())
+}
+
+/// `POST /api/report-schedules` (admin only).
+pub fn create_report_schedule(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    body: &Value,
+) -> Result<ReportSchedule, String> {
+    let bytes = send_request(
+        base,
+        token,
+        tls,
+        "POST",
+        report_schedules_path(),
+        Some(body),
+        ACTION_TIMEOUT,
+    )?;
+    parse_report_schedule(&bytes)
+}
+
+/// `PUT /api/report-schedules/{id}` (admin only).
+pub fn update_report_schedule(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+    body: &Value,
+) -> Result<ReportSchedule, String> {
+    let path = report_schedule_path(id);
+    let bytes = send_request(
+        base,
+        token,
+        tls,
+        "PUT",
+        &path,
+        Some(body),
+        ACTION_TIMEOUT,
+    )?;
+    parse_report_schedule(&bytes)
+}
+
+/// `DELETE /api/report-schedules/{id}` (admin only).
+pub fn delete_report_schedule(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+) -> Result<(), String> {
+    let path = report_schedule_path(id);
+    send_action(base, token, tls, "DELETE", &path, None)
+}
+
+/// `GET /api/notification-channels` (admin only): choices of the schedule form.
+pub fn fetch_notification_channels(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+) -> Result<Vec<NotificationChannel>, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    let rows: Option<Vec<NotificationChannel>> =
+        get_json(&agent, base, token, NOTIFICATION_CHANNELS_PATH)?;
+    Ok(rows.unwrap_or_default())
+}
+
+/// Latest generated report bytes plus the suggested file name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportScheduleDownload {
+    pub bytes: Vec<u8>,
+    pub filename: String,
+}
+
+/// `GET /api/report-schedules/{id}/latest` (viewer readable).
+pub fn fetch_report_schedule_latest(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+    format: &str,
+) -> Result<ReportScheduleDownload, String> {
+    let path = report_schedule_latest_path(id);
+    let response = send_request_full(
+        base,
+        token,
+        tls,
+        "GET",
+        &path,
+        None,
+        Duration::from_secs(120),
+    )
+    .map_err(String::from)?;
+    Ok(ReportScheduleDownload {
+        bytes: response.bytes,
+        filename: report_schedule_download_filename(response.disposition.as_deref(), id, format),
+    })
+}
+
+#[cfg(test)]
+mod report_schedule_api_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    fn request_complete(request: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(request);
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+            return false;
+        };
+        let length = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())?
+            })
+            .unwrap_or(0);
+        body.len() >= length
+    }
+
+    fn serve(
+        answers: Vec<(u16, Option<&'static str>, &'static str)>,
+    ) -> (String, std::thread::JoinHandle<Vec<(String, String)>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (code, disposition, body) in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut buf = [0u8; 4096];
+                let mut n = stream.read(&mut buf).unwrap();
+                while !request_complete(&buf[..n]) {
+                    let more = stream.read(&mut buf[n..]).unwrap();
+                    if more == 0 {
+                        break;
+                    }
+                    n += more;
+                }
+                let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                let head = text.split("\r\n\r\n").next().unwrap_or("");
+                let line = head.lines().next().unwrap_or("").to_string();
+                let sent_body = text
+                    .split_once("\r\n\r\n")
+                    .map(|(_, body)| body.to_string())
+                    .unwrap_or_default();
+                seen.push((line, sent_body));
+                let disposition = disposition
+                    .map(|value| format!("Content-Disposition: {value}\r\n"))
+                    .unwrap_or_default();
+                let response = format!(
+                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\n{disposition}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+            seen
+        });
+        (format!("http://127.0.0.1:{port}"), handle)
+    }
+
+    #[test]
+    fn paths_and_fallback_filenames_match_contract() {
+        assert_eq!(REPORT_SCHEDULES_PATH, "/api/report-schedules");
+        assert_eq!(NOTIFICATION_CHANNELS_PATH, "/api/notification-channels");
+        assert_eq!(report_schedules_path(), "/api/report-schedules");
+        assert_eq!(report_schedule_path("s/1"), "/api/report-schedules/s%2F1");
+        assert_eq!(report_schedule_path("a b"), "/api/report-schedules/a%20b");
+        assert_eq!(
+            report_schedule_latest_path("s/1"),
+            "/api/report-schedules/s%2F1/latest"
+        );
+        assert_eq!(
+            report_schedule_fallback_filename("s1", "csv"),
+            "report-s1.csv"
+        );
+        assert_eq!(
+            report_schedule_fallback_filename("s1", "pdf"),
+            "report-s1.pdf"
+        );
+        assert_eq!(
+            report_schedule_fallback_filename("s1", ""),
+            "report-s1.bin"
+        );
+        assert_eq!(
+            report_schedule_download_filename(
+                Some("attachment; filename=\"report-2026.csv\""),
+                "s1",
+                "csv"
+            ),
+            "report-2026.csv"
+        );
+        assert_eq!(
+            report_schedule_download_filename(Some("attachment"), "s1", "pdf"),
+            "report-s1.pdf"
+        );
+        assert_eq!(
+            report_schedule_download_filename(None, "s1", ""),
+            "report-s1.bin"
+        );
+    }
+
+    #[test]
+    fn schedule_and_channel_structs_tolerate_missing_and_null_fields() {
+        let rows: Vec<ReportSchedule> = serde_json::from_str(
+            r#"[{"id":"s1","name":"Daily","kind":"instance","instance_id":null,
+                 "range":"24h","cadence":"weekly","weekday":1,"time_of_day":"08:00",
+                 "format":"csv","channel_ids":null,"enabled":true,"last_run_at":null,
+                 "last_status":null,"last_file":null,"principal":null,"preset":null,
+                 "created_at":null,"created_by":null,"updated_at":null},
+                {"id":"s2"}]"#,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].weekday, Some(1));
+        assert!(rows[0].channel_ids.is_empty());
+        assert_eq!(rows[0].last_run_at, None);
+        assert_eq!(rows[0].last_status, "");
+        assert_eq!(rows[0].last_file, "");
+        assert_eq!(rows[0].instance_id, "");
+        assert!(rows[0].enabled);
+        assert_eq!(
+            rows[1],
+            ReportSchedule {
+                id: "s2".into(),
+                ..ReportSchedule::default()
+            }
+        );
+
+        let channels: Vec<NotificationChannel> = serde_json::from_str(
+            r#"[{"id":"c1","name":"Ops","type":"slack","enabled":true},
+                {"id":"c2","name":null,"type":null,"enabled":false},
+                {"id":"c3"}]"#,
+        )
+        .unwrap();
+        assert_eq!(channels[0].name, "Ops");
+        assert_eq!(channels[0].kind, "slack");
+        assert_eq!(channels[0].enabled, Some(true));
+        assert_eq!(channels[1].name, "");
+        assert_eq!(channels[1].enabled, Some(false));
+        assert_eq!(channels[2], NotificationChannel { id: "c3".into(), ..Default::default() });
+    }
+
+    #[test]
+    fn schedule_requests_send_expected_verbs_paths_and_bodies() {
+        const ONE: &str = r#"{"id":"s1","name":"Daily","kind":"instance","instance_id":"i1","range":"24h","cadence":"daily","weekday":null,"time_of_day":"08:00","format":"csv","channel_ids":["c1"],"enabled":true,"last_run_at":null,"last_status":"","last_file":"","principal":"","preset":"","created_at":"2026-05-01T00:00:00Z","created_by":"ana","updated_at":"2026-05-01T00:00:00Z"}"#;
+        const LIST: &str = r#"[{"id":"s1","name":"Daily","kind":"instance","instance_id":"i1","range":"24h","cadence":"daily","weekday":null,"time_of_day":"08:00","format":"csv","channel_ids":["c1"],"enabled":true,"last_run_at":null,"last_status":"","last_file":"","principal":"","preset":"","created_at":"2026-05-01T00:00:00Z","created_by":"ana","updated_at":"2026-05-01T00:00:00Z"}]"#;
+        let (base, server) = serve(vec![
+            (200, None, LIST),
+            (201, None, ONE),
+            (200, None, ONE),
+            (204, None, ""),
+            (
+                200,
+                None,
+                r#"[{"id":"c1","name":"Ops","type":"slack","enabled":true},{"id":"c2","name":"Mail","type":"email","enabled":false}]"#,
+            ),
+        ]);
+        let tls = TlsConfig::default();
+        let list = fetch_report_schedules(&base, "tok", &tls).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "Daily");
+        let body = serde_json::json!({"name":"Daily","kind":"instance","channel_ids":["c1"]});
+        let created = create_report_schedule(&base, "tok", &tls, &body).unwrap();
+        assert_eq!(created.id, "s1");
+        let updated = update_report_schedule(&base, "tok", &tls, "s/1", &body).unwrap();
+        assert_eq!(updated.id, "s1");
+        delete_report_schedule(&base, "tok", &tls, "s/1").unwrap();
+        let channels = fetch_notification_channels(&base, "tok", &tls).unwrap();
+        assert_eq!(channels.len(), 2);
+        assert_eq!(channels[0].name, "Ops");
+        assert_eq!(channels[1].enabled, Some(false));
+        let seen = server.join().unwrap();
+        assert_eq!(
+            seen.iter().map(|(line, _)| line.as_str()).collect::<Vec<_>>(),
+            vec![
+                "GET /api/report-schedules HTTP/1.1",
+                "POST /api/report-schedules HTTP/1.1",
+                "PUT /api/report-schedules/s%2F1 HTTP/1.1",
+                "DELETE /api/report-schedules/s%2F1 HTTP/1.1",
+                "GET /api/notification-channels HTTP/1.1",
+            ]
+        );
+        let sent: Value = serde_json::from_str(&seen[1].1).unwrap();
+        assert_eq!(sent, body);
+        let updated_sent: Value = serde_json::from_str(&seen[2].1).unwrap();
+        assert_eq!(updated_sent, body);
+        assert_eq!(seen[3].1, "");
+    }
+
+    #[test]
+    fn schedule_latest_download_reads_bytes_filename_and_maps_errors() {
+        let tls = TlsConfig::default();
+        let (base, server) = serve(vec![
+            (
+                200,
+                Some("attachment; filename=\"Daily-report.csv\""),
+                "a,b\n1,2\n",
+            ),
+            (200, None, "PK"),
+            (401, None, r#"{"error":"unauthorized"}"#),
+            (403, None, r#"{"error":"forbidden"}"#),
+            (404, None, r#"{"error":"generated report file not found"}"#),
+        ]);
+        let download = fetch_report_schedule_latest(&base, "tok", &tls, "s1", "csv").unwrap();
+        assert_eq!(download.bytes, b"a,b\n1,2\n");
+        assert_eq!(download.filename, "Daily-report.csv");
+
+        let fallback = fetch_report_schedule_latest(&base, "tok", &tls, "s1", "pdf").unwrap();
+        assert_eq!(fallback.bytes, b"PK");
+        assert_eq!(fallback.filename, "report-s1.pdf");
+
+        let unauthorized =
+            fetch_report_schedule_latest(&base, "tok", &tls, "s1", "csv").unwrap_err();
+        assert_eq!(unauthorized, unauthorized_message());
+        let forbidden =
+            fetch_report_schedule_latest(&base, "tok", &tls, "s1", "csv").unwrap_err();
+        assert_eq!(forbidden, crate::auth::viewer_hint());
+        let missing =
+            fetch_report_schedule_latest(&base, "tok", &tls, "s1", "csv").unwrap_err();
+        assert!(missing.contains("generated report file not found"), "{missing}");
+        let seen = server.join().unwrap();
+        assert_eq!(
+            seen.iter().map(|(line, _)| line.as_str()).collect::<Vec<_>>(),
+            vec![
+                "GET /api/report-schedules/s1/latest HTTP/1.1",
+                "GET /api/report-schedules/s1/latest HTTP/1.1",
+                "GET /api/report-schedules/s1/latest HTTP/1.1",
+                "GET /api/report-schedules/s1/latest HTTP/1.1",
+                "GET /api/report-schedules/s1/latest HTTP/1.1",
+            ]
+        );
+    }
+
+    #[test]
+    fn schedule_errors_map_unauthorized_forbidden_and_server_details() {
+        let tls = TlsConfig::default();
+        let (base, server) = serve(vec![(401, None, r#"{"error":"unauthorized"}"#)]);
+        let err = fetch_report_schedules(&base, "tok", &tls).unwrap_err();
+        assert_eq!(err, FetchError::Unauthorized);
+        assert_eq!(server.join().unwrap().len(), 1);
+
+        let body = serde_json::json!({"name":"Daily"});
+        let (base, server) = serve(vec![(403, None, r#"{"error":"forbidden"}"#)]);
+        let err = create_report_schedule(&base, "tok", &tls, &body).unwrap_err();
+        assert_eq!(err, crate::auth::viewer_hint());
+        assert_eq!(server.join().unwrap().len(), 1);
+
+        let (base, server) = serve(vec![(400, None, r#"{"error":"name must be 1 to 200 characters"}"#)]);
+        let err = update_report_schedule(&base, "tok", &tls, "s1", &body).unwrap_err();
+        assert!(err.contains("name must be 1 to 200 characters"), "{err}");
+        assert_eq!(server.join().unwrap().len(), 1);
+
+        let (base, server) = serve(vec![(404, None, r#"{"error":"report schedule not found"}"#)]);
+        let err = delete_report_schedule(&base, "tok", &tls, "s1").unwrap_err();
+        assert!(err.contains("report schedule not found"), "{err}");
+        assert_eq!(server.join().unwrap().len(), 1);
+
+        let (base, server) = serve(vec![(401, None, r#"{"error":"unauthorized"}"#)]);
+        let err = fetch_notification_channels(&base, "tok", &tls).unwrap_err();
+        assert_eq!(err, FetchError::Unauthorized);
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+}

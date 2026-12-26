@@ -34,6 +34,7 @@ pub mod platform_plan;
 pub mod platform_setup;
 pub mod recommended_view;
 pub mod relaunch;
+pub mod report_schedules;
 pub mod remote_view;
 pub mod reports_view;
 pub mod scripts;
@@ -126,6 +127,11 @@ pub static TABLES: &[Table] = &[
         name: "archive_model",
         es: archive_model::ES,
         en: archive_model::EN,
+    },
+    Table {
+        name: "report_schedules",
+        es: report_schedules::ES,
+        en: report_schedules::EN,
     },
     Table {
         name: "reports_view",
