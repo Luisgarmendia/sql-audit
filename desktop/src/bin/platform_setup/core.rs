@@ -1306,6 +1306,7 @@ mod tests {
 
     #[test]
     fn tui_shortcut_is_an_elevated_start_menu_entry() {
+        let _locale = crate::test_locale(sql_audit_desktop::i18n::Lang::Es);
         let root = temp_root("tui-lnk");
         let exe = root.join("sqlaudit-tui.exe");
         let lines = std::cell::RefCell::new(Vec::new());
@@ -1334,6 +1335,7 @@ mod tests {
 
     #[test]
     fn a_tui_shortcut_failure_is_only_reported() {
+        let _locale = crate::test_locale(sql_audit_desktop::i18n::Lang::Es);
         let root = temp_root("tui-lnk-fail");
         let mut lines = Vec::new();
         add_tui_shortcut(
