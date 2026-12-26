@@ -39,7 +39,7 @@ func TestAPITokenStoreLifecycle(t *testing.T) {
 		t.Fatalf("list = %+v, %v", list, err)
 	}
 	if list[0].ID != "id-b" || list[1].ID != "id-c" || list[2].ID != "id-a" {
-		t.Fatalf("list order = %+v, want newest created_at then id desc", []string{list[0].ID, list[1].ID, list[2].ID})
+		t.Fatalf("list order = %+v, want newest created_at then newest inserted", []string{list[0].ID, list[1].ID, list[2].ID})
 	}
 	if list[0].ExpiresAt != nil || list[0].RevokedAt != nil || list[0].LastUsedAt != nil {
 		t.Fatalf("nil timestamps did not round trip: %+v", list[0])
@@ -88,5 +88,30 @@ func TestAPITokenStoreLifecycle(t *testing.T) {
 	after, err := st.APITokenByHash(ctx, "hash-a2")
 	if err != nil || after.RevokedAt == nil || !after.RevokedAt.Equal(revokedAt) {
 		t.Fatalf("failed rotate changed token = %+v, %v", after, err)
+	}
+}
+
+func TestListAPITokensEqualCreatedAtOrdersByInsertion(t *testing.T) {
+	st, ctx := openTest(t), context.Background()
+	created := time.Date(2026, 5, 1, 9, 1, 1, 0, time.UTC)
+	// Insert in id-descending order so a lexical id tie breaker disagrees with
+	// insertion order.
+	for i, id := range []string{"id-z", "id-m", "id-a"} {
+		tok := APIToken{
+			ID: id, Name: id, Scope: APITokenScopeRead, TokenHash: "hash-" + id,
+			CreatedBy: "actor", CreatedAt: created,
+		}
+		if err := st.CreateAPIToken(ctx, tok); err != nil {
+			t.Fatalf("create %s (#%d): %v", id, i, err)
+		}
+	}
+	list, err := st.ListAPITokens(ctx)
+	if err != nil || len(list) != 3 {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	got := []string{list[0].ID, list[1].ID, list[2].ID}
+	want := []string{"id-a", "id-m", "id-z"}
+	if got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+		t.Fatalf("list order = %v, want newest inserted first %v", got, want)
 	}
 }

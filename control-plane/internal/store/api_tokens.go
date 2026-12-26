@@ -104,11 +104,11 @@ func (s *Store) APITokenByHash(ctx context.Context, tokenHash string) (APIToken,
 	return t, nil
 }
 
-// ListAPITokens returns all API tokens, newest created_at first, id desc as
-// the tie breaker.
+// ListAPITokens returns all API tokens, newest created_at first, newest
+// inserted first as the tie breaker within equal created_at.
 func (s *Store) ListAPITokens(ctx context.Context) ([]APIToken, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+apiTokenColumns+` FROM api_tokens ORDER BY created_at DESC, id DESC`)
+		`SELECT `+apiTokenColumns+` FROM api_tokens ORDER BY created_at DESC, rowid DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("list api tokens: %w", err)
 	}
