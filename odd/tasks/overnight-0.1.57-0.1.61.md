@@ -29,7 +29,7 @@ Work autonomously through five consecutive releases and publish each one on GitH
   - API (admin) + screens in web and desktop (parity, ES/EN), CLI/ops documentation and restore verification procedure; tests for scheduling math, retention pruning, API and UI state; docs/operations/runbooks/backup-and-restore.md updated (the runbook currently notes scheduled backups are not implemented).
 
 ## Tasks
-- T1 v0.1.57: finish agent robustness (T1 lock/rollback running; T2 installer Running + recovery; T3 docs/closure), publish v0.1.57.
+- T1 v0.1.57: agent robustness — DONE & PUBLISHED v0.1.57 (commits 5410364, 8b945da, 463b8d3, fec6fb9, 37435be; ci-linux 51892223018 green incl. Linux lock/tests; release run 51892465193 success; gh release v0.1.57 9 assets 2026-12-26T08:40Z approx; it was 2026-12-26 UTC).
 - T2 v0.1.58: observability (reading mode AuditHealth + structured blocker in consoles), publish.
 - T3 v0.1.59: coverage/performance (persistent prune + clock-safe, case-fold index, idle CPU), publish.
 - T4 v0.1.60: advisory triage, publish.
