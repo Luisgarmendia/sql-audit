@@ -607,6 +607,20 @@ fn config_dir_decision(dir: &Path, findings: &[winacl::Finding]) -> Result<()> {
     winacl::require_config_dir(dir, findings).map_err(anyhow::Error::msg)
 }
 
+/// Fails before reading the config unless the config file's own ACL is trusted too.
+fn check_config_file(dir: &Path, file: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let found = winacl::findings(dir, Some(file))?;
+        config_dir_decision(file, &found)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (dir, file);
+        Ok(())
+    }
+}
+
 pub fn install(args: &[String]) -> Result<ExitCode> {
     let args = parse_install_args(args)?;
     platform::require_privileges()?;
@@ -621,6 +635,7 @@ pub fn install(args: &[String]) -> Result<ExitCode> {
     if !given.is_file() {
         bail!("config file {} not found", given.display());
     }
+    check_config_file(config_dir, &given)?;
     // The config and the TLS files it names are read once into a verified private copy:
     // TLS paths must stay inside the config folder and are never re-read from it.
     let snapshot = safefs::Snapshot::take(&given)?;
@@ -1017,6 +1032,18 @@ mod tests {
         let error = check_config_dir(root.path()).unwrap_err();
         let text = format!("{error:#}");
         assert!(text.contains(&root.path().display().to_string()), "{text}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn config_file_acl_is_checked_too() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::En);
+        let root = tempfile::tempdir().unwrap();
+        let conf = root.path().join(plan::CONF_NAME);
+        fs::write(&conf, "INSTANCE_ID=sql-01\n").unwrap();
+        let error = check_config_file(root.path(), &conf).unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains(&conf.display().to_string()), "{text}");
     }
 
     #[test]

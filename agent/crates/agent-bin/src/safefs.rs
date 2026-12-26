@@ -13,7 +13,13 @@ fn is_plain(m: &Metadata) -> bool {
         use std::os::unix::fs::MetadataExt;
         m.file_type().is_file() && m.nlink() == 1
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        m.file_type().is_file() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         m.file_type().is_file()
     }
@@ -25,9 +31,18 @@ fn same_file(a: &Metadata, b: &Metadata) -> bool {
     (a.dev(), a.ino()) == (b.dev(), b.ino())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn same_file(a: &Metadata, b: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    a.file_attributes() == b.file_attributes()
+        && a.creation_time() == b.creation_time()
+        && a.last_write_time() == b.last_write_time()
+        && a.file_size() == b.file_size()
+}
+
+#[cfg(not(any(unix, windows)))]
 fn same_file(_a: &Metadata, _b: &Metadata) -> bool {
-    true
+    false
 }
 
 /// Opens a regular file that is not a link (symbolic or, on unix, hard) nor a device or
@@ -50,6 +65,15 @@ pub fn open_plain(path: &Path) -> Result<File> {
     // check must not block the open.
     #[cfg(target_os = "linux")]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, 0o4000);
+    #[cfg(windows)]
+    {
+        // Do not traverse a reparse point swapped in at the final component.
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        std::os::windows::fs::OpenOptionsExt::custom_flags(
+            &mut options,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        );
+    }
     let file = options
         .open(path)
         .with_context(|| format!("reading {}", path.display()))?;
@@ -130,8 +154,20 @@ pub(crate) fn stays_in_dir(value: &str) -> bool {
     !v.split(['/', '\\']).any(|part| part == "..")
 }
 
+/// Marker for a TLS path that names no file; `Snapshot::take` treats it as absent.
+#[derive(Debug)]
+struct MissingSource;
+
+impl std::fmt::Display for MissingSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("missing file")
+    }
+}
+
+impl std::error::Error for MissingSource {}
+
 /// Resolves a TLS path from the config against `dir`, rejecting absolute paths, parent
-/// traversal and links that lead out of it.
+/// traversal and links that lead out of it. Returns the canonical path to read.
 fn contained_source(dir: &Path, real_dir: &Path, value: &str, key: &str) -> Result<PathBuf> {
     let refuse = || {
         format!(
@@ -147,12 +183,11 @@ fn contained_source(dir: &Path, real_dir: &Path, value: &str, key: &str) -> Resu
         bail!("{}", refuse());
     }
     match fs::canonicalize(&source) {
-        Ok(real) if real.starts_with(real_dir) => {}
+        Ok(real) if real.starts_with(real_dir) => Ok(real),
         Ok(_) => bail!("{}", refuse()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(MissingSource.into()),
         Err(_) => bail!("{}", refuse()),
     }
-    Ok(source)
 }
 
 /// A verified private copy of an instance's `agent.conf`, TLS files and host key.
@@ -190,13 +225,17 @@ impl Snapshot {
                 .get(key)
                 .filter(|v| !v.trim().is_empty())
                 .map_or(name, String::as_str);
-            let source = contained_source(dir, &real_dir, value, key)?;
-            copy(&source, name)?;
+            match contained_source(dir, &real_dir, value, key) {
+                Ok(source) => copy(&source, name)?,
+                Err(error) if error.downcast_ref::<MissingSource>().is_some() => {}
+                Err(error) => return Err(error),
+            }
         }
-        copy(
-            &dir.join(agent_core::KEY_FILE_NAME),
-            agent_core::KEY_FILE_NAME,
-        )?;
+        match contained_source(dir, &real_dir, agent_core::KEY_FILE_NAME, "host key") {
+            Ok(source) => copy(&source, agent_core::KEY_FILE_NAME)?,
+            Err(error) if error.downcast_ref::<MissingSource>().is_some() => {}
+            Err(error) => return Err(error),
+        }
         let copied = guard.0.join(plan::CONF_NAME);
         create_private(&copied, plan::rewrite_tls_paths(&text).as_bytes())?;
         Ok(Self {
@@ -314,6 +353,33 @@ mod tests {
         for value in rejected {
             assert!(!stays_in_dir(value), "{value}");
         }
+    }
+
+    #[test]
+    fn contained_source_returns_the_canonical_path() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sql-01");
+        fs::create_dir_all(dir.join("certs")).unwrap();
+        fs::write(dir.join("certs").join("a.txt"), "x").unwrap();
+        let real_dir = fs::canonicalize(&dir).unwrap();
+        let source = contained_source(&dir, &real_dir, "certs/a.txt", "TLS_CA").unwrap();
+        assert_eq!(
+            source,
+            fs::canonicalize(dir.join("certs").join("a.txt")).unwrap()
+        );
+    }
+
+    #[test]
+    fn same_file_compares_file_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("a");
+        let b = root.path().join("b");
+        fs::write(&a, "a").unwrap();
+        fs::write(&b, "longer").unwrap();
+        let ma = fs::metadata(&a).unwrap();
+        let mb = fs::metadata(&b).unwrap();
+        assert!(!same_file(&ma, &mb));
+        assert!(same_file(&ma, &fs::metadata(&a).unwrap()));
     }
 
     #[test]

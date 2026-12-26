@@ -34,7 +34,8 @@ pub struct Finding {
 }
 
 /// The findings of a report of `O|level|path|owner` and `A|level|path|sid|rights` lines.
-/// A line that cannot be read counts as a finding.
+/// A line that cannot be read counts as a finding, and an owner without any access rule
+/// (for example a NULL DACL) does too.
 pub fn untrusted_writers(report: &str) -> Vec<Finding> {
     let unreadable = |line: &str| Finding {
         level: '?',
@@ -77,7 +78,35 @@ pub fn untrusted_writers(report: &str) -> Vec<Finding> {
     if lines.is_empty() {
         return vec![unreadable(i18n::t("winacl.unreadable"))];
     }
-    lines.into_iter().filter_map(finding).collect()
+    let acl_entries: Vec<(char, &str)> = lines
+        .iter()
+        .filter_map(|line| match line.split('|').collect::<Vec<_>>()[..] {
+            ["A", level @ ("F" | "P" | "R"), path, _sid, _rights] => {
+                Some((level.chars().next().unwrap_or('?'), path))
+            }
+            _ => None,
+        })
+        .collect();
+    let has_acl = |level: &str, path: &str| {
+        let level = level.chars().next().unwrap_or('?');
+        acl_entries.iter().any(|(l, p)| *l == level && *p == path)
+    };
+    let mut findings = Vec::new();
+    for line in lines {
+        let parsed = line.split('|').collect::<Vec<_>>();
+        let owner_only = match parsed[..] {
+            ["O", level @ ("F" | "P" | "R"), path, sid] => {
+                TRUSTED.contains(&sid) && !has_acl(level, path)
+            }
+            _ => false,
+        };
+        if owner_only {
+            findings.push(unreadable(parsed[2]));
+        } else if let Some(finding) = finding(line) {
+            findings.push(finding);
+        }
+    }
+    findings
 }
 
 /// What is unsafe and the exact commands that fix it, in plain text.
@@ -255,6 +284,17 @@ mod tests {
             0x001F_01FF_u32, 0x1000_0000_u32
         );
         assert_eq!(untrusted_writers(&report), Vec::new());
+    }
+
+    #[test]
+    fn untrusted_writers_refuses_a_missing_access_rule_list() {
+        let report = format!("O|F|C:\\config|{ADMINS}");
+        assert!(!untrusted_writers(&report).is_empty(), "{report}");
+        let mixed = format!(
+            "O|F|d|{ADMINS}\nA|F|d|{ADMINS}|{}\nO|P|p|{INSTALLER}",
+            0x001F_01FF_u32
+        );
+        assert!(!untrusted_writers(&mixed).is_empty(), "{mixed}");
     }
 
     const PERSON: &str = "S-1-5-21-1-2-3-1001";
