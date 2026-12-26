@@ -6,6 +6,7 @@ sources:
   - README.md
   - control-plane/cmd/controld/main.go
   - control-plane/cmd/controld/restore.go
+  - control-plane/cmd/controld/mfa_reset.go
   - control-plane/cmd/packhost/main.go
   - control-plane/internal/api/storage.go
   - control-plane/internal/api/backup_schedule.go
@@ -25,7 +26,7 @@ sources:
   - agent/crates/agent-bin/src/platform_windows.rs
   - agent/crates/agent-bin/src/platform_unix.rs
   - control-plane/internal/factory/install_templates.go
-verified: 6e97d57
+verified: c748dff
 status: current
 ---
 
@@ -242,6 +243,29 @@ Add/Remove Programs entry and the install directory, and removes the data direct
 directory is removed file by file, so a running `sqlaudit-tui.exe` (like any other locked
 executable there) can block it with `[FAIL] cannot remove <path>`: close the TUI panel
 before uninstalling.
+
+### Reset a directory user's MFA enrollment
+
+A directory user who has an active TOTP MFA enrollment and cannot present a TOTP or
+unused recovery code (lost device, codes exhausted) cannot sign in: the login answers `401`
+`{"error":"mfa_required"}` without a code and `401` `{"error":"mfa_invalid"}` for an
+invalid, expired, replayed or consumed code (`403 mfa requires a directory session` is
+the answer for token sessions calling the MFA endpoints). To restore access, run the local
+recovery command on the control-plane host against the daemon database:
+
+```text
+controld mfa-reset --username <user> [--data-dir <dir>] [--db-path <file>]
+```
+
+- It deletes the user's `mfa_enrollments` row idempotently, needs no master key, and does
+  not create a missing database; `--data-dir`/`--db-path` and `CONTROLD_DATA_DIR`/
+  `CONTROLD_DB_PATH` default like the other local commands.
+- Output is `MFA reset for <normalized>` or `MFA reset for <normalized> (no enrollment
+  found)`; failures log `mfa-reset failed` and exit 1 (see
+  [Error surfaces](errors.md)).
+- The next directory login of that account is password-only again; the user can re-enroll
+  from Ajustes › Seguridad › MFA. The admin token remains the break-glass credential and
+  never requires MFA.
 
 ## Install an agent on a database server
 

@@ -8,7 +8,7 @@ sources:
   - control-plane/cmd/controld/*.go
   - control-plane/internal/svc/*.go
   - agent/crates/agent-bin/src/*.rs
-verified: 6e97d57
+verified: c748dff
 status: current
 ---
 
@@ -198,14 +198,31 @@ sealed URL cannot be opened. Details are in the controld log (`notify failed`,
 | 503 | `directory login is not configured` | - | no enabled directory settings | `control-plane/internal/api/login.go:handleLogin` |
 | 429 | `too many failed login attempts; try again later` | `Retry-After: <seconds>` | per-user or per-IP throttle locked | `control-plane/internal/api/login.go:handleLogin` |
 | 401 | `invalid username or password` | - | empty credentials, bad password, unknown user or ambiguous user match (the log names the real cause) | `control-plane/internal/api/login.go:handleLogin` |
+| 401 | `mfa_required` | - | confirmed MFA enrollment and missing or empty `code`; no session is created and the throttle counters are not incremented | `control-plane/internal/api/login.go:handleLogin` |
+| 401 | `mfa_invalid` | - | confirmed MFA enrollment and an invalid, expired, replayed or already consumed TOTP/recovery code; no session is created and the failure counts in the user and IP login throttle | `control-plane/internal/api/login.go:handleLogin` |
 | 403 | `user is not in an allowed group` | - | user matched no admin/viewer group | `control-plane/internal/api/login.go:handleLogin` |
 | 502 | `directory unavailable` | - | directory bind/search failed or returned an unknown role | `control-plane/internal/api/login.go:handleLogin` |
-| 401 | `unauthorized` | - | `/api/auth/me` or `/api/auth/logout` without a principal | `control-plane/internal/api/login.go` |
-| 500 | `internal server error` | - | session/API token generation, creation, rotation, revocation or deletion failed | `control-plane/internal/api/login.go`, `control-plane/internal/api/admin_security.go` |
+| 401 | `unauthorized` | - | `/api/auth/me`, `/api/auth/logout` or any `/api/auth/mfa*` route without a principal | `control-plane/internal/api/login.go`, `control-plane/internal/api/mfa.go` |
+| 500 | `internal server error` | - | session/API token generation, creation, rotation, revocation or deletion failed, or MFA enrollment load/accept/consume/delete failed | `control-plane/internal/api/login.go`, `control-plane/internal/api/admin_security.go`, `control-plane/internal/api/mfa.go` |
 
 Failed and locked logins are logged as `login failed`, `login rejected` or `login lockout`
 with `event`, `username`, `client_ip` and `reason` attributes
-(`control-plane/internal/api/login.go:handleLogin`).
+(`control-plane/internal/api/login.go:handleLogin`). MFA outcomes log `reason=mfa_required` or
+`reason=mfa_invalid`; the TOTP/recovery code itself is never logged.
+
+### MFA (directory sessions only)
+
+| HTTP | Message | Extra headers | Cause | Raised in |
+|---|---|---|---|---|
+| 403 | `mfa requires a directory session` | - | any `/api/auth/mfa*` request whose principal was not created by directory login (admin token, admin/read API token) | `control-plane/internal/api/mfa.go:requireMFADirectorySession` |
+| 405 | `method not allowed` | `Allow: GET` (`/api/auth/mfa`) or `Allow: POST` (enroll, confirm, disable) | wrong method from a directory session (non-directory callers get the 403 first) | `control-plane/internal/api/mfa.go` |
+| 409 | `mfa is already enrolled` | - | `POST /api/auth/mfa/enroll` while a confirmed enrollment exists; stored state unchanged | `control-plane/internal/api/mfa.go:handleMFAEnroll` |
+| 400 | `no pending enrollment` | - | `POST /api/auth/mfa/confirm` with no pending row (absent, already confirmed, or confirmed concurrently) | `control-plane/internal/api/mfa.go:handleMFAConfirm` |
+| 400 | `invalid code` | - | confirm with a not-current/replayed TOTP code, or disable with an invalid/replayed TOTP or unknown/consumed recovery code; stored state unchanged | `control-plane/internal/api/mfa.go:handleMFAConfirm`, `handleMFADisable` |
+| 400 | `mfa is not enrolled` | - | `POST /api/auth/mfa/disable` with no confirmed enrollment (absent or still pending) | `control-plane/internal/api/mfa.go:handleMFADisable` |
+| 415 | `content type must be application/json` | - | confirm or disable without a JSON `Content-Type` | `control-plane/internal/api/alarms.go:decodeJSONBody` (used by `mfa.go`) |
+| 400 | `invalid JSON body` | - | confirm or disable with malformed JSON or unknown fields | same |
+| 413 | `request body too large` | - | confirm or disable body over the 64 KiB cap | same |
 
 ### Forwarded validation messages
 
@@ -232,14 +249,14 @@ The complete message sets live in those validators; only the shape is documented
 | 0 | - | `--version` prints the version |
 | 2 | `invalid configuration` | `config.Load` rejected the flags/environment |
 | 1 | `controld failed` | `run` returned an error |
-| 1 | `<command> failed` (`issue-agent failed`, `restore-backup failed`, `service failed`, `install-service failed`, `uninstall-service failed`, `status failed`) | a subcommand returned an error |
+| 1 | `<command> failed` (`issue-agent failed`, `restore-backup failed`, `verify-archive failed`, `verify-evidence failed`, `mfa-reset failed`, `service failed`, `install-service failed`, `uninstall-service failed`, `status failed`) | a subcommand returned an error |
 | 1 | - | `status` found neither a running service nor a reachable HTTP API (`os.Exit(1)` in the `status` branch) |
 
 ```mermaid
 flowchart TD
     A[controld] --> B{first argument}
     B -->|"--version"| C[print version, exit 0]
-    B -->|"issue-agent, restore-backup, service, install-service, uninstall-service, status"| D["log `<command> failed`, exit 1"]
+    B -->|`"issue-agent, restore-backup, verify-archive, verify-evidence, mfa-reset, service, install-service, uninstall-service, status"`| D["log `<command> failed`, exit 1"]
     B -->|"flags"| E[config.Load]
     E -->|"-h or --help"| F[print usage, exit 0]
     E -->|invalid| G["log `invalid configuration`, exit 2"]
@@ -314,6 +331,32 @@ These fail startup with their own messages:
 - `CONTROLD_ADMIN_TOKEN: admin token must be at least 32 characters` and
   `admin token file <path>: admin token must be at least 32 characters`
   (`control-plane/internal/config/admintoken.go:AdminToken`).
+
+### MFA reset (`controld mfa-reset`)
+
+Recovery command for a directory user who lost the authenticator device and cannot use a
+TOTP or recovery code (`control-plane/cmd/controld/mfa_reset.go:mfaResetCommand`). It runs
+locally against the daemon database, needs no master key, never creates a missing database
+(`store.OpenExisting`), and deletes the `mfa_enrollments` row for the trimmed, lowercased
+username idempotently.
+
+```text
+controld mfa-reset --username <name> [--data-dir <dir>] [--db-path <file>]
+```
+
+- Flags accept one or two dashes (`-username` / `--username`); `--data-dir` defaults to
+  `CONTROLD_DATA_DIR` or the service data directory and `--db-path` defaults to
+  `CONTROLD_DB_PATH` or `<data-dir>/controld.db`.
+- Success prints to stdout, one line: `MFA reset for <normalized>` when a row was deleted,
+  or `MFA reset for <normalized> (no enrollment found)` when there was none (still exit 0).
+  `<normalized>` is the trimmed, lowercased username passed through `auth.MFAIdentity`.
+- Errors log `mfa-reset failed` with the wrapped error and exit 1: `--username is required`
+  (empty or whitespace-only value), `unexpected argument "<arg>"` (positional argument),
+  `open store (is --data-dir/--db-path the daemon's?): <err>` (missing or unreadable
+  database), and `delete mfa enrollment: <err>` for a store failure. The command prints no
+  usage text because its flag set discards output.
+- The next login of that account is password-only again; an already enrolled user who wants
+  new recovery codes disables MFA from Ajustes › Seguridad or is reset and re-enrolls.
 
 ### Scheduled backup errors
 

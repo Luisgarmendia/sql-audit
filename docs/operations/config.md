@@ -9,10 +9,11 @@ sources:
   - control-plane/internal/api/backup_schedule.go
   - control-plane/internal/store/backup_schedule.go
   - control-plane/cmd/controld/backup_scheduler.go
+  - control-plane/cmd/controld/mfa_reset.go
   - agent/crates/agent-bin/src/config.rs
   - desktop/src/api.rs
   - web/vite.config.js
-verified: 6e97d57
+verified: c748dff
 status: current
 ---
 
@@ -118,6 +119,19 @@ with it:
   (`control-plane/internal/config/config.go:NormalizePublicURL`);
 - an `--advertise-addr` that is not an `https://host:port` URL
   (`control-plane/internal/config/config.go:ValidateAdvertiseAddr`).
+
+### `controld mfa-reset` flags
+
+Local recovery subcommand (`control-plane/cmd/controld/mfa_reset.go:mfaResetCommand`) that
+deletes a directory user's TOTP MFA enrollment so the account can log in with its password
+again. It has its own flag set and does not load the daemon configuration; it needs no
+master key and never creates a missing database.
+
+| Setting | Default | Meaning | Read at |
+|---|---|---|---|
+| `--username` / `-username` | unset (required) | directory username whose enrollment is deleted; trimmed and lowercased (`auth.MFAIdentity`) | `control-plane/cmd/controld/mfa_reset.go:mfaResetCommand` |
+| `--data-dir` / `CONTROLD_DATA_DIR` | `CONTROLD_DATA_DIR` or the platform service data directory (`svc.DefaultDataDir`) | data directory used to build the default database path | same |
+| `--db-path` / `CONTROLD_DB_PATH` | `<data-dir>/controld.db` | daemon database file, opened with `store.OpenExisting` | same |
 
 ### Alarm notification payloads
 

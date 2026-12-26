@@ -7,13 +7,17 @@ sources:
   - control-plane/internal/api/login.go
   - control-plane/internal/api/handler.go
   - control-plane/internal/api/admin_security.go
+  - control-plane/internal/api/mfa.go
   - control-plane/internal/api/ldap_settings.go
   - control-plane/internal/config/admintoken.go
   - control-plane/internal/config/config.go
   - control-plane/internal/store/sessions.go
   - control-plane/internal/store/api_tokens.go
   - control-plane/internal/store/admin_audit.go
+  - control-plane/internal/store/mfa.go
   - control-plane/internal/store/migrations/0047_console_security.sql
+  - control-plane/internal/store/migrations/0048_mfa.sql
+  - control-plane/cmd/controld/mfa_reset.go
   - control-plane/internal/store/ldap.go
   - control-plane/internal/ingest/**
   - control-plane/internal/ca/**
@@ -21,10 +25,14 @@ sources:
   - agent/crates/agent-core/src/renewal.rs
   - web/src/lib/auth.svelte.js
   - web/src/lib/api.js
+  - web/src/lib/Login.svelte
+  - web/src/lib/MfaSettings.svelte
   - desktop/src/auth.rs
   - desktop/src/api.rs
+  - desktop/src/app/auth_view.rs
+  - desktop/src/app/security_view.rs
   - proto/audit/v1/audit.proto
-verified: 527a043
+verified: c748dff
 status: current
 ---
 
@@ -82,7 +90,7 @@ flowchart TD
 2. The token file at `--admin-token-file` / `CONTROLD_ADMIN_TOKEN_FILE`, default `<data-dir>/admin.token`.
 3. Otherwise a new 32-byte random token (base64url) is written to that path with mode `0600` and create-exclusive semantics, and the path is logged. The token value itself is never logged.
 
-The presented token is compared as SHA-256 with `subtle.ConstantTimeCompare` (`resolvePrincipal`), so the comparison is constant-time. The resulting principal is `admin` / `Administrator` / role `admin`, method `admin_token`, with no expiry: it keeps working when the directory is down or unconfigured (break-glass). An empty admin token disables this path entirely (`adminConfigured` is false) and only API tokens and sessions can authenticate.
+The presented token is compared as SHA-256 with `subtle.ConstantTimeCompare` (`resolvePrincipal`), so the comparison is constant-time. The resulting principal is `admin` / `Administrator` / role `admin`, method `admin_token`, with no expiry: it keeps working when the directory is down or unconfigured (break-glass). An empty admin token disables this path entirely (`adminConfigured` is false) and only API tokens and sessions can authenticate. The admin token never requires or manages MFA: `GET/POST /api/auth/mfa*` answer it `403` `{"error":"mfa requires a directory session"}`. This bypass is a deliberate recovery decision (when the directory or the enrolled device is unavailable the admin token must still work) and remains a residual risk recorded in the [threat model](threat-model.md).
 
 ### Scoped API token
 
@@ -93,7 +101,7 @@ The presented token is compared as SHA-256 with `subtle.ConstantTimeCompare` (`r
   - `POST /api/auth/tokens` creates a token from `{name, scope, expires_at?}`; `name` is trimmed and must be 1–100 characters, `scope` must be `read` or `admin`, and `expires_at` must be a future RFC3339 timestamp (omitted means no expiry). The response is `201` with the token metadata and the one-time `secret`; wrong `Content-Type` is `415`, invalid/malformed JSON is `400`.
   - `POST /api/auth/tokens/{id}/rotate` replaces the stored hash and clears `last_used_at` while preserving name, scope, timestamps and expiry; the old secret stops working immediately. Unknown id is `404 token not found`; rotating a revoked token is `409 token is revoked`.
   - `DELETE /api/auth/tokens/{id}` revokes the token (`revoked_at`, idempotent and keeping the first timestamp) and returns the metadata. Unknown id is `404 token not found`.
-- An API token principal has username and display name equal to the token `name`, role from its scope, method `api_token`, and `expires_at` equal to the token expiry (`null` in `/api/auth/me` when none). Revoked, expired, unknown or invalid-scope tokens answer `401 unauthorized`. Authentication order is admin token, then API token, then directory session.
+- An API token principal has username and display name equal to the token `name`, role from its scope, method `api_token`, and `expires_at` equal to the token expiry (`null` in `/api/auth/me` when none). Revoked, expired, unknown or invalid-scope tokens answer `401 unauthorized`. Authentication order is admin token, then API token, then directory session. API tokens bypass MFA and cannot call the MFA endpoints (`403` `mfa requires a directory session`), because MFA is bound to a directory identity.
 
 ### Session token
 
@@ -122,6 +130,11 @@ sequenceDiagram
     else not locked
         API->>D: service bind, user search, user bind, group membership
         D-->>API: user with role admin or viewer
+        alt confirmed MFA enrollment
+            API-->>UI: 401 mfa_required when code is missing/empty
+            UI->>API: POST /api/auth/login with code (TOTP or recovery)
+            API-->>UI: 401 mfa_invalid, or continues when the code is accepted
+        end
         API->>S: INSERT token_hash, role, expires_at
         API-->>UI: 200 token, expires_at, user
     end
@@ -147,9 +160,32 @@ Outcomes:
 | Unknown user, wrong password, ambiguous filter match | `401` `invalid username or password` |
 | Valid credentials, no allowed group | `403` `user is not in an allowed group` |
 | Directory unreachable or other infrastructure error | `502` `directory unavailable` |
+| Confirmed MFA enrollment and missing/empty `code` | `401` `mfa_required` (no session) |
+| Confirmed MFA enrollment and invalid, expired, replayed or consumed `code` | `401` `mfa_invalid` (no session; counts as a failed login) |
 | Throttled | `429` `too many failed login attempts; try again later` |
 
 Management endpoints are admin-only: `GET/PUT /api/settings/ldap`, `POST /api/settings/ldap/test` (the test works even while login is disabled) and `GET /api/settings/ldap/groups?q=` (group search for the admin/viewer group pickers). The group search needs at least 2 characters after trimming, binds with the saved service account over the same TLS configuration and timeout as login, searches `(&(objectClass=group)(cn=*<query>*))` under `base_dn` and returns at most 25 `{name, dn}` entries; the query goes through `ldap.EscapeFilter` (RFC 4515), so `*`, `(`, `)`, `\` and NUL cannot alter the filter (`auth.BuildGroupFilter`). Test and search errors include a machine `code` (`not_configured`, `unreachable`, `tls`, `bind_failed`, `invalid_credentials`, `not_in_group`, `ambiguous_user`, `query_too_short`, `credentials_required`, `directory_error`); public login responses are unchanged. When a bind password is already stored, changing `url` or `bind_dn` without supplying it again is rejected with `bind_password required when url or bind_dn changes`.
+
+## TOTP MFA (directory sessions)
+
+Optional TOTP second factor for directory (LDAP) logins. It is scoped to directory sessions only: all four routes are registered under `accessAnyRole`, so any directory role (admin or viewer) can manage its own enrollment, but the handler requires a principal created by directory login (`method == "ldap"`). The admin token and scoped API tokens are answered `403` `{"error":"mfa requires a directory session"}`; those credentials stay single-factor and skip the second step at login.
+
+- **Storage (migration `0048_mfa.sql`).** The `mfa_enrollments` table holds one row per directory identity, keyed by the normalized username (trimmed and lowercased, `auth.MFAIdentity`) as primary key. Columns: `username`, `secret` (TOTP secret sealed with the master key, AES-256-GCM, AAD `sqlaudit-mfa-secret-v1:<username>`, `store.SealSecret`), `pending` flag, `recovery_hashes` (JSON array of lowercase hex SHA-256 hashes), `last_step`, `created_at`, optional `confirmed_at`. The plaintext secret exists only in memory while handling a request; no plaintext secret or recovery code is stored.
+- **TOTP parameters.** The secret is 20 random bytes rendered as uppercase RFC 4648 base32 without padding (`auth.GenerateTOTPSecret`). Codes are 6 digits (HMAC-SHA1, 30 s period) verified over a window of `now-1`, `now`, `now+1` steps with constant-time comparison (`auth.VerifyTOTP`, `TOTPDigits`, `TOTPPeriod`). A matched step is rejected unless it is strictly greater than the stored `last_step`, so a code cannot be replayed (`AcceptMFAStep` updates `last_step` only when `last_step < step`). Confirming an enrollment stores the accepted step as `last_step`, so the confirmation code cannot be reused at login. The enrollment response includes an authenticator URI of the form `otpauth://totp/SQL%20Audit:<user>?secret=<secret>&issuer=SQL%20Audit&algorithm=SHA1&digits=6&period=30` (`auth.OTPAuthURI`, issuer `SQL Audit`).
+- **Recovery codes.** Ten unique single-use codes, each 5 random bytes rendered as 10 uppercase hex characters (`auth.GenerateRecoveryCodes`). Only the lowercase hex SHA-256 of the normalized (trimmed, uppercased) code is stored; matching is constant-time (`auth.MatchRecoveryHash`). A recovery code is consumed on its first successful login (`ConsumeMFARecoveryHash` removes it from the array); a consumed code is rejected like any invalid code.
+- **Endpoints (any LDAP session; JSON `Content-Type: application/json`, unknown fields rejected):**
+
+| Request | Success | Errors |
+|---|---|---|
+| `GET /api/auth/mfa` | `200` `{"enrolled":bool,"pending":bool}` | `403 mfa requires a directory session` |
+| `POST /api/auth/mfa/enroll` (no body) | `200` `{"secret","otpauth_uri","recovery_codes":[10]}` — shown only here | `409 mfa is already enrolled` for a confirmed enrollment; an existing pending enrollment is replaced |
+| `POST /api/auth/mfa/confirm` `{"code"}` | `200` `{"enrolled":true}` | `400 no pending enrollment`, `400 invalid code` |
+| `POST /api/auth/mfa/disable` `{"code"}` | `200` `{"enrolled":false}` | `400 mfa is not enrolled`, `400 invalid code`; accepts a current TOTP code or an unused recovery code |
+
+  Wrong methods answer `405` with `Allow`; non-directory sessions `403` `mfa requires a directory session`; malformed JSON or wrong `Content-Type` answers the standard `400`/`415` messages; store failures answer `500 internal server error`.
+- **Login.** `POST /api/auth/login` accepts an optional `code` (`loginRequest`). After the directory password check succeeds, `handleLogin` loads the MFA enrollment for `auth.MFAIdentity(user.Username)`. A pending or absent enrollment ignores `code`, so password-only logins of unenrolled accounts behave unchanged. For a confirmed enrollment, a missing or empty `code` answers `401` `{"error":"mfa_required"}` without creating a session, is logged as `login failed` with `reason=mfa_required` and padded by `failDelay`, but does not increment the throttle counters. An invalid, expired, replayed or consumed code answers `401` `{"error":"mfa_invalid"}`, is logged with `reason=mfa_invalid`, padded by `failDelay` and counts toward the existing per-user and per-IP login throttle (`Throttle.Fail`). A valid TOTP code updates `last_step`; a valid recovery code is removed from the stored hashes; only then is the session token minted. A store error answering `500 internal server error` aborts the login.
+- **Recovery / reset.** If a user loses the authenticator device and has no recovery code left, an operator with local access to the database runs `controld mfa-reset -username <name>` (also `--username`; `--data-dir`/`--db-path` and `CONTROLD_DATA_DIR`/`CONTROLD_DB_PATH` default as other local commands). It deletes the `mfa_enrollments` row idempotently without the master key and prints `MFA reset for <normalized>` or `MFA reset for <normalized> (no enrollment found)`; the account's next login is password-only again. This is a local CLI command, not an HTTP endpoint.
+- **Consoles.** The web UI and desktop console show a second "Código de verificación" login step when the API answers `mfa_required` (accepts a 6-digit TOTP code or a recovery code, resubmits `username`, `password` and `code`, shows the `mfa_invalid` error, and allows going back/cancelling). Settings → Security (Ajustes › Seguridad) has an MFA subsection available to LDAP sessions only (token sessions see a hidden/unavailable note): status, Activar (shows the secret, `otpauth_uri` and the 10 recovery codes once with copy action and warning), Confirmar with a code, and Desactivar with a code.
 
 ## Login throttling and timing
 
@@ -159,8 +195,8 @@ Management endpoints are admin-only: `GET/PUT /api/settings/ldap`, `POST /api/se
 - Per client IP (`ip:<addr>`): lock after 20 failures (`ThrottleIPMaxFailures`), so one NAT or proxy address is not locked by a few typos. The IP is the TCP peer address (`clientIP`); `X-Forwarded-For` is not trusted.
 - Lockouts start at 5 minutes and double per further lockout up to 30 minutes (`throttleBaseLock`, `throttleMaxLock`, `throttleMaxLevel = 8`), forget history after 30 quiet minutes, and track at most 50,000 keys (`throttleMaxEntries`).
 - A locked key never reaches the directory and gets `429` with `Retry-After`. A successful login resets the username key only (`handleLogin` calls `s.throttle.Reset(userKey)`).
-- Every failed login is padded to a 750 ms floor by default (`defaultLoginFailureDelay`, `failDelay`), so unknown users, wrong passwords and lockouts take about the same time.
-- Login success, failure, lockout and logout are logged with username, client IP and reason, never the password.
+- Every failed login is padded to a 750 ms floor by default (`defaultLoginFailureDelay`, `failDelay`), so unknown users, wrong passwords and lockouts take about the same time. A login waiting for `mfa_required` is padded too; a failed MFA code (`mfa_invalid`) also counts as a throttle failure and a successful second factor resets the username key like any successful login.
+- Login success, failure, lockout and logout are logged with username, client IP and reason, never the password or the TOTP/recovery code.
 
 ## Authorization: roles and route policy
 
@@ -169,12 +205,12 @@ Every route declares an `access` policy in `(*server).routes` (`control-plane/in
 | Route pattern | Method | Policy | admin | viewer |
 |---|---|---|---|---|
 | `/api/auth/login` | POST | `accessPublic` | yes | yes (anonymous) |
-| `/api/auth/me`, `/api/auth/logout` | GET, POST | `accessAnyRole` | yes | yes |
+| `/api/auth/me`, `/api/auth/logout`, `/api/auth/mfa`, `/api/auth/mfa/enroll`, `/api/auth/mfa/confirm`, `/api/auth/mfa/disable` | GET, POST | `accessAnyRole` | yes | yes (MFA routes additionally need a directory session) |
 | `/api/session`, `/api/events`, `/api/events/`, `/api/instances`, `/api/databases`, `/api/inventories/databases`, `/api/inventories/tables`, `/api/followed-tables`, `/api/followed-tables/summary`, `/api/agents`, `/api/overview`, `/api/dashboard`, `/api/alarm-rules`, `/api/alarm-rules/`, `/api/incidents`, `/api/incidents/`, `/api/exclusions`, `/api/exclusions/`, `/api/storage` | GET | `accessReadOnly` | yes | yes |
 | the same patterns | non-GET | `accessReadOnly` | yes | no |
 | `/api/instances/` | GET without sub-path, or `.../scripts` | `accessInstances` | yes | yes |
 | `/api/instances/` | GET other sub-paths (agent bundle, installer), any non-GET | `accessInstances` | yes | no |
-| `/api/backup`, `/api/settings/smtp`, `/api/settings/smtp/test`, `/api/settings/ldap`, `/api/settings/ldap/test` | any registered method | `accessAdmin` | yes | no |
+| `/api/backup`, `/api/settings/smtp`, `/api/settings/smtp/test`, `/api/settings/ldap`, `/api/settings/ldap/test`, `/api/auth/tokens`, `/api/auth/tokens/`, `/api/auth/sessions`, `/api/auth/sessions/`, `/api/auth/audit` | any registered method | `accessAdmin` | yes | no |
 | `/api`, `/api/` | any | `accessAnyRole` | 404 | 404 |
 
 `accessReadOnly` lets a viewer make only `GET` requests; a viewer's `POST`, `PUT`, `PATCH` or `DELETE` is answered `403`. `accessInstances` additionally hides agent bundles and installers from viewers. There is no per-instance or per-database authorization: a viewer can read every instance and every stored event.
@@ -203,16 +239,17 @@ Certificate material is issued by the internal CA (`control-plane/internal/ca`):
 
 ## Web and desktop login flows
 
-- **Web UI** (`web/src/lib`): `POST /api/auth/login` returns the token, which is stored in `sessionStorage` under `sqlaudit.token` (`auth.svelte.js:setToken`) and sent as `Authorization: Bearer` by `api.js`. A `401` to a normal request clears it; the token form is validated with `GET /api/session` before it is stored. `GET /api/auth/me` fills the role and method shown in the UI.
-- **Desktop console** (`desktop/src`): the directory session token lives in memory only; `desktop/src/auth.rs` explicitly writes nothing to disk. The admin token is resolved from `--token` > `SQLAUDIT_TOKEN` > `--token-file` > `SQLAUDIT_TOKEN_FILE` > `controld-data/admin.token` > platform install paths (`desktop/src/api.rs:resolve_token`, `token_search_paths`). The default API base is `http://127.0.0.1:8080` (`DEFAULT_API_BASE`).
+- **Web UI** (`web/src/lib`): `POST /api/auth/login` returns the token, which is stored in `sessionStorage` under `sqlaudit.token` (`auth.svelte.js:setToken`) and sent as `Authorization: Bearer` by `api.js`. A `401` to a normal request clears it; the token form is validated with `GET /api/session` before it is stored. `GET /api/auth/me` fills the role and method shown in the UI. When login answers `401 mfa_required`, `Login.svelte` shows the "Código de verificación" step and resubmits the credentials with `code`; `mfa_invalid` is shown as an error and the user can go back. `SecuritySettings.svelte`/`MfaSettings.svelte` render the MFA subsection for directory sessions.
+- **Desktop console** (`desktop/src`): the directory session token lives in memory only; `desktop/src/auth.rs` explicitly writes nothing to disk. The admin token is resolved from `--token` > `SQLAUDIT_TOKEN` > `--token-file` > `SQLAUDIT_TOKEN_FILE` > `controld-data/admin.token` > platform install paths (`desktop/src/api.rs:resolve_token`, `token_search_paths`). The default API base is `http://127.0.0.1:8080` (`DEFAULT_API_BASE`). `desktop/src/app/auth_view.rs` implements the same MFA login step (código de verificación, back/cancel) and `security_view.rs` the Security settings MFA subsection.
 
 ## Secrets
 
-The admin token is an environment value or a `0600` file; session tokens and scoped API token secrets exist in clear only on the client (sessionStorage or memory, and only at creation/rotation for API tokens) and as SHA-256 at rest; the LDAP bind password is sealed with the master key. Session management exposes only a 16-hex digest-derived id, and `admin_audit` stores no query string, body or secret. The complete inventory of secrets and their storage is in [data classification](data-classification.md); transport and exposure risks are in the [threat model](threat-model.md).
+The admin token is an environment value or a `0600` file; session tokens and scoped API token secrets exist in clear only on the client (sessionStorage or memory, and only at creation/rotation for API tokens) and as SHA-256 at rest; the LDAP bind password is sealed with the master key. Session management exposes only a 16-hex digest-derived id, and `admin_audit` stores no query string, body or secret. The TOTP secret is sealed with the master key (AAD `sqlaudit-mfa-secret-v1:<username>`) and is returned in clear only once by `POST /api/auth/mfa/enroll`; the 10 recovery codes are returned only by that same response and stored only as SHA-256 hashes; `mfa_enrollments` and every other row are included in `.sqlbackup` archives. The complete inventory of secrets and their storage is in [data classification](data-classification.md); transport and exposure risks are in the [threat model](threat-model.md).
 
 ## Not implemented
 
-- No MFA, SSO/OIDC, or password policy: the directory owns the password.
+- MFA (TOTP) covers only directory (LDAP) login sessions. The admin token and scoped API tokens cannot enroll in MFA and skip the second factor, so a stolen admin or API token still grants access without MFA; the admin token remains the break-glass bypass. There is no policy to force enrollment for every directory user.
+- No SSO/OIDC and no password policy: the directory owns the password.
 - No per-instance or per-database authorization; both roles see all data.
 - No expiry or rotation for the admin token, and no throttle on API requests other than login.
 - Scoped API tokens have optional expiry, rotation and revocation but only the two scopes (`read` maps to `viewer`, `admin` maps to `admin`); there is no finer permission model.
@@ -224,5 +261,6 @@ The admin token is an environment value or a `0600` file; session tokens and sco
 
 - Who owns this document? `TBD (owner: project maintainer)`.
 - Should the admin token have an expiry or rotation procedure? No code enforces one; `TBD (owner: security maintainer)`.
+- Should MFA be mandatory for every directory user, or extended to admin-token/API-token credentials? Today it is optional and only for directory logins; `TBD (owner: security maintainer)`.
 - Is the current session default (8 hours) and maximum (720 hours) the intended policy? The code enforces the range; `TBD (owner: security maintainer)`.
 - Is exposing every instance to every viewer acceptable, or is a per-instance authorization model planned? `TBD (owner: product owner)`.

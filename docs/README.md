@@ -8,7 +8,7 @@ sources:
   - docs/operations/**
   - docs/api/**
   - docs/features/**
-verified: 6e97d57
+verified: c748dff
 status: current
 ---
 
@@ -57,7 +57,7 @@ runs and the limits it guarantees.
 
 `security/` covers who can reach the platform and what it protects.
 
-- [Authentication and authorization](security/auth.md) - the two trust domains: operator authentication (admin token, scoped API tokens, AD/LDAP login and sessions with admin listing/revocation, admin action audit trail, throttling, roles and route policy) and agent identity over gRPC mTLS.
+- [Authentication and authorization](security/auth.md) - the two trust domains: operator authentication (admin token, scoped API tokens, AD/LDAP login and sessions with admin listing/revocation, TOTP MFA for directory logins, admin action audit trail, throttling, roles and route policy) and agent identity over gRPC mTLS.
 - [Data classification](security/data-classification.md) - what the platform holds and how sensitive it is: SQL statement text in events, credentials, the master key, certificates and backups, and where statement text travels.
 - [Threat model](security/threat-model.md) - assets, trust boundaries and entry points, STRIDE per boundary, the controls actually present, and the mitigations that are unproven or missing.
 
@@ -153,10 +153,10 @@ wire entities), `flows.md` and `states.md` (lifecycles).
 
 ### Access control
 
-- [Access control](features/access-control/README.md) - how an operator is let in: AD/LDAP login that becomes a session, the permanent admin token, scoped API tokens, session listing/revocation, the admin action audit trail and the roles that gate routes.
-- [Access control - data model](features/access-control/data.md) - `auth_sessions`, the `ldap.` directory settings, the role and policy model, and retention.
-- [Access control - flows](features/access-control/flows.md) - LDAP login, admin-token request, session validation on a route, logout, throttling and lockout.
-- [Access control - states](features/access-control/states.md) - the `auth_sessions` row lifecycle.
+- [Access control](features/access-control/README.md) - how an operator is let in: AD/LDAP login that becomes a session, optional TOTP MFA with recovery codes and local reset, the permanent admin token, scoped API tokens, session listing/revocation, the admin action audit trail and the roles that gate routes.
+- [Access control - data model](features/access-control/data.md) - `auth_sessions`, `api_tokens`, `admin_audit`, `mfa_enrollments`, the `ldap.` directory settings, the role and policy model, and retention.
+- [Access control - flows](features/access-control/flows.md) - LDAP login with MFA, credential resolution (admin token, API token, session), session validation on a route, logout, MFA enrollment/recovery, API token and session management, audit recording, and throttling/lockout.
+- [Access control - states](features/access-control/states.md) - the `auth_sessions` row lifecycle, the MFA enrollment lifecycle and the scoped API token states.
 
 ### Inventory tracking
 

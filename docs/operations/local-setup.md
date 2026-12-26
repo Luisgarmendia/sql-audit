@@ -16,7 +16,8 @@ sources:
   - agent/Cargo.toml
   - agent/crates/agent-bin/src/config.rs
   - control-plane/internal/api/backup_schedule.go
-verified: 6e97d57
+  - control-plane/cmd/controld/mfa_reset.go
+verified: c748dff
 status: current
 ---
 
@@ -158,6 +159,19 @@ not in `.gitignore`; keep it out of commits or point `--data-dir` outside the re
 Scheduled backups read `CONTROLD_BACKUP_PASSPHRASE` from the environment and write to the
 destination configured in the console (web Settings → Backups / desktop Ajustes → Copia de
 seguridad); see [back up and restore](runbooks/backup-and-restore.md).
+
+Directory users can enroll TOTP MFA from Ajustes › Seguridad › MFA (the login then asks for a
+6-digit code or a recovery code, else the API answers `401 mfa_required` / `mfa_invalid`).
+If a local user loses the authenticator device and has no recovery code left, reset the
+enrollment locally against the daemon database (no master key needed):
+
+```sh
+cd control-plane
+go run ./cmd/controld mfa-reset --username <user> --data-dir ../controld-data
+```
+
+The command prints `MFA reset for <user>` (or `(no enrollment found)`) and the next login is
+password-only again; see [Error surfaces](errors.md).
 
 ## Desktop console
 

@@ -4,6 +4,9 @@ owner: TBD
 sources:
   - control-plane/internal/store/**
   - control-plane/internal/store/migrations/0047_console_security.sql
+  - control-plane/internal/store/migrations/0048_mfa.sql
+  - control-plane/internal/auth/totp.go
+  - control-plane/internal/api/mfa.go
   - control-plane/internal/config/**
   - control-plane/internal/backup/**
   - control-plane/internal/ca/**
@@ -20,7 +23,7 @@ sources:
   - desktop/src/auth.rs
   - desktop/src/api.rs
   - proto/audit/v1/audit.proto
-verified: 527a043
+verified: c748dff
 status: current
 ---
 
@@ -61,6 +64,9 @@ The agent reads the engine's statement text, truncates it to at most 4096 UTF-8 
 | Backup passphrase | restricted | not stored | whoever the operator tells | `CONTROLD_BACKUP_PASSPHRASE`, `--passphrase-file`, or a no-echo prompt (`control-plane/cmd/controld/restore.go`) | never persisted |
 | Backup archive (`.sqlbackup`) | restricted | wherever the operator saves the download | anyone with the passphrase and the file | AES-256-GCM with an argon2id key (t=3, m=64 MiB, p=4); contains `controld.db`, `ca.crt`, `ca.key.enc`, `archive-signing.key.enc` (when present), `master.key` (when stored in the data directory) and a manifest; `Cache-Control: no-store` on the response | TBD (owner: operator) |
 | LDAP bind password | restricted | `settings.ldap.bind_password_enc` | the `controld` process; admins see only `bind_password_set` | sealed with the master key, AAD `sqlaudit-ldap-bind-password-v1` (`control-plane/internal/store/ldap.go`); never returned by `GET /api/settings/ldap` | until changed in the UI |
+| TOTP MFA secret (keyed by normalized directory username) | restricted | `mfa_enrollments.secret`; returned in clear only by `POST /api/auth/mfa/enroll` | the `controld` process; the enrolling directory user sees it once; `GET /api/auth/mfa` returns only `enrolled`/`pending` | sealed with the master key, AES-256-GCM, AAD `sqlaudit-mfa-secret-v1:<username>` (`control-plane/internal/store/mfa.go:SealSecret`); never logged or returned again; included in `.sqlbackup` archives | until MFA is disabled or `controld mfa-reset` deletes the row; a pending enrollment is replaced on re-enroll |
+| MFA recovery codes | restricted | client side once at enrollment; server stores only hashes in `mfa_enrollments.recovery_hashes` | the enrolling directory user sees 10 codes once; `controld` holds only hashes | 10 unique single-use 5-byte codes (10 uppercase hex characters); stored as lowercase hex SHA-256 of the trimmed, uppercased code (`control-plane/internal/auth/totp.go:HashRecoveryCode`); matched in constant time and removed on first successful login (`ConsumeMFARecoveryHash`); never listed or logged | each code until used; hashes until MFA is disabled or reset |
+| MFA replay state | internal | `mfa_enrollments.last_step` | the `controld` process | last accepted 30-second TOTP step; a code at or before it is rejected | lifetime of the enrollment |
 | SMTP password | restricted | `settings.smtp.password_enc` | the `controld` process | sealed with the master key, AAD `sqlaudit-smtp-password-v1` (`control-plane/internal/store/settings.go`); never returned by the API | until changed in the UI |
 | Admin bearer token | restricted | `CONTROLD_ADMIN_TOKEN`, or `admin.token` (`0600`) | the service account; the desktop console reads the token file | not stored in the database; compared as SHA-256 in constant time (`api.resolvePrincipal`); file created `0600` exclusively | until the operator rotates it |
 | Directory session tokens | restricted | client: `sessionStorage` key `sqlaudit.token` (web) or memory (desktop); server: `auth_sessions.token_hash` | the browser page's scripts / the desktop process; the `controld` process holds only hashes; admins see only a derived session id | only the hex SHA-256 is stored (`auth.HashToken`); `401` clears it in the client; `POST /api/auth/logout` deletes it; admins can list sessions and revoke by the first 16 hex characters of SHA-256(token_hash) (`GET/DELETE /api/auth/sessions`, full hash/token never exposed) | `session_hours` (default 8, at most 720 through the settings API); expired rows purged every 10 minutes |
@@ -80,9 +86,9 @@ The agent reads the engine's statement text, truncates it to at most 4096 UTF-8 
 
 ## Handling notes
 
-- The master key is the root of trust for the CA key, the SQL password of every instance, and the LDAP and SMTP passwords. When the master key is stored in the data directory, the backup contains it together with the encrypted CA key, so the backup passphrase is the only thing separating an archive from those secrets (`buildBackup` in `control-plane/internal/api/storage.go`).
+- The master key is the root of trust for the CA key, the SQL password of every instance, and the LDAP, SMTP and TOTP MFA secrets. When the master key is stored in the data directory, the backup contains it together with the encrypted CA key, so the backup passphrase is the only thing separating an archive from those secrets (`buildBackup` in `control-plane/internal/api/storage.go`). `mfa_enrollments` is inside `controld.db`, so a `.sqlbackup` archive carries the sealed secrets and recovery hashes together with the master key.
 - The agent bundle and installer are credential-bearing artifacts: they carry `client.key` and an `agent.conf` with the SQL password. Their download is admin-only, but the protection of a downloaded ZIP is the operator's.
-- The reviewed code paths do not log a token, password or key: the admin token, master key, backup passphrase and bind passwords carry explicit "never logged" contracts (`config.AdminToken`, `config.MasterKey`, `store.SealSecret`), and login lines log only username, client IP and reason. Scoped API token secrets are returned only by create/rotate, stored only as SHA-256, and never appear in token lists, audit rows or logs; the admin audit trail stores no query string, header, body or secret.
+- The reviewed code paths do not log a token, password or key: the admin token, master key, backup passphrase and bind passwords carry explicit "never logged" contracts (`config.AdminToken`, `config.MasterKey`, `store.SealSecret`), and login lines log only username, client IP and reason. Scoped API token secrets are returned only by create/rotate, stored only as SHA-256, and never appear in token lists, audit rows or logs; the admin audit trail stores no query string, header, body or secret. The TOTP secret and the 10 recovery codes are returned in clear only by `POST /api/auth/mfa/enroll`; login logs record `reason=mfa_required`/`mfa_invalid` but never the TOTP or recovery code.
 
 ## Open questions
 

@@ -3,7 +3,7 @@ title: Control-plane HTTP API
 owner: TBD
 sources:
   - control-plane/internal/api/**
-verified: 527a043
+verified: c748dff
 status: current
 ---
 
@@ -98,9 +98,9 @@ and therefore skips authentication entirely (`auth.go:95`).
 ### Login throttling
 
 `POST /api/auth/login` is throttled per normalized username and per client IP
-(`login.go:98` `handleLogin`). A locked key gets 429 with a `Retry-After` header
+(`login.go:99` `handleLogin`). A locked key gets 429 with a `Retry-After` header
 and `{"error":"too many failed login attempts; try again later"}`
-(`login.go:123-124`). Failed logins are padded to a timing floor
+(`login.go:121-125`). Failed logins are padded to a timing floor
 (`defaultLoginFailureDelay`, 750 ms in `handler.go:143`). The throttle limits
 and windows live in the `control-plane/internal/auth` package
 (`auth.NewThrottle`, `auth.ThrottleIPMaxFailures`) and are not restated here.
@@ -115,27 +115,38 @@ in the row.
 
 | Method | Path | Access | Handler |
 |---|---|---|---|
-| POST | `/api/auth/login` | public | `handler.go:306` → `login.go:98` `handleLogin` |
-| GET | `/api/auth/me` | any role | `handler.go:307` → `login.go:195` `handleMe` |
-| POST | `/api/auth/logout` | any role | `handler.go:308` → `login.go:207` `handleLogout` |
-| GET | `/api/auth/tokens` | admin | `handler.go:309` → `admin_security.go:81` `handleAPITokens` |
-| POST | `/api/auth/tokens` | admin | `handler.go:309` → `admin_security.go:81` `handleAPITokens` → `admin_security.go:101` `createAPIToken` |
-| POST | `/api/auth/tokens/{id}/rotate` | admin | `handler.go:310` → `admin_security.go:151` `handleAPITokenSub` → `admin_security.go:176` `rotateAPIToken` |
-| DELETE | `/api/auth/tokens/{id}` | admin | `handler.go:310` → `admin_security.go:151` `handleAPITokenSub` → `admin_security.go:197` `revokeAPIToken` |
-| GET | `/api/auth/sessions` | admin | `handler.go:311` → `admin_security.go:225` `handleSessions` |
-| DELETE | `/api/auth/sessions/{id}` | admin | `handler.go:312` → `admin_security.go:259` `handleSessionSub` |
-| GET | `/api/auth/audit` | admin | `handler.go:313` → `admin_security.go:295` `handleAdminAudit` |
-| GET | `/api/session` | read-only | `handler.go:314` → `auth.go:216` `handleSession` |
+| POST | `/api/auth/login` | public | `handler.go:307` → `login.go:99` `handleLogin` |
+| GET | `/api/auth/me` | any role | `handler.go:308` → `login.go:237` `handleMe` |
+| POST | `/api/auth/logout` | any role | `handler.go:309` → `login.go:249` `handleLogout` |
+| GET | `/api/auth/mfa` | any role (directory session) | `handler.go:310` → `mfa.go:96` `handleMFA` |
+| POST | `/api/auth/mfa/enroll` | any role (directory session) | `handler.go:311` → `mfa.go:113` `handleMFAEnroll` |
+| POST | `/api/auth/mfa/confirm` | any role (directory session) | `handler.go:312` → `mfa.go:147` `handleMFAConfirm` |
+| POST | `/api/auth/mfa/disable` | any role (directory session) | `handler.go:313` → `mfa.go:187` `handleMFADisable` |
+| GET | `/api/auth/tokens` | admin | `handler.go:314` → `admin_security.go:81` `handleAPITokens` |
+| POST | `/api/auth/tokens` | admin | `handler.go:314` → `admin_security.go:81` `handleAPITokens` → `admin_security.go:101` `createAPIToken` |
+| POST | `/api/auth/tokens/{id}/rotate` | admin | `handler.go:315` → `admin_security.go:151` `handleAPITokenSub` → `admin_security.go:176` `rotateAPIToken` |
+| DELETE | `/api/auth/tokens/{id}` | admin | `handler.go:315` → `admin_security.go:151` `handleAPITokenSub` → `admin_security.go:197` `revokeAPIToken` |
+| GET | `/api/auth/sessions` | admin | `handler.go:316` → `admin_security.go:225` `handleSessions` |
+| DELETE | `/api/auth/sessions/{id}` | admin | `handler.go:317` → `admin_security.go:259` `handleSessionSub` |
+| GET | `/api/auth/audit` | admin | `handler.go:318` → `admin_security.go:295` `handleAdminAudit` |
+| GET | `/api/session` | read-only | `handler.go:319` → `auth.go:216` `handleSession` |
 
 - **Login.** The directory must be enabled, otherwise 503
   `{"error":"directory login is not configured"}` (`login.go:105`). The body is
-  `{"username": "...", "password": "..."}` (`loginRequest`, decoded by
-  `decodeStrict`). Other outcomes: 401
-  `{"error":"invalid username or password"}` for bad credentials, 403
-  `{"error":"user is not in an allowed group"}`, 502
-  `{"error":"directory unavailable"}` for directory failures, and 200 with
-  `{"token", "expires_at", "user"}` (`loginResponse`). The session lifetime is
-  the stored directory `session_hours`, defaulting to 8
+  `{"username": "...", "password": "...", "code": "..."}` (`loginRequest`,
+  decoded by `decodeStrict`); `code` is optional and carries the TOTP or
+  recovery code when the account has a confirmed MFA enrollment. Other
+  outcomes: 401 `{"error":"invalid username or password"}` for bad
+  credentials, 403 `{"error":"user is not in an allowed group"}`, 502
+  `{"error":"directory unavailable"}` for directory failures, 401
+  `{"error":"mfa_required"}` when a confirmed enrollment has no/empty `code`
+  (no session created; does not count toward the login throttle), 401
+  `{"error":"mfa_invalid"}` for an invalid, expired, replayed or already
+  consumed code (no session created; counts as a failed login in the user and
+  IP throttles), and 200 with `{"token", "expires_at", "user"}`
+  (`loginResponse`). Pending or absent enrollments ignore `code`, so
+  password-only logins of unenrolled accounts are unchanged. The session
+  lifetime is the stored directory `session_hours`, defaulting to 8
   (`defaultSessionHours`, `login.go:17`).
 - **Me.** Returns `{"user", "expires_at", "method"}` (`meResponse`);
   `expires_at` is `null` for the admin token (and for an API token without
@@ -144,7 +155,33 @@ in the row.
 - **Logout.** Deletes the caller's session when the caller is a directory
   session and returns `{"ok": true}`; for the admin token and an API token it
   only returns `{"ok": true}` (API tokens are revoked through
-  `/api/auth/tokens/{id}`, not logout) (`login.go:207-225`).
+  `/api/auth/tokens/{id}`, not logout) (`login.go:249-267`).
+- **MFA (directory sessions only).** `GET /api/auth/mfa` (`mfa.go:96`) returns
+  `{"enrolled":bool,"pending":bool}` (`enrolled` is true only for a confirmed
+  enrollment). `POST /api/auth/mfa/enroll` (`mfa.go:113`, no body) returns 200
+  `{"secret","otpauth_uri","recovery_codes":[10]}` — the secret, the
+  `otpauth://` URI and the 10 single-use recovery codes are shown only in this
+  response; a pending enrollment is replaced, while a confirmed enrollment is
+  409 `{"error":"mfa is already enrolled"}`. `POST /api/auth/mfa/confirm`
+  (`mfa.go:147`) takes `{"code"}` and returns 200 `{"enrolled":true}`, 400
+  `{"error":"no pending enrollment"}` or 400 `{"error":"invalid code"}`.
+  `POST /api/auth/mfa/disable` (`mfa.go:187`) takes `{"code"}` (a current TOTP
+  code or an unused recovery code) and returns 200 `{"enrolled":false}`, 400
+  `{"error":"mfa is not enrolled"}` or 400 `{"error":"invalid code"}`.
+  All four routes are registered `accessAnyRole` (admin or viewer directory
+  sessions can manage their own enrollment), but the handler rejects every
+  non-directory principal — admin token and API token callers included — with
+  403 `{"error":"mfa requires a directory session"}`. Confirm and disable use
+  strict JSON (`decodeJSONBody`: 415 `content type must be application/json`,
+  400 `invalid JSON body`, 413 `request body too large`); a wrong method is 405
+  with `Allow` for a directory session (non-directory callers get the 403
+  first); an unauthenticated caller gets 401 `unauthorized`; store failures
+  answer 500 `internal server error`. The enrollment is keyed by the trimmed,
+  lowercased directory username; TOTP codes are 6 digits (30 s, ±1 step,
+  replays rejected) and recovery codes are 10 uppercase hex characters
+  consumed on first successful login. A lost device is recovered locally with
+  `controld mfa-reset -username <name>` (CLI, not an HTTP route; see
+  [Error surfaces](../operations/errors.md)).
 - **Session probe.** `GET /api/session` returns `{"ok": true}`; it exists so the
   UI can validate a candidate token (`auth.go:216`).
 - **API tokens.** `GET /api/auth/tokens` (`admin_security.go:81`) returns
@@ -741,8 +778,9 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   the bucket is one minute and grows in whole minutes so a series never exceeds
   240 points; empty buckets are included.
 - **Incident actor.** Ack and resolve record who did it: the session display
-  name (username when it has none) or `token de administrador` for the admin
-  token; the engine's auto-resolve records `sistema`.
+  name (username when it has none), the API token `name`, or
+  `token de administrador` for the admin token; the engine's auto-resolve
+  records `sistema`.
 - **Incident notes.** `POST /api/incidents/{id}/notes` with
   `{"text":"..."}` (`application/json`) trims the text and requires 1 to 2000
   characters, else 400 `{"error":"text must be 1 to 2000 characters"}`; an

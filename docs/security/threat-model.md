@@ -13,7 +13,9 @@ sources:
   - control-plane/internal/store/sessions.go
   - control-plane/internal/store/api_tokens.go
   - control-plane/internal/store/admin_audit.go
+  - control-plane/internal/store/mfa.go
   - control-plane/internal/store/migrations/0047_console_security.sql
+  - control-plane/internal/store/migrations/0048_mfa.sql
   - control-plane/internal/rules/notify.go
   - control-plane/cmd/controld/**
   - agent/crates/agent-core/src/client.rs
@@ -21,7 +23,7 @@ sources:
   - agent/crates/agent-core/src/sqlserver.rs
   - agent/crates/agent-bin/src/config.rs
   - proto/audit/v1/audit.proto
-verified: 527a043
+verified: c748dff
 status: current
 ---
 
@@ -35,6 +37,7 @@ Scope: the `controld` control plane and the Rust agent, as implemented in this r
 - The master key and everything sealed with it (CA key, SQL passwords, LDAP/SMTP passwords).
 - Audit events, including statement text.
 - Operator sessions, scoped API tokens and the admin token.
+- TOTP MFA enrollments: sealed TOTP secrets and recovery-code hashes.
 - The admin action audit trail.
 - Backup archives, which contain the database, the CA key and the master key.
 
@@ -103,9 +106,10 @@ S Spoofing · T Tampering · R Repudiation · I Information disclosure · D Deni
 | Agent → gRPC | R | Disputed event origin | Server logs identity, accepted/duplicates/rejected; registry records issued serials | Log retention is TBD (owner: operator) |
 | Agent → gRPC | I | Events read on the wire | TLS 1.3 minimum | None observed |
 | Agent → gRPC | D | Oversized streams | 4 MiB gRPC receive limit (`grpcMaxRecvMsgSize`); inventory caps 50,000 tables / 2,000,000 columns; keepalive parameters | No per-agent request rate limit |
-| Client → HTTP API | S | Stolen or guessed bearer token | Admin token compared in constant time; API tokens and sessions stored as SHA-256 hashes; revoked/expired API tokens and expired sessions rejected; admin can list and revoke active sessions | No MFA, no token binding; a stolen token works until expiry or revocation; API token expiry is optional; session revocation is a manual admin action |
+| Client → HTTP API | S | Stolen or guessed bearer token | Admin token compared in constant time; API tokens and sessions stored as SHA-256 hashes; revoked/expired API tokens and expired sessions rejected; admin can list and revoke active sessions; directory sessions can require a TOTP second factor (secret sealed with the master key, replay step rejected, recovery codes hashed and single-use) | MFA is optional and directory-only: the admin token (break-glass) and API tokens bypass it; no token binding; a stolen token works until expiry or revocation; API token expiry is optional; session revocation is a manual admin action |
+| Client → HTTP API | S | MFA bypass, replay or recovery-code reuse | TOTP codes are 6-digit HMAC-SHA1 over 30 s with ±1 step constant-time verification and a matched step must be greater than `last_step`; recovery codes are 10 single-use SHA-256 hashes consumed on first use; enrollment/confirm/disable require an LDAP session (401/403 otherwise); secrets are sealed with master key AAD `sqlaudit-mfa-secret-v1:<username>` | No policy forces enrollment; admin token and API tokens cannot enroll and skip MFA; `controld mfa-reset` clears an enrollment with local data-directory access; no per-user alerting on MFA changes |
 | Client → HTTP API | R | Admin mutation disputed or repudiated | `admin_audit` records `at`, `actor`, `method`, URL `path` and final `status` for admin-role mutations; query strings, bodies and secrets are excluded; admin-only `GET /api/auth/audit` | Local SQLite table, fail-open and admin mutations only (`GET`, public login and failed viewer attempts not recorded); no external tamper-evident sink |
-| Client → HTTP API | S, D | Password guessing | `auth.Throttle`: 5 failures per user, 20 per IP, 5 → 30 min lockout, `429` + `Retry-After`; 750 ms failure floor | The throttle is an in-memory map (`auth.Throttle`), so lockout is per process and not shared across nodes |
+| Client → HTTP API | S, D | Password guessing | `auth.Throttle`: 5 failures per user, 20 per IP, 5 → 30 min lockout, `429` + `Retry-After`; 750 ms failure floor; an invalid/replayed/consumed MFA code (`mfa_invalid`) counts as a failure on both keys | The throttle is an in-memory map (`auth.Throttle`), so lockout is per process and not shared across nodes; `mfa_required` answers do not increment counters |
 | Client → HTTP API | E | Viewer performs an admin action | Per-route `access` policy, viewer `403 forbidden`; unknown patterns are admin-only | No per-instance authorization |
 | Client → HTTP API | T | Malformed or cross-site request body | Strict JSON decode with unknown-field rejection; 64 KiB body cap; `application/json` required so a cross-site form cannot post | None observed |
 | Client → HTTP API | I | API reached from another host | Loopback default; non-loopback requires TLS 1.2+ (`LoadHTTPTLSConfig`); Host allowlist (`requireAllowedHosts`) against DNS rebinding; HSTS over TLS (`withHSTS`) | No `Content-Security-Policy`, `X-Frame-Options` or `X-Content-Type-Options` header is set |
@@ -134,7 +138,8 @@ S Spoofing · T Tampering · R Repudiation · I Information disclosure · D Deni
 - **Login throttling and timing equalization** (`control-plane/internal/auth/throttle.go`, `api.handleLogin`).
 - **TLS configuration.** gRPC ingest TLS 1.3; HTTP API TLS 1.2+; LDAP TLS 1.2+; SMTP TLS 1.2+.
 - **Loopback-first deployment.** The HTTP API binds to loopback unless an operator configures otherwise, and a non-loopback bind without TLS is refused.
-- **Encrypted backup and sealed secrets.** Backup archives are passphrase-encrypted; CA key, SQL, LDAP and SMTP passwords are sealed with the master key.
+- **Encrypted backup and sealed secrets.** Backup archives are passphrase-encrypted; CA key, SQL, LDAP and SMTP passwords and TOTP MFA secrets are sealed with the master key; recovery codes are stored only as SHA-256 hashes.
+- **TOTP MFA for directory sessions.** Optional enrollment (`GET/POST /api/auth/mfa*`) with a sealed 20-byte TOTP secret, a one-time `otpauth://` URI and 10 single-use recovery codes, step replay rejection (`last_step`), strict directory-session guard (403 `mfa requires a directory session` for admin/API tokens), login answers `mfa_required`/`mfa_invalid`, and local `controld mfa-reset -username` recovery.
 - **Scoped API tokens and session management.** API token secrets (`sqlaudit_pat_…`) are stored only as SHA-256 (`api_tokens.token_hash`), returned only on create/rotate, have a `read` or `admin` scope, optional expiry, rotation and idempotent revocation; admins can list active directory sessions (derived 16-hex public id) and revoke them. The admin token and API tokens are not sessions and cannot be listed or revoked through `/api/auth/sessions`.
 - **Admin action audit trail.** Every admin-role `POST`/`PUT`/`PATCH`/`DELETE` under `/api/` inserts `at`, actor, method, URL path and status into `admin_audit` (fail-open, no query/body/secrets), readable by admins only, pruned to 90 days and the newest 10,000 entries.
 
@@ -152,6 +157,7 @@ These are marked TBD rather than assumed:
 - Admin audit trail tamper resistance: local SQLite table, fail-open, admin mutations only; no off-host sink or export. `TBD (owner: security maintainer)`.
 - API token lifecycle policy: expiry is optional and scopes are only `read`/`admin`; operators must issue short expiries and rotate/revoke manually. `TBD (owner: operator)`.
 - Key/CA rotation and HSM-backed CA key: no procedure in code. `TBD (owner: security maintainer)`.
+- MFA coverage: optional and only for directory logins; the admin token and scoped API tokens never require MFA, and local data-directory access allows `controld mfa-reset` to clear an enrollment. `TBD (owner: security maintainer)`.
 
 ## Open questions
 
