@@ -52,11 +52,11 @@ without a source stay `TBD (owner: ...)` and are repeated under Open questions.
 | Event retention | 90 days default; `0` keeps forever; checked every 1 h; 5000 rows per delete | default and batching | `retentionDaysDefault`, `retentionIntervalDefault`, `retentionBatchSize` | `control-plane/internal/config/config.go:127`; `control-plane/cmd/controld/retention.go:13` |
 | Expired session purge | 10 min | interval | `sessionPurgeInterval` | `control-plane/cmd/controld/sessions.go:11` |
 | Directory session lifetime | 8 h default, 1 h to 720 h accepted | default and limit | `defaultSessionHours`, `maxSessionHours` | `control-plane/internal/api/login.go:17`; `control-plane/internal/api/ldap_settings.go:16` |
-| Backup size | 1 GiB database plus WAL | hard limit | `defaultMaxBackupDBBytes` | `control-plane/internal/api/storage.go:207` |
+| Backup size | no fixed size limit; bounded by available disk space, built on disk in 1 MiB chunks | disk bound | streaming build in private staging directory | `control-plane/internal/api/storage.go`; `control-plane/internal/backup/stream.go:15` |
 | Backup passphrase | 12 to 1024 characters | limit | `MinPassphraseLen`, `MaxPassphraseLen` | `control-plane/internal/backup/crypt.go` |
 | Backup KDF | argon2id, t=3, m=64 MiB, p=4 | cost | `defaultTime`, `defaultMemKiB`, `defaultThreads` | `control-plane/internal/backup/crypt.go` |
 | Restore KDF acceptance | t up to 4, m up to 256 MiB, p up to 8 | hard limit | decrypt bounds | `control-plane/internal/backup/crypt.go` |
-| Backup staging cleanup | directories older than 1 h | cleanup | `backupStagingMaxAge` | `control-plane/internal/api/storage.go:209` |
+| Backup staging cleanup | directories older than 1 h | cleanup | `backupStagingMaxAge` | `control-plane/internal/api/storage.go:263` |
 | SQLite connection | busy timeout 15 s, WAL, `synchronous=NORMAL`, foreign keys on | pragmas | `store.Open` DSN | `control-plane/internal/store/store.go:60` |
 | Agent client certificate | 90 days | lifetime | `clientLeafLifetime` | `control-plane/internal/ca/ca.go:54` |
 | Server certificate | 1 year | lifetime | `serverLeafLifetime` | `control-plane/internal/ca/ca.go:58` |

@@ -25,6 +25,9 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
   programadas y a `POST /api/backup`.
 - `controld restore-backup` lee copias en formato v1, v2 y `.zip` heredados, y verifica la
   frase de contraseña y la integridad antes de tocar los datos.
+- Ajustes ahora tiene navegación lateral agrupada (General, Datos, Copias de seguridad, Acceso
+  y seguridad, Avisos y canales, Sistema) y muestra una sola sección a la vez en web y
+  escritorio, en lugar de una página larga con todas las secciones apiladas.
 
 ### Mejoras
 
@@ -34,6 +37,13 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
   (temporal + renombrado) y eliminan los archivos parciales si falla.
 - Mejor protección contra el truncado, el reordenamiento o la corrupción de los bloques.
 - Limpieza de archivos temporales en Windows, macOS y Linux.
+- En la consola web, la sección activa de Ajustes queda en el enlace (`#settings/<seccion>`) y
+  en ventanas angostas la navegación se vuelve una barra horizontal desplazable.
+- En la consola de escritorio, la barra lateral de Ajustes se recorre con el teclado y los
+  atajos `e`, `z`, `c`, `l`, `s`, `b`, `g`, `o`, `F2` y `r` cambian a la pestaña correspondiente
+  antes de ejecutar su acción; el botón Atajos abre el diálogo con los atajos disponibles.
+- Los campos de contraseña y secretos de Ajustes no cambian: se siguen mostrando enmascarados y
+  nunca se rellenan con el valor guardado.
 
 ### Correcciones
 
