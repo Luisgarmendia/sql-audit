@@ -282,3 +282,89 @@ test("security i18n dictionaries have ES/EN key parity and core labels", () => {
     "Copy the secret now: it will not be shown again.",
   );
 });
+
+test("MFA helpers map state, validate codes, map enrollment and otpauth display", () => {
+  assert.equal(S.mfaPath(), "/api/auth/mfa");
+  assert.equal(S.mfaEnrollPath(), "/api/auth/mfa/enroll");
+  assert.equal(S.mfaConfirmPath(), "/api/auth/mfa/confirm");
+  assert.equal(S.mfaDisablePath(), "/api/auth/mfa/disable");
+  assert.equal(S.supportsMfa("ldap"), true);
+  for (const method of ["admin_token", "api_token", "", null, undefined, "LDAP"]) {
+    assert.equal(S.supportsMfa(method), false, String(method));
+  }
+
+  assert.deepEqual(S.mapMfaState({ enrolled: true, pending: false, secret: "leak" }), {
+    enrolled: true,
+    pending: false,
+  });
+  assert.ok(!JSON.stringify(S.mapMfaState({ enrolled: true, secret: "leak" })).includes("leak"));
+  assert.deepEqual(S.mapMfaState({ enrolled: "yes", pending: 1 }), { enrolled: false, pending: false });
+  assert.deepEqual(S.mapMfaState(null), { enrolled: false, pending: false });
+  assert.equal(S.mfaStatus({ enrolled: true, pending: true }), "active");
+  assert.equal(S.mfaStatus({ enrolled: false, pending: true }), "pending");
+  assert.equal(S.mfaStatus({ enrolled: false, pending: false }), "none");
+  assert.equal(S.mfaStateKey("active"), "security.mfa.state.active");
+  assert.equal(S.mfaStateKey("pending"), "security.mfa.state.pending");
+  assert.equal(S.mfaStateKey("none"), "security.mfa.state.none");
+  assert.equal(S.mfaStateKey("bogus"), "security.mfa.state.none");
+
+  assert.equal(S.normalizeMfaCode("  123456 \n"), "123456");
+  assert.equal(S.normalizeMfaCode(null), "");
+  assert.deepEqual(S.validateMfaCode(" abcd-efgh "), {
+    ok: true,
+    value: "abcd-efgh",
+    error: "",
+  });
+  assert.deepEqual(S.validateMfaCode("   "), {
+    ok: false,
+    value: "",
+    error: "security.err.mfaCodeRequired",
+  });
+
+  assert.deepEqual(
+    S.mapMfaEnrollment({
+      secret: " JBSWY3DPEHPK3PXP ",
+      otpauth_uri: " otpauth://totp/SQLAudit:ana?secret=X ",
+      recovery_codes: ["a", "", 3, "b"],
+      extra: "ignored",
+    }),
+    {
+      secret: "JBSWY3DPEHPK3PXP",
+      otpauth_uri: "otpauth://totp/SQLAudit:ana?secret=X",
+      recovery_codes: ["a", "b"],
+    },
+  );
+  assert.deepEqual(S.mapMfaEnrollment(null), { secret: "", otpauth_uri: "", recovery_codes: [] });
+  assert.equal(S.otpauthDisplay("  otpauth://totp/SQL?secret=X  "), "otpauth://totp/SQL?secret=X");
+  assert.equal(S.otpauthDisplay("https://example.invalid/"), "");
+  assert.equal(S.otpauthDisplay(null), "");
+
+  assert.equal(S.mfaErrorKey("invalid code"), "security.mfa.invalidCode");
+  assert.equal(S.mfaErrorKey("no pending enrollment"), "security.mfa.noPending");
+  assert.equal(S.mfaErrorKey("mfa is not enrolled"), "security.mfa.notEnrolled");
+  assert.equal(S.mfaErrorKey("mfa is already enrolled"), "security.mfa.alreadyEnrolled");
+  assert.equal(S.mfaErrorKey("boom"), "");
+
+  assert.equal(S.loginMfaCode(401, { error: "mfa_required" }), "mfa_required");
+  assert.equal(S.loginMfaCode(401, { error: "mfa_invalid" }), "mfa_invalid");
+  assert.equal(S.loginMfaCode(401, { error: "invalid credentials" }), "");
+  assert.equal(S.loginMfaCode(429, { error: "mfa_required" }), "");
+  assert.equal(S.loginMfaCode(401, null), "");
+});
+
+test("MFA i18n dictionaries have ES/EN labels for status and actions", () => {
+  assert.deepEqual(Object.keys(securityEn).sort(), Object.keys(securityEs).sort());
+  assert.equal(securityEs["security.mfa.title"], "Autenticación en dos pasos (MFA)");
+  assert.equal(securityEn["security.mfa.title"], "Two-factor authentication (MFA)");
+  assert.equal(securityEs["security.mfa.state.active"], "Activa");
+  assert.equal(securityEn["security.mfa.state.active"], "Active");
+  assert.equal(securityEs["security.mfa.state.pending"], "Pendiente");
+  assert.equal(securityEn["security.mfa.state.pending"], "Pending");
+  assert.equal(securityEs["security.mfa.state.none"], "No activada");
+  assert.equal(securityEn["security.mfa.state.none"], "Not enabled");
+  assert.equal(securityEs["security.mfa.enroll"], "Activar");
+  assert.equal(securityEn["security.mfa.enroll"], "Enable");
+  assert.equal(securityEs["security.mfa.disable"], "Desactivar");
+  assert.equal(securityEn["security.mfa.disable"], "Disable");
+  assert.equal(securityEs["security.mfa.ldapOnly"], "Solo disponible para sesiones de directorio (LDAP).");
+});

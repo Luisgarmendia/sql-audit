@@ -265,3 +265,98 @@ export function auditCursor(entries) {
   const id = last && last.id;
   return typeof id === "number" && Number.isInteger(id) && id > 0 ? id : null;
 }
+
+// ---------- TOTP MFA (LDAP directory sessions only) ----------
+
+export function mfaPath() {
+  return "/api/auth/mfa";
+}
+
+export function mfaEnrollPath() {
+  return "/api/auth/mfa/enroll";
+}
+
+export function mfaConfirmPath() {
+  return "/api/auth/mfa/confirm";
+}
+
+export function mfaDisablePath() {
+  return "/api/auth/mfa/disable";
+}
+
+// MFA only applies to directory (LDAP) sessions; admin and API tokens cannot enroll.
+export function supportsMfa(method) {
+  return method === "ldap";
+}
+
+// GET /api/auth/mfa carries only the two flags; never keep extra fields.
+export function mapMfaState(res) {
+  const src = res && typeof res === "object" && !Array.isArray(res) ? res : {};
+  return { enrolled: src.enrolled === true, pending: src.pending === true };
+}
+
+export function mfaStatus(mfa) {
+  const src = mapMfaState(mfa);
+  if (src.enrolled) return "active";
+  if (src.pending) return "pending";
+  return "none";
+}
+
+export function mfaStateKey(state) {
+  if (state === "active") return "security.mfa.state.active";
+  if (state === "pending") return "security.mfa.state.pending";
+  return "security.mfa.state.none";
+}
+
+export function normalizeMfaCode(value) {
+  return text(value).trim();
+}
+
+// TOTP codes and recovery codes share the same field; empty is the only local error.
+export function validateMfaCode(value) {
+  const code = normalizeMfaCode(value);
+  if (code === "") return { ok: false, value: "", error: "security.err.mfaCodeRequired" };
+  return { ok: true, value: code, error: "" };
+}
+
+// POST /api/auth/mfa/enroll response: secret, otpauth URI and recovery codes.
+export function mapMfaEnrollment(res) {
+  const src = res && typeof res === "object" && !Array.isArray(res) ? res : {};
+  const recovery = Array.isArray(src.recovery_codes)
+    ? src.recovery_codes.filter((code) => typeof code === "string" && code.trim() !== "")
+    : [];
+  return {
+    secret: text(src.secret).trim(),
+    otpauth_uri: text(src.otpauth_uri).trim(),
+    recovery_codes: recovery,
+  };
+}
+
+// Only show a well-formed otpauth URI; anything else is treated as absent.
+export function otpauthDisplay(uri) {
+  const raw = text(uri).trim();
+  return raw.startsWith("otpauth://") ? raw : "";
+}
+
+// Server error strings from the MFA endpoints mapped to their i18n key.
+export function mfaErrorKey(message) {
+  switch (text(message).trim()) {
+    case "mfa is already enrolled":
+      return "security.mfa.alreadyEnrolled";
+    case "invalid code":
+      return "security.mfa.invalidCode";
+    case "no pending enrollment":
+      return "security.mfa.noPending";
+    case "mfa is not enrolled":
+      return "security.mfa.notEnrolled";
+    default:
+      return "";
+  }
+}
+
+// Login 401 body error: mfa_required (ask for a code) or mfa_invalid (retry).
+export function loginMfaCode(status, body) {
+  if (status !== 401) return "";
+  const err = body && typeof body === "object" ? text(body.error) : "";
+  return err === "mfa_required" || err === "mfa_invalid" ? err : "";
+}

@@ -2,9 +2,10 @@
   import { t } from "./i18n.svelte.js";
   import TokensSettings from "./TokensSettings.svelte";
   import SessionsSettings from "./SessionsSettings.svelte";
+  import MfaSettings from "./MfaSettings.svelte";
   import AuditLogSettings from "./AuditLogSettings.svelte";
 
-  // Settings → Security: API tokens, active sessions and the admin audit trail.
+  // Settings → Security: API tokens, active sessions, MFA and the audit trail.
   let { refreshToken = 0 } = $props();
 </script>
 
@@ -15,4 +16,5 @@
 
 <TokensSettings {refreshToken} />
 <SessionsSettings {refreshToken} />
+<MfaSettings {refreshToken} />
 <AuditLogSettings {refreshToken} />

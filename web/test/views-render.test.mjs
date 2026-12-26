@@ -81,6 +81,16 @@ const SEEDS = {
     loaded: "loaded", loadError: "loadError", forbidden: "forbidden", entries: "entries",
     hasMore: "hasMore", loading: "loading", loadingMore: "loadingMore",
   },
+  "Login.svelte": {
+    mode: "mode", notConfigured: "notConfigured", username: "username", password: "password",
+    value: "value", busy: "busy", rejected: "rejected", mfaStep: "mfaStep", code: "code",
+  },
+  "MfaSettings.svelte": {
+    loaded: "loaded", loadError: "loadError", unavailable: "unavailable", mfa: "mfa",
+    loading: "loading", confirmCode: "confirmCode", disableCode: "disableCode",
+    errors: "errors", busy: "busy", actionError: "actionError", notice: "notice",
+    enrollment: "enrollment", copied: "copied",
+  },
 };
 
 // A server render runs no handlers. For the flow tests the components hand
@@ -104,6 +114,8 @@ const EXPOSED = {
   "TokensSettings.svelte": "loadTokens, createToken, rotateToken, revokeToken, copySecret, dismissSecret, askConfirm, cancelConfirm, tokens: () => tokens, loaded: () => loaded, loading: () => loading, errors: () => errors, actionError: () => actionError, notice: () => notice, secret: () => secret, copied: () => copied, confirmKey: () => confirmKey, forbidden: () => forbidden, loadError: () => loadError",
   "SessionsSettings.svelte": "loadSessions, revokeSession, askConfirm, cancelConfirm, sessions: () => sessions, loaded: () => loaded, actionError: () => actionError, notice: () => notice, confirmKey: () => confirmKey, forbidden: () => forbidden, loadError: () => loadError",
   "AuditLogSettings.svelte": "loadAudit, refresh, loadMore, entries: () => entries, hasMore: () => hasMore, loaded: () => loaded, loadError: () => loadError, forbidden: () => forbidden, loading: () => loading, loadingMore: () => loadingMore",
+  "Login.svelte": "submitDirectory, submit, switchMode, cancelMfa, setCode: (value) => { code = value; }, mfaStep: () => mfaStep, code: () => code, username: () => username, password: () => password, rejected: () => rejected, mode: () => mode",
+  "MfaSettings.svelte": "loadMfa, enrollMfa, confirmMfa, disableMfa, copySecret, copyUri, copyCodes, dismissEnrollment, setConfirmCode: (value) => { confirmCode = value; }, setDisableCode: (value) => { disableCode = value; }, mfa: () => mfa, enrollment: () => enrollment, loaded: () => loaded, loading: () => loading, loadError: () => loadError, unavailable: () => unavailable, errors: () => errors, actionError: () => actionError, notice: () => notice, busy: () => busy, copied: () => copied, confirmCode: () => confirmCode, disableCode: () => disableCode",
   "Dashboard.svelte": "attention: () => attention, activateAttention, openMaintenance",
 };
 
@@ -2828,4 +2840,246 @@ test("security strings exist in ES and EN with key parity", () => {
   assert.equal(dictionaries.en["security.tokens.state.revoked"], "revoked");
   assert.equal(dictionaries.es["security.sessions.current"], "sesión actual");
   assert.equal(dictionaries.en["security.sessions.current"], "current session");
+});
+
+const mfaEnrollmentFixture = {
+  secret: "JBSWY3DPEHPK3PXP",
+  otpauth_uri: "otpauth://totp/SQLAudit:ana?secret=JBSWY3DPEHPK3PXP&issuer=SQLAudit",
+  recovery_codes: ["c1d2e3f4a5", "b6c7d8e9f0", "11a2b3c4d5", "e6f7a8b9c0", "0a1b2c3d4e",
+    "f5e6d7c8b9", "a0b1c2d3e4", "5f6e7d8c9b", "c0d1e2f3a4", "9b8a7c6d5e"],
+};
+
+test("login MFA step requests a code, resubmits the login with it and resets on cancel", async () => {
+  const calls = [];
+  let reply = { status: 401, body: { error: "mfa_required" } };
+  globalThis.fetch = async (path, { method = "GET", body } = {}) => {
+    calls.push({ method, path, body: body && JSON.parse(body) });
+    const current = reply;
+    return { ok: current.status >= 200 && current.status < 300, status: current.status, json: async () => current.body };
+  };
+
+  const mfaHtml = await renderView("Login.svelte", {
+    mfaStep: true, username: "ana", password: "secret", code: "", rejected: "",
+  }, {});
+  has(mfaHtml, "Código de verificación", "Verificar", 'id="login-code"', "Volver",
+    "código de 6 dígitos");
+  lacks(mfaHtml, "Contraseña", 'id="login-user"', 'id="login-pass"', "entrar ⏎", "Usar token de administrador");
+
+  const tokenHtml = await renderView("Login.svelte", { mode: "token" }, {});
+  has(tokenHtml, "Token de administrador", "desbloquear ⏎");
+  lacks(tokenHtml, "Código de verificación", "Verificar");
+
+  await renderView("Login.svelte", { mode: "directory", username: "ana", password: "secret" }, {});
+  const view = globalThis.exposedByComponent["Login.svelte"];
+  await view.submitDirectory();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], {
+    method: "POST", path: "/api/auth/login", body: { username: "ana", password: "secret" },
+  });
+  assert.equal(view.mfaStep(), true);
+  assert.equal(view.code(), "");
+  assert.equal(view.password(), "secret");
+  assert.equal(view.rejected(), "");
+
+  view.setCode(" 654321 ");
+  reply = { status: 401, body: { error: "mfa_invalid" } };
+  await view.submitDirectory();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1].body, { username: "ana", password: "secret", code: "654321" });
+  assert.equal(view.mfaStep(), true);
+  assert.equal(view.code(), "");
+  assert.equal(view.rejected(), "Código de verificación incorrecto");
+
+  view.setCode("123456");
+  reply = { status: 200, body: { token: "tok-mfa" } };
+  await view.submitDirectory();
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[2].body, { username: "ana", password: "secret", code: "123456" });
+  assert.equal(view.mfaStep(), false);
+  assert.equal(view.password(), "");
+  assert.equal(auth.token, "tok-mfa");
+  auth.token = "";
+
+  await renderView("Login.svelte", { mode: "directory", mfaStep: true, username: "ana", password: "secret", code: "123456" }, {});
+  const cancelled = globalThis.exposedByComponent["Login.svelte"];
+  await cancelled.cancelMfa();
+  assert.equal(cancelled.mfaStep(), false);
+  assert.equal(cancelled.code(), "");
+  assert.equal(cancelled.password(), "secret");
+});
+
+test("MFA settings hide the controls for non-LDAP sessions and render each status", async () => {
+  auth.method = "admin_token";
+  try {
+    const adminHtml = await renderView("MfaSettings.svelte", { loaded: false }, {});
+    has(adminHtml, "Autenticación en dos pasos (MFA)", "Solo disponible para sesiones de directorio (LDAP).");
+    lacks(adminHtml, "Activar", "Confirmar", "Desactivar", "Código de verificación");
+  } finally {
+    auth.method = "ldap";
+  }
+  try {
+    const none = await renderView("MfaSettings.svelte", {
+      loaded: true, mfa: { enrolled: false, pending: false },
+    }, {});
+    has(none, "No activada", "Activar", "Confirmar", "Código de verificación");
+    lacks(none, "Desactivar", "Pendiente");
+
+    const pending = await renderView("MfaSettings.svelte", {
+      loaded: true, mfa: { enrolled: false, pending: true },
+    }, {});
+    has(pending, "Pendiente");
+
+    const active = await renderView("MfaSettings.svelte", {
+      loaded: true, mfa: { enrolled: true, pending: false },
+    }, {});
+    has(active, "Activa", "Desactivar", "Código de verificación");
+    lacks(active, "No activada", "Pendiente", "Activar", "Confirmar");
+  } finally {
+    auth.method = "";
+  }
+});
+
+test("MFA settings show the secret, otpauth URI and recovery codes once with copy buttons", async () => {
+  auth.method = "ldap";
+  try {
+    const html = await renderView("MfaSettings.svelte", {
+      loaded: true, mfa: { enrolled: false, pending: true }, enrollment: mfaEnrollmentFixture,
+    }, {});
+    has(html, "no se mostrarán de nuevo", mfaEnrollmentFixture.secret,
+      "otpauth://totp/SQLAudit:ana?secret=JBSWY3DPEHPK3PXP&amp;issuer=SQLAudit",
+      ...mfaEnrollmentFixture.recovery_codes, "Copiar secreto", "Copiar URI", "Copiar códigos", "Descartar");
+
+    const view = globalThis.exposedByComponent["MfaSettings.svelte"];
+    const copied = [];
+    const navDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", {
+      value: { clipboard: { writeText: async (value) => { copied.push(value); } } },
+      configurable: true,
+    });
+    try {
+      await view.copySecret();
+      assert.equal(copied[0], mfaEnrollmentFixture.secret);
+      assert.equal(view.copied(), "secret");
+      await view.copyUri();
+      assert.equal(copied[1], mfaEnrollmentFixture.otpauth_uri);
+      assert.equal(view.copied(), "uri");
+      await view.copyCodes();
+      assert.equal(copied[2], mfaEnrollmentFixture.recovery_codes.join("\n"));
+      assert.equal(view.copied(), "codes");
+    } finally {
+      if (navDesc) Object.defineProperty(globalThis, "navigator", navDesc);
+    }
+    view.dismissEnrollment();
+    assert.equal(view.enrollment(), null);
+    assert.equal(view.copied(), "");
+    const afterDismiss = await renderView("MfaSettings.svelte", {
+      loaded: true, mfa: { enrolled: false, pending: true }, enrollment: null,
+    }, {});
+    lacks(afterDismiss, mfaEnrollmentFixture.secret, mfaEnrollmentFixture.otpauth_uri, "no se mostrarán de nuevo");
+  } finally {
+    auth.method = "";
+  }
+});
+
+test("MFA settings enroll, confirm and disable with errors and state refresh", async () => {
+  auth.method = "ldap";
+  const calls = [];
+  let state = { enrolled: false, pending: false };
+  let confirmReply = null;
+  let disableReply = null;
+  globalThis.fetch = async (path, { method = "GET", body } = {}) => {
+    calls.push({ method, path, body: body && JSON.parse(body) });
+    if (path === "/api/auth/mfa" && method === "GET") {
+      return { ok: true, status: 200, json: async () => state };
+    }
+    if (path === "/api/auth/mfa/enroll" && method === "POST") {
+      state = { enrolled: false, pending: true };
+      return { ok: true, status: 200, json: async () => mfaEnrollmentFixture };
+    }
+    if (path === "/api/auth/mfa/confirm" && method === "POST") {
+      if (confirmReply) return confirmReply;
+      state = { enrolled: true, pending: false };
+      return { ok: true, status: 200, json: async () => ({ enrolled: true }) };
+    }
+    if (path === "/api/auth/mfa/disable" && method === "POST") {
+      if (disableReply) return disableReply;
+      state = { enrolled: false, pending: false };
+      return { ok: true, status: 200, json: async () => ({ enrolled: false }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  try {
+    await renderView("MfaSettings.svelte", { loaded: false, mfa: { enrolled: false, pending: false } }, {});
+    const view = globalThis.exposedByComponent["MfaSettings.svelte"];
+    await view.loadMfa();
+    assert.deepEqual(calls.at(-1), { method: "GET", path: "/api/auth/mfa", body: undefined });
+    assert.deepEqual(view.mfa(), { enrolled: false, pending: false });
+
+    await view.enrollMfa();
+    assert.ok(calls.some((call) => call.method === "POST" && call.path === "/api/auth/mfa/enroll"));
+    assert.equal(view.enrollment().secret, mfaEnrollmentFixture.secret);
+    assert.equal(view.enrollment().recovery_codes.length, 10);
+    assert.deepEqual(view.mfa(), { enrolled: false, pending: true });
+
+    await view.confirmMfa(click);
+    assert.equal(view.errors().confirm, "security.err.mfaCodeRequired");
+    assert.ok(!calls.some((call) => call.path === "/api/auth/mfa/confirm"));
+
+    view.setConfirmCode(" 123456 ");
+    await view.confirmMfa(click);
+    const confirmCall = calls.find((call) => call.path === "/api/auth/mfa/confirm");
+    assert.deepEqual(confirmCall, { method: "POST", path: "/api/auth/mfa/confirm", body: { code: "123456" } });
+    assert.equal(view.enrollment(), null);
+    assert.equal(view.notice(), "MFA activada");
+    assert.deepEqual(view.mfa(), { enrolled: true, pending: false });
+
+    disableReply = { ok: false, status: 400, json: async () => ({ error: "invalid code" }) };
+    view.setDisableCode("000000");
+    await view.disableMfa(click);
+    assert.equal(view.actionError(), "Código de verificación incorrecto");
+    assert.deepEqual(view.mfa(), { enrolled: true, pending: false });
+
+    disableReply = null;
+    view.setDisableCode(" 654321 ");
+    await view.disableMfa(click);
+    const disableCall = calls.filter((call) => call.path === "/api/auth/mfa/disable").at(-1);
+    assert.deepEqual(disableCall, { method: "POST", path: "/api/auth/mfa/disable", body: { code: "654321" } });
+    assert.equal(view.notice(), "MFA desactivada");
+    assert.deepEqual(view.mfa(), { enrolled: false, pending: false });
+
+    globalThis.fetch = async (path, { method = "GET" } = {}) => {
+      calls.push({ method, path });
+      if (path === "/api/auth/mfa/enroll" && method === "POST") {
+        return { ok: false, status: 409, json: async () => ({ error: "mfa is already enrolled" }) };
+      }
+      if (path === "/api/auth/mfa" && method === "GET") {
+        return { ok: false, status: 403, json: async () => ({ error: "mfa requires a directory session" }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+    await renderView("MfaSettings.svelte", { loaded: false, mfa: { enrolled: false, pending: false } }, {});
+    const blocked = globalThis.exposedByComponent["MfaSettings.svelte"];
+    await blocked.loadMfa();
+    assert.equal(blocked.unavailable(), true);
+    assert.equal(blocked.loadError(), "");
+
+    await renderView("MfaSettings.svelte", { loaded: true, mfa: { enrolled: false, pending: false } }, {});
+    const conflict = globalThis.exposedByComponent["MfaSettings.svelte"];
+    await conflict.enrollMfa();
+    assert.equal(conflict.actionError(), "MFA ya está activada");
+  } finally {
+    auth.method = "";
+  }
+});
+
+test("login MFA strings exist in ES and EN", () => {
+  const keys = ["login.mfaCodeLabel", "login.mfaVerify", "login.mfaInvalid", "login.mfaBack", "login.mfaHint"];
+  for (const locale of ["es", "en"]) {
+    for (const key of keys) {
+      assert.equal(typeof dictionaries[locale][key], "string", locale + " missing " + key);
+      assert.ok(dictionaries[locale][key].length > 0, locale + " empty " + key);
+    }
+  }
+  assert.equal(dictionaries.es["login.mfaCodeLabel"], "Código de verificación");
+  assert.equal(dictionaries.en["login.mfaCodeLabel"], "Verification code");
 });

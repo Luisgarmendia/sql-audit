@@ -3,6 +3,7 @@
   import { apiJSON } from "./api.js";
   import { auth, setToken } from "./auth.svelte.js";
   import { locale, setLocale, t } from "./i18n.svelte.js";
+  import { loginMfaCode, normalizeMfaCode } from "./security.js";
   import ThemeToggle from "./ThemeToggle.svelte";
 
   // "directory" = Usuario + Contraseña; "token" = admin token. Directory is the
@@ -14,12 +15,25 @@
   let value = $state("");
   let busy = $state(false);
   let rejected = $state("");
+  let mfaStep = $state(false);
+  let code = $state("");
   let inputEl = $state();
+  let codeEl = $state();
 
   onMount(() => inputEl?.focus());
 
   async function switchMode(next) {
     mode = next;
+    mfaStep = false;
+    code = "";
+    rejected = "";
+    await tick();
+    inputEl?.focus();
+  }
+
+  async function cancelMfa() {
+    mfaStep = false;
+    code = "";
     rejected = "";
     await tick();
     inputEl?.focus();
@@ -27,14 +41,17 @@
 
   async function submitDirectory() {
     const user = username.trim();
+    const otp = normalizeMfaCode(code);
     if (!user || !password || busy) return;
+    if (mfaStep && !otp) return;
     busy = true;
     rejected = "";
     try {
+      const payload = mfaStep ? { username: user, password, code: otp } : { username: user, password };
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ username: user, password }),
+        body: JSON.stringify(payload),
       });
       let body = null;
       try {
@@ -44,15 +61,34 @@
       }
       if (res.ok && body?.token) {
         password = "";
+        code = "";
+        mfaStep = false;
         setToken(body.token);
         return;
       }
       if (res.status === 503) {
         notConfigured = true;
+        password = "";
         await switchMode("token");
         return;
       }
-      password = "";
+      const mfaError = loginMfaCode(res.status, body);
+      if (mfaError === "mfa_required") {
+        mfaStep = true;
+        code = "";
+        await tick();
+        codeEl?.focus();
+        return;
+      }
+      if (mfaError === "mfa_invalid") {
+        code = "";
+        rejected = t("login.mfaInvalid");
+        await tick();
+        codeEl?.focus();
+        return;
+      }
+      if (!mfaStep) password = "";
+      code = "";
       rejected =
         res.status === 401
           ? t("login.invalidCredentials")
@@ -63,7 +99,8 @@
               : res.status === 502
                 ? t("login.directoryUnavailable")
                 : t("login.signInFailed") + ": " + (body?.error || res.status);
-      inputEl?.focus();
+      if (mfaStep) codeEl?.focus();
+      else inputEl?.focus();
     } catch (err) {
       rejected = t("login.signInFailed") + ": " + (err instanceof Error ? err.message : String(err));
     } finally {
@@ -121,26 +158,40 @@
       <ThemeToggle />
     </div>
     {#if mode === "directory"}
-      <label class="login-label" for="login-user">{t("login.userLabel")}</label>
-      <input
-        id="login-user"
-        bind:this={inputEl}
-        bind:value={username}
-        autocomplete="username"
-        spellcheck="false"
-        placeholder="DOMINIO\usuario"
-        aria-describedby="login-hint login-msg"
-        aria-invalid={rejected ? "true" : undefined}
-      />
-      <label class="login-label" for="login-pass">{t("login.passwordLabel")}</label>
-      <input
-        id="login-pass"
-        type="password"
-        bind:value={password}
-        autocomplete="current-password"
-        aria-describedby="login-hint login-msg"
-        aria-invalid={rejected ? "true" : undefined}
-      />
+      {#if mfaStep}
+        <label class="login-label" for="login-code">{t("login.mfaCodeLabel")}</label>
+        <input
+          id="login-code"
+          bind:this={codeEl}
+          bind:value={code}
+          autocomplete="one-time-code"
+          spellcheck="false"
+          placeholder="000000"
+          aria-describedby="login-hint login-msg"
+          aria-invalid={rejected ? "true" : undefined}
+        />
+      {:else}
+        <label class="login-label" for="login-user">{t("login.userLabel")}</label>
+        <input
+          id="login-user"
+          bind:this={inputEl}
+          bind:value={username}
+          autocomplete="username"
+          spellcheck="false"
+          placeholder="DOMINIO\usuario"
+          aria-describedby="login-hint login-msg"
+          aria-invalid={rejected ? "true" : undefined}
+        />
+        <label class="login-label" for="login-pass">{t("login.passwordLabel")}</label>
+        <input
+          id="login-pass"
+          type="password"
+          bind:value={password}
+          autocomplete="current-password"
+          aria-describedby="login-hint login-msg"
+          aria-invalid={rejected ? "true" : undefined}
+        />
+      {/if}
     {:else}
       <label class="login-label" for="admin-token">{t("login.tokenLabel")}</label>
       <input
@@ -158,13 +209,29 @@
     <button
       type="submit"
       class="mini-btn login-submit"
-      disabled={busy || (mode === "directory" ? !username.trim() || !password : !value.trim())}
+      disabled={busy ||
+        (mode === "directory"
+          ? mfaStep
+            ? !code.trim()
+            : !username.trim() || !password
+          : !value.trim())}
     >
-      {busy ? t("login.checking") : mode === "directory" ? t("login.signIn") : t("login.unlock")}
+      {busy
+        ? t("login.checking")
+        : mode === "directory"
+          ? mfaStep
+            ? t("login.mfaVerify")
+            : t("login.signIn")
+          : t("login.unlock")}
     </button>
     {#if mode === "directory"}
-      <button type="button" class="login-link" onclick={() => switchMode("token")}>{t("login.useToken")}</button>
-      <p id="login-hint" class="login-hint">{t("login.directoryHint")}</p>
+      {#if mfaStep}
+        <button type="button" class="login-link" onclick={cancelMfa}>{t("login.mfaBack")}</button>
+        <p id="login-hint" class="login-hint">{t("login.mfaHint")}</p>
+      {:else}
+        <button type="button" class="login-link" onclick={() => switchMode("token")}>{t("login.useToken")}</button>
+        <p id="login-hint" class="login-hint">{t("login.directoryHint")}</p>
+      {/if}
     {:else}
       {#if !notConfigured}
         <button type="button" class="login-link" onclick={() => switchMode("directory")}>{t("login.useDirectory")}</button>
