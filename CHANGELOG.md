@@ -5,6 +5,46 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.56] - 2026-12-25
+
+### Antes de actualizar
+
+- Haga una copia de seguridad.
+- Actualice el servidor y la consola de escritorio; esta versión cambia la consola web
+  integrada y la app de escritorio, el agente no cambia y no hay migración de base de datos
+  nueva (la última sigue siendo la 0042).
+
+### Novedades
+
+- Gestión de ventanas de mantenimiento en el escritorio (Alarmas › Mantenimiento): lista de
+  ventanas activas, próximas y pasadas, crear, editar y eliminar; solo administradores.
+- Gestión de informes programados en el escritorio (Informes › Programados): crear, editar y
+  eliminar, interruptor para activar, descargar el último archivo; solo administradores.
+- Descarga de evidencia firmada desde el registro de auditoría del escritorio (tecla `v`) y
+  desde el detalle de un incidente.
+- Descarga manual del paquete del agente (`.zip`) junto al instalador.
+- Paleta de comandos en el escritorio con Ctrl/Cmd+K: vistas, agregar servidor, editar
+  instancia, scripts, nueva regla, búsqueda, rangos (incluido 30d), filtros, actualización
+  automática, actualizar, idioma, tema, cerrar sesión y navegación de auditoría.
+- Vista dedicada de Integridad en la web: entrada en el menú, selector de instancia, horas
+  sin sello, resumen de sellos, actualizar y atajos `i`, `s`, `v` y `r`.
+- Exportación de sellos en JSON desde la vista Integridad del escritorio (tecla `e`).
+
+### Mejoras
+
+- El interruptor de actualización automática también pausa la actualización automática de la
+  vista Registros, con un aviso de pausa.
+- El formulario de informes programados recorre sus campos con Tab y Shift+Tab.
+- La etiqueta «Correo» en español para los canales de correo en el selector de informes
+  programados.
+- El detalle de evento del escritorio muestra el aviso de sentencia incompleta.
+
+### Correcciones
+
+- Los avisos de integridad del panel y de Agentes abren ahora la vista Integridad con la
+  instancia ya seleccionada.
+- Se actualizaron las ayudas de las acciones nuevas.
+
 ## [0.1.55] - 2026-12-25
 
 ### Antes de actualizar
