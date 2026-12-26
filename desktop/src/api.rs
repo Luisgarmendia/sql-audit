@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,7 +20,12 @@ use crate::format;
 use crate::i18n;
 use crate::logging;
 
-pub const DEFAULT_API_BASE: &str = "http://127.0.0.1:8080";
+pub const DEFAULT_API_BASE: &str = "https://127.0.0.1:8080";
+pub const DEPRECATED_TOKEN_FLAG_NOTICE: &str =
+    "--token is deprecated; use --token-file <path> instead";
+pub const PLAINTEXT_HTTP_LOOPBACK_WARNING: &str =
+    "warning: sending the bearer token over plaintext http:// to a loopback host; use https:// when possible";
+static PLAINTEXT_TOKEN_WARNING_LOGGED: AtomicBool = AtomicBool::new(false);
 pub const EVENT_PAGE_LIMIT: usize = 200;
 /// Audit list reads may scan a large events database; allow them 20s.
 pub const AUDIT_READ_TIMEOUT: Duration = Duration::from_secs(20);
@@ -3338,6 +3344,8 @@ pub fn token_search_paths() -> Vec<String> {
 
 /// Resolves the admin token: `--token` > `SQLAUDIT_TOKEN` > `--token-file` >
 /// `SQLAUDIT_TOKEN_FILE` > `controld-data/admin.token` > platform install paths.
+/// `--token` stays accepted for compatibility; callers show
+/// [`DEPRECATED_TOKEN_FLAG_NOTICE`] pointing at `--token-file`.
 /// `env` and `read_file` are injected so the order is testable without touching
 /// the environment or filesystem. Unreadable or blank sources fall through to
 /// the next one.
@@ -3372,6 +3380,75 @@ fn resolve_token_for(
     files
         .into_iter()
         .find_map(|path| non_blank(read_file(&path)))
+}
+
+/// Deprecation notice when the legacy `--token` flag appears in argv.
+pub fn deprecated_token_notice(args: &[String]) -> Option<&'static str> {
+    args.iter()
+        .skip(1)
+        .find(|arg| *arg == "--token" || arg.starts_with("--token="))
+        .map(|_| DEPRECATED_TOKEN_FLAG_NOTICE)
+}
+
+fn base_scheme_and_host(base: &str) -> Option<(&str, &str)> {
+    let trimmed = base.trim();
+    let scheme_end = trimmed.find("://")?;
+    let scheme = &trimmed[..scheme_end];
+    let rest = &trimmed[scheme_end + 3..];
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if let Some(stripped) = host_port.strip_prefix('[') {
+        stripped.split(']').next().unwrap_or(stripped)
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    (!host.is_empty()).then_some((scheme, host))
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim().trim_end_matches('.');
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "::1" | "localhost"
+    )
+}
+
+/// Checks whether a bearer token may be sent to `base`.
+///
+/// Plaintext `http://` to a non-loopback host is refused with a clear error.
+/// Plaintext `http://` to loopback is accepted and yields the warning text.
+/// HTTPS and token-less requests need no warning.
+pub fn token_transport_check(base: &str, token: &str) -> Result<Option<&'static str>, String> {
+    if token.trim().is_empty() {
+        return Ok(None);
+    }
+    let Some((scheme, host)) = base_scheme_and_host(base) else {
+        return Ok(None);
+    };
+    if !scheme.eq_ignore_ascii_case("http") {
+        return Ok(None);
+    }
+    if is_loopback_host(host) {
+        return Ok(Some(PLAINTEXT_HTTP_LOOPBACK_WARNING));
+    }
+    Err(format!(
+        "refusing to send the bearer token over plaintext http:// to non-loopback host {host}; use https:// or a loopback address (127.0.0.1, ::1, localhost) instead"
+    ))
+}
+
+/// Validates token transport, logging the loopback plaintext warning once per
+/// process run. Returns the refusal message for non-loopback plaintext HTTP.
+pub fn report_token_transport(base: &str, token: &str) -> Result<(), String> {
+    match token_transport_check(base, token)? {
+        Some(warning) => {
+            if !PLAINTEXT_TOKEN_WARNING_LOGGED.swap(true, Ordering::Relaxed) {
+                logging::warn(warning);
+            }
+            Ok(())
+        }
+        None => Ok(()),
+    }
 }
 
 /// Resolves the extra CA certificate bundle path: `--ca-cert` > `SQLAUDIT_CA_CERT`.
@@ -4096,6 +4173,9 @@ fn request_json<T: DeserializeOwned>(
     token: &str,
     path: &str,
 ) -> Result<T, (FetchError, Option<u16>)> {
+    if let Err(message) = report_token_transport(base, token) {
+        return Err((FetchError::Other(message), None));
+    }
     let url = format!("{base}{path}");
     let (language_header, language) = accept_language_header(i18n::current());
     let request = agent
@@ -4634,6 +4714,9 @@ fn send_request_full_body(
     body: Option<&Value>,
     timeout: Duration,
 ) -> Result<RawResponse, (ApiError, String)> {
+    if let Err(message) = report_token_transport(base, token) {
+        return Err((ApiError::from(message), String::new()));
+    }
     let agent = tls.agent(timeout);
     let (language_header, language) = accept_language_header(i18n::current());
     let mut request = agent
@@ -6788,6 +6871,117 @@ mod tests {
         ] {
             assert!(error_cert_hosts(body).is_empty(), "{body}");
         }
+    }
+
+    #[test]
+    fn default_api_base_is_https_loopback() {
+        assert_eq!(DEFAULT_API_BASE, "https://127.0.0.1:8080");
+        assert_eq!(
+            resolve_api_base(strings(&["sql-audit-desktop"]), None),
+            "https://127.0.0.1:8080"
+        );
+        assert_eq!(
+            resolve_api_base(strings(&["sql-audit-desktop"]), Some("  ".into())),
+            "https://127.0.0.1:8080"
+        );
+    }
+
+    #[test]
+    fn bearer_token_is_refused_over_plaintext_http_to_a_non_loopback_host() {
+        let error = send_request(
+            "http://192.0.2.1:8080",
+            "tok",
+            &TlsConfig::default(),
+            "GET",
+            "/api/overview",
+            None,
+            Duration::from_millis(100),
+        )
+        .unwrap_err();
+        assert!(error.contains("plaintext"), "{error}");
+        assert!(error.contains("192.0.2.1"), "{error}");
+        assert!(error.contains("https://"), "{error}");
+
+        let agent = TlsConfig::default().agent(Duration::from_millis(100));
+        let (error, status) = request_json::<Overview>(
+            "GET",
+            &agent,
+            "http://192.0.2.1:8080",
+            "tok",
+            "/api/overview",
+        )
+        .unwrap_err();
+        assert_eq!(status, None);
+        match error {
+            FetchError::Other(message) => {
+                assert!(message.contains("plaintext"), "{message}");
+                assert!(message.contains("192.0.2.1"), "{message}");
+            }
+            FetchError::Unauthorized => panic!("expected a transport refusal"),
+        }
+    }
+
+    #[test]
+    fn loopback_plaintext_with_token_is_allowed_with_a_warning() {
+        for base in [
+            "http://127.0.0.1:8080",
+            "http://localhost:9000",
+            "http://LOCALHOST/",
+            "http://[::1]:8080",
+        ] {
+            assert_eq!(
+                token_transport_check(base, "tok"),
+                Ok(Some(PLAINTEXT_HTTP_LOOPBACK_WARNING)),
+                "{base}"
+            );
+        }
+        assert!(PLAINTEXT_HTTP_LOOPBACK_WARNING.contains("plaintext"));
+        assert!(PLAINTEXT_HTTP_LOOPBACK_WARNING.contains("warning"));
+        assert!(PLAINTEXT_HTTP_LOOPBACK_WARNING.contains("http://"));
+        assert_eq!(
+            token_transport_check("https://192.0.2.1:8080", "tok"),
+            Ok(None)
+        );
+        assert_eq!(
+            token_transport_check("http://192.0.2.1:8080", ""),
+            Ok(None)
+        );
+        assert_eq!(
+            token_transport_check("http://192.0.2.1:8080", "   "),
+            Ok(None)
+        );
+        let error = token_transport_check("http://192.0.2.1:8080", "tok").unwrap_err();
+        assert!(error.contains("plaintext"), "{error}");
+        assert!(error.contains("192.0.2.1"), "{error}");
+        assert!(error.contains("https://"), "{error}");
+    }
+
+    #[test]
+    fn token_flag_is_accepted_but_deprecated_towards_token_file() {
+        for argv in [
+            strings(&["sql-audit-desktop", "--token", "legacy"]),
+            strings(&["sql-audit-desktop", "--token=legacy"]),
+        ] {
+            assert_eq!(
+                deprecated_token_notice(&argv),
+                Some(DEPRECATED_TOKEN_FLAG_NOTICE)
+            );
+        }
+        assert!(DEPRECATED_TOKEN_FLAG_NOTICE.contains("--token-file"));
+        assert!(DEPRECATED_TOKEN_FLAG_NOTICE.contains("--token"));
+        assert!(DEPRECATED_TOKEN_FLAG_NOTICE.contains("deprecated"));
+        assert_eq!(
+            deprecated_token_notice(&strings(&[
+                "sql-audit-desktop",
+                "--token-file",
+                "legacy"
+            ])),
+            None
+        );
+        assert_eq!(
+            token_with_platform(&["--token", "legacy"], TokenPlatform::Other, &[], &[]).as_deref(),
+            Some("legacy")
+        );
     }
 
     #[test]

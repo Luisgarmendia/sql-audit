@@ -118,6 +118,9 @@ fn run() -> Result<(), String> {
             .map(Lang::as_str),
     ));
     let cli = profile::parse_args(&args)?;
+    if let Some(notice) = api::deprecated_token_notice(&args) {
+        eprintln!("{notice}");
+    }
     let lang = profile::resolve_language(&cli, env_lang.as_deref(), saved.as_ref());
     apply_language(lang);
     if cli.help {

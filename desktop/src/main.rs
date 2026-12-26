@@ -41,11 +41,25 @@ fn main() {
             ("api", &api),
         ],
     ));
+    if let Some(notice) = api::deprecated_token_notice(&args) {
+        eprintln!("{notice}");
+        logging::warn(notice);
+    }
     let token = api::resolve_token(
         &args,
         |name| std::env::var(name).ok(),
         |path| std::fs::read_to_string(path).ok(),
     );
+    let transport_error = api::report_token_transport(
+        &api_base,
+        token.as_deref().unwrap_or(""),
+    )
+    .err()
+    .map(|error| {
+        logging::error(&error);
+        eprintln!("{error}");
+        error
+    });
     let ca_cert = api::resolve_ca_cert(&args, std::env::var("SQLAUDIT_CA_CERT").ok());
     let (tls, startup_error) = match ca_cert {
         Some(path) => match api::TlsConfig::from_ca_file(&path) {
@@ -60,6 +74,7 @@ fn main() {
         },
         None => (api::TlsConfig::default(), None),
     };
+    let startup_error = startup_error.or(transport_error);
     application()
         .with_assets(app::sidebar::Assets)
         .run(move |cx: &mut App| {

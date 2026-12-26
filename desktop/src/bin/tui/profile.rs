@@ -4,12 +4,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use sql_audit_desktop::api;
 use sql_audit_desktop::i18n::{self, Lang};
 
 /// What the user typed on the command line.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Cli {
     pub url: Option<String>,
+    /// Legacy `--token` value; still accepted, prints a deprecation notice.
+    pub token: Option<String>,
     pub token_file: Option<String>,
     pub insecure: bool,
     /// `--view panel|audit|alarms|agents`
@@ -28,8 +31,8 @@ pub struct Cli {
     pub lang: Option<String>,
 }
 
-/// Parses `--url`, `--token-file` and `--insecure` (both `--flag value` and
-/// `--flag=value`). The program name is skipped.
+/// Parses `--url`, `--token`, `--token-file` and `--insecure` (both
+/// `--flag value` and `--flag=value`). The program name is skipped.
 pub fn parse_args(args: &[String]) -> Result<Cli, String> {
     let mut cli = Cli::default();
     let mut iter = args.iter().skip(1).peekable();
@@ -48,6 +51,10 @@ pub fn parse_args(args: &[String]) -> Result<Cli, String> {
             cli.url = Some(required_value(arg, iter.next().map(String::as_str))?);
         } else if let Some(value) = arg.strip_prefix("--url=") {
             cli.url = Some(required_value("--url", Some(value))?);
+        } else if arg == "--token" {
+            cli.token = Some(required_value(arg, iter.next().map(String::as_str))?);
+        } else if let Some(value) = arg.strip_prefix("--token=") {
+            cli.token = Some(required_value("--token", Some(value))?);
         } else if arg == "--token-file" {
             cli.token_file = Some(required_value(arg, iter.next().map(String::as_str))?);
         } else if let Some(value) = arg.strip_prefix("--token-file=") {
@@ -355,18 +362,25 @@ pub fn resolve_settings(
         .or_else(|| profile.map(|profile| profile.url.clone()))
         .map(|url| normalize_url(&url))
         .unwrap_or_default();
-    let token_file = cli.token_file.clone().or(env_token_file);
-    let token = match token_file {
-        Some(path) if !path.trim().is_empty() => read_token(&path)?,
-        _ => profile
-            .map(|profile| profile.token.clone())
-            .unwrap_or_default(),
+    let token = match cli.token.clone().filter(|token| !token.trim().is_empty()) {
+        Some(token) => token,
+        None => {
+            let token_file = cli.token_file.clone().or(env_token_file);
+            match token_file {
+                Some(path) if !path.trim().is_empty() => read_token(&path)?,
+                _ => profile
+                    .map(|profile| profile.token.clone())
+                    .unwrap_or_default(),
+            }
+        }
     };
-    Ok(Settings {
+    let settings = Settings {
         url,
         token,
         insecure: cli.insecure,
-    })
+    };
+    api::report_token_transport(&settings.url, &settings.token)?;
+    Ok(settings)
 }
 
 #[cfg(test)]
@@ -506,15 +520,15 @@ mod tests {
 
     #[test]
     fn flags_beat_environment_which_beats_the_profile() {
-        let profile = ConnectionProfile::new("http://perfil:8080", "token-perfil");
+        let profile = ConnectionProfile::new("https://perfil:8080", "token-perfil");
         let settings = resolve_settings(
             &Cli {
-                url: Some("http://flag:9000/".into()),
+                url: Some("https://flag:9000/".into()),
                 token_file: Some("/run/token".into()),
                 insecure: true,
                 ..Cli::default()
             },
-            Some("http://env:8080".into()),
+            Some("https://env:8080".into()),
             Some("/run/env-token".into()),
             Some(&profile),
             |path| Ok(format!("token-de-{path}")),
@@ -523,7 +537,7 @@ mod tests {
         assert_eq!(
             settings,
             Settings {
-                url: "http://flag:9000".into(),
+                url: "https://flag:9000".into(),
                 token: "token-de-/run/token".into(),
                 insecure: true,
             }
@@ -531,13 +545,13 @@ mod tests {
 
         let settings = resolve_settings(
             &Cli::default(),
-            Some("http://env:8080/".into()),
+            Some("https://env:8080/".into()),
             None,
             Some(&profile),
             |_| unreachable!(),
         )
         .unwrap();
-        assert_eq!(settings.url, "http://env:8080");
+        assert_eq!(settings.url, "https://env:8080");
         assert_eq!(settings.token, "token-perfil");
     }
 
@@ -688,6 +702,81 @@ mod tests {
         save_language(&fresh, Lang::En).unwrap();
         assert_eq!(load_profile(&fresh).unwrap().unwrap().lang, Some(Lang::En));
         fs::remove_dir_all(&fresh_dir).unwrap();
+    }
+
+    #[test]
+    fn token_flag_is_accepted_for_compatibility_and_resolves_the_token() {
+        let cli = parse_args(&args(&["--token", "legacy"])).unwrap();
+        assert_eq!(cli.token.as_deref(), Some("legacy"));
+        let cli = parse_args(&args(&["--token=legacy"])).unwrap();
+        assert_eq!(cli.token.as_deref(), Some("legacy"));
+        assert_eq!(
+            parse_args(&args(&["--token"])).unwrap_err(),
+            "falta el valor de --token"
+        );
+        let settings = resolve_settings(
+            &Cli {
+                token: Some("legacy".into()),
+                ..Cli::default()
+            },
+            Some("https://cp:8443".into()),
+            None,
+            None,
+            |_| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(settings.token, "legacy");
+        assert_eq!(
+            resolve_settings(
+                &Cli {
+                    token: Some("legacy".into()),
+                    token_file: Some("/run/token".into()),
+                    ..Cli::default()
+                },
+                Some("https://cp:8443".into()),
+                None,
+                None,
+                |_| Ok("from-file".into()),
+            )
+            .unwrap()
+            .token,
+            "legacy"
+        );
+    }
+
+    #[test]
+    fn plaintext_http_to_non_loopback_is_refused_for_a_token_connection() {
+        let remote = ConnectionProfile::new("http://192.0.2.1:8080", "tok");
+        let error = resolve_settings(
+            &Cli::default(),
+            None,
+            None,
+            Some(&remote),
+            |_| unreachable!(),
+        )
+        .unwrap_err();
+        assert!(error.contains("plaintext"), "{error}");
+        assert!(error.contains("192.0.2.1"), "{error}");
+
+        let loopback = ConnectionProfile::new("http://127.0.0.1:8080", "tok");
+        assert!(resolve_settings(
+            &Cli::default(),
+            None,
+            None,
+            Some(&loopback),
+            |_| unreachable!(),
+        )
+        .is_ok());
+
+        let no_token = ConnectionProfile::new("http://192.0.2.1:8080", "");
+        assert!(resolve_settings(
+            &Cli::default(),
+            None,
+            None,
+            Some(&no_token),
+            |_| unreachable!(),
+        )
+        .is_ok());
     }
 
     #[test]
