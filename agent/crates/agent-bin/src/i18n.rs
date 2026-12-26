@@ -249,6 +249,14 @@ const ES: &[(&str, &str)] = &[
         "faltan los datos de conexión a SQL Server (SQL_HOST, SQL_AUTH, SQL_USER y contraseña)",
     ),
     ("error.runtime", "no se pudo iniciar el runtime"),
+    (
+        "error.instance_running",
+        "Ya hay un agente en ejecución para el directorio de datos {dir}.",
+    ),
+    (
+        "error.lock_failed",
+        "No se pudo bloquear la instancia del agente ({error})",
+    ),
     ("error.empty_instance_id", "INSTANCE_ID vacío"),
     (
         "error.no_log",
@@ -529,6 +537,14 @@ const EN: &[(&str, &str)] = &[
         "missing SQL Server connection settings (SQL_HOST, SQL_AUTH, SQL_USER and password)",
     ),
     ("error.runtime", "could not start the runtime"),
+    (
+        "error.instance_running",
+        "An agent is already running for the data directory {dir}.",
+    ),
+    (
+        "error.lock_failed",
+        "Could not lock the agent instance ({error})",
+    ),
     ("error.empty_instance_id", "INSTANCE_ID is empty"),
     (
         "error.no_log",
@@ -771,5 +787,31 @@ mod tests {
             "denied\nNothing was installed."
         );
         assert!(t("winacl.explain_footer").starts_with("The agent location"));
+    }
+
+    #[test]
+    fn instance_lock_errors_are_localized() {
+        {
+            let _lang = use_lang(Lang::Es);
+            assert_eq!(
+                t_fmt("error.instance_running", &[("dir", "/data")]),
+                "Ya hay un agente en ejecución para el directorio de datos /data."
+            );
+            assert_eq!(
+                t_fmt("error.lock_failed", &[("error", "denied")]),
+                "No se pudo bloquear la instancia del agente (denied)"
+            );
+        }
+        {
+            let _lang = use_lang(Lang::En);
+            assert_eq!(
+                t_fmt("error.instance_running", &[("dir", "/data")]),
+                "An agent is already running for the data directory /data."
+            );
+            assert_eq!(
+                t_fmt("error.lock_failed", &[("error", "denied")]),
+                "Could not lock the agent instance (denied)"
+            );
+        }
     }
 }

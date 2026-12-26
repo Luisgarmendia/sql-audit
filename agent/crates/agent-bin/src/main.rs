@@ -266,11 +266,33 @@ fn flag_form(sub: &str, rest: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// True for the agent pipeline (foreground or service); one-shot management
+/// commands stay outside the single-instance lock and startup rollback.
+fn is_pipeline_run(args: &[String]) -> bool {
+    !args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--check" | "--discover-audits" | "--peek"))
+}
+
 /// Runs the agent (or `--check`) in the foreground until ctrl-c.
 pub fn run_foreground(args: Vec<String>) -> Result<ExitCode> {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+    let pipeline = is_pipeline_run(&args);
+    let data_dir = config::early_data_dir(&args, |key| std::env::var(key).ok(), exe_dir.as_deref());
+    let _lock = if pipeline {
+        Some(platform::acquire_instance_lock(&data_dir)?)
+    } else {
+        None
+    };
+    let guard = platform::foreground_guard();
+    let mut startup = pipeline.then(|| runner::startup(&data_dir, &guard));
+    if let Some(startup) = startup.as_mut() {
+        if let Some(exit) = startup.take_exit() {
+            return exit.map(|()| ExitCode::SUCCESS);
+        }
+    }
     let invocation = config::load(args, |k| std::env::var(k).ok(), exe_dir.as_deref())
         .context("invalid configuration")?;
     // The ring/spool only serves a running agent; one-shot commands stay plain.
@@ -284,6 +306,9 @@ pub fn run_foreground(args: Vec<String>) -> Result<ExitCode> {
         logs.as_ref()
             .map(|logs| capture::LogCapture::new(logs.clone())),
     );
+    if let Some(startup) = startup.as_ref() {
+        startup.log_notice();
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -312,12 +337,8 @@ pub fn run_foreground(args: Vec<String>) -> Result<ExitCode> {
         tracing::warn!("{w}");
     }
     let ctrl_c = async { tokio::signal::ctrl_c().await.context("waiting for ctrl-c") };
-    runtime.block_on(runner::run(
-        invocation.config,
-        logs,
-        ctrl_c,
-        platform::foreground_guard(),
-    ))?;
+    let applier = startup.and_then(runner::Startup::applier);
+    runtime.block_on(runner::run(invocation.config, logs, ctrl_c, guard, applier))?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -389,8 +410,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        config_path_for_language, flag_form, log_stream, resolve_command_language, split_lang_flag,
-        LogStream,
+        config_path_for_language, flag_form, is_pipeline_run, log_stream, resolve_command_language,
+        split_lang_flag, LogStream,
     };
     use crate::i18n::Lang;
     use std::path::Path;
@@ -407,6 +428,19 @@ mod tests {
             flag_form("discover", &rest),
             ["--discover-audits", "--config", "a.conf"]
         );
+    }
+
+    #[test]
+    fn only_the_pipeline_takes_the_instance_lock_and_early_rollback() {
+        assert!(is_pipeline_run(&s(&[])));
+        assert!(is_pipeline_run(&s(&["--config", "a.conf"])));
+        for management in [
+            s(&["--check"]),
+            s(&["--discover-audits"]),
+            s(&["--peek", "3"]),
+        ] {
+            assert!(!is_pipeline_run(&management), "{management:?}");
+        }
     }
 
     #[test]

@@ -47,6 +47,139 @@ pub fn foreground_guard() -> RestartGuard {
     })
 }
 
+/// Linux single-instance lock for the agent pipeline: one abstract Unix socket
+/// per canonical data directory. The kernel releases it on process exit/crash.
+#[cfg(target_os = "linux")]
+mod instance_lock {
+    use std::io;
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixListener};
+    use std::path::{Component, Path, PathBuf};
+
+    const PREFIX: &str = "sqlaudit-agent-";
+    const MAX_ABSTRACT_NAME: usize = 107;
+
+    pub(super) struct InstanceLock {
+        _listener: UnixListener,
+    }
+
+    pub(super) enum LockError {
+        InUse,
+        Io(io::Error),
+    }
+
+    /// Stable lock name: FNV-1a 128 of the canonical data directory.
+    pub(super) fn lock_name(data_dir: &Path) -> String {
+        let canonical = canonical_dir(data_dir);
+        let name = format!(
+            "{PREFIX}{:032x}",
+            fnv1a128(canonical.as_os_str().as_encoded_bytes())
+        );
+        debug_assert!(name.len() <= MAX_ABSTRACT_NAME);
+        name
+    }
+
+    pub(super) fn acquire(data_dir: &Path) -> Result<InstanceLock, LockError> {
+        let name = lock_name(data_dir);
+        let address = SocketAddr::from_abstract_name(name.as_bytes()).map_err(LockError::Io)?;
+        match UnixListener::bind_addr(&address) {
+            Ok(listener) => Ok(InstanceLock {
+                _listener: listener,
+            }),
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => Err(LockError::InUse),
+            Err(error) => Err(LockError::Io(error)),
+        }
+    }
+
+    fn canonical_dir(path: &Path) -> PathBuf {
+        let absolute = if path.is_absolute() {
+            normalize(path)
+        } else {
+            std::env::current_dir()
+                .map_or_else(|_| normalize(path), |cwd| normalize(&cwd.join(path)))
+        };
+        if let Ok(canonical) = std::fs::canonicalize(&absolute) {
+            return canonical;
+        }
+        // Resolve symlinks in the nearest existing ancestor, then append the rest.
+        let mut tail = Vec::new();
+        let mut probe = absolute.as_path();
+        loop {
+            if let Ok(mut base) = std::fs::canonicalize(probe) {
+                for part in tail.into_iter().rev() {
+                    base.push(part);
+                }
+                return base;
+            }
+            let Some(name) = probe.file_name() else {
+                return absolute;
+            };
+            tail.push(name.to_os_string());
+            match probe.parent() {
+                Some(parent) => probe = parent,
+                None => return absolute,
+            }
+        }
+    }
+
+    fn normalize(path: &Path) -> PathBuf {
+        let mut out = PathBuf::new();
+        for component in path.components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    out.pop();
+                }
+                other => out.push(other.as_os_str()),
+            }
+        }
+        out
+    }
+
+    fn fnv1a128(bytes: &[u8]) -> u128 {
+        const OFFSET: u128 = 0x6c62272e07bb014262b821756295c58d;
+        const PRIME: u128 = 0x0000000001000000000000000000013b;
+        let mut hash = OFFSET;
+        for &byte in bytes {
+            hash ^= u128::from(byte);
+            hash = hash.wrapping_mul(PRIME);
+        }
+        hash
+    }
+}
+
+/// Held for the whole agent pipeline run (foreground or service). On Linux it
+/// prevents a second agent against the same data directory before any buffer or
+/// state is opened; other platforms keep their existing single-service check.
+#[cfg(target_os = "linux")]
+pub struct InstanceLock {
+    _inner: instance_lock::InstanceLock,
+}
+
+#[cfg(not(target_os = "linux"))]
+pub struct InstanceLock;
+
+#[cfg(target_os = "linux")]
+pub fn acquire_instance_lock(data_dir: &Path) -> Result<InstanceLock> {
+    let dir = data_dir.display().to_string();
+    match instance_lock::acquire(data_dir) {
+        Ok(inner) => Ok(InstanceLock { _inner: inner }),
+        Err(instance_lock::LockError::InUse) => bail!(
+            "{}",
+            crate::i18n::t_fmt("error.instance_running", &[("dir", &dir)])
+        ),
+        Err(instance_lock::LockError::Io(error)) => {
+            let message = crate::i18n::t_fmt("error.lock_failed", &[("error", &error.to_string())]);
+            Err(anyhow::Error::new(error).context(message))
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn acquire_instance_lock(_data_dir: &Path) -> Result<InstanceLock> {
+    Ok(InstanceLock)
+}
+
 /// Fails with a clear message unless running as root.
 pub fn require_privileges() -> Result<()> {
     let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
@@ -285,4 +418,64 @@ pub fn existing_binary_path(naming: &Naming) -> Result<Option<String>> {
         .find_map(|l| l.strip_prefix("ExecStart="))
         .unwrap_or_default();
     Ok(Some(exec.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(target_os = "linux")]
+    mod linux_lock {
+        use super::super::{acquire_instance_lock, instance_lock};
+        use crate::i18n::{self, Lang};
+        use std::path::Path;
+
+        #[test]
+        fn lock_name_is_stable_and_distinguishes_data_directories() {
+            let dir = tempfile::tempdir().unwrap();
+            let a = dir.path().join("a");
+            let b = dir.path().join("b");
+            std::fs::create_dir_all(&a).unwrap();
+            std::fs::create_dir_all(&b).unwrap();
+
+            let name_a = instance_lock::lock_name(&a);
+            assert_eq!(name_a, instance_lock::lock_name(&a.join(".")));
+            assert_eq!(
+                instance_lock::lock_name(&a.join("missing")),
+                instance_lock::lock_name(&a.join("x").join("..").join("missing"))
+            );
+            assert_ne!(name_a, instance_lock::lock_name(&b));
+            assert!(name_a.starts_with("sqlaudit-agent-"), "{name_a}");
+            assert!(name_a.len() <= 107, "{name_a}");
+            assert!(!name_a.contains('\0'));
+            assert_eq!(name_a, instance_lock::lock_name(Path::new(&a)));
+        }
+
+        #[test]
+        fn lock_conflicts_until_released_and_reports_localized_errors() {
+            let dir = tempfile::tempdir().unwrap();
+            let first = acquire_instance_lock(dir.path()).expect("first lock");
+            assert!(matches!(
+                instance_lock::acquire(dir.path()),
+                Err(instance_lock::LockError::InUse)
+            ));
+            let es = {
+                let _lang = i18n::use_lang(Lang::Es);
+                acquire_instance_lock(dir.path())
+                    .err()
+                    .expect("conflict")
+                    .to_string()
+            };
+            assert!(es.contains("Ya hay un agente en ejecución"), "{es}");
+            let en = {
+                let _lang = i18n::use_lang(Lang::En);
+                acquire_instance_lock(dir.path())
+                    .err()
+                    .expect("conflict")
+                    .to_string()
+            };
+            assert!(en.contains("An agent is already running"), "{en}");
+            drop(first);
+            let second = acquire_instance_lock(dir.path()).expect("released lock");
+            drop(second);
+        }
+    }
 }

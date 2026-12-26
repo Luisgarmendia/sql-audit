@@ -2,6 +2,7 @@
 //! Windows service. The caller decides what "stop" means (ctrl-c, SCM Stop).
 
 use crate::config::{Config, SourceKind};
+use agent_core::pb::RestartBlocker;
 use agent_core::{
     staging_dir, AgentUpdater, Applier, ApplyError, ApplyOutcome, ApplyRequest, ApplyStep,
     AsyncBuffer, AuditHealthCollector, AuditPathSetting, BufferError, ClientConfig, Clock,
@@ -17,7 +18,111 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
-type SelfApplier = Applier<RealFs, SystemClock>;
+pub(crate) type SelfApplier = Applier<RealFs, SystemClock>;
+
+/// Startup update check result: the applier to hand to [`run`], an exit to return
+/// before config/logging, and a deferred log notice when the guard blocked exit.
+pub(crate) struct Startup {
+    applier: Option<Arc<SelfApplier>>,
+    exit: Option<Result<()>>,
+    notice: Option<RollbackNotice>,
+}
+
+struct RollbackNotice {
+    attempts: u64,
+    swapped: Result<(), ApplyError>,
+    blocker: RestartBlocker,
+}
+
+enum RollbackOutcome {
+    Verified(Result<(), ApplyError>),
+    Blocked {
+        swapped: Result<(), ApplyError>,
+        blocker: RestartBlocker,
+    },
+}
+
+impl Startup {
+    pub(crate) fn take_exit(&mut self) -> Option<Result<()>> {
+        self.exit.take()
+    }
+
+    pub(crate) fn log_notice(&self) {
+        if let Some(notice) = &self.notice {
+            notice.log();
+        }
+    }
+
+    pub(crate) fn applier(self) -> Option<Arc<SelfApplier>> {
+        self.applier
+    }
+}
+
+impl RollbackNotice {
+    fn log(&self) {
+        tracing::error!(
+            attempts = self.attempts,
+            "agent update did not start cleanly; rolling back"
+        );
+        match &self.swapped {
+            Ok(()) => tracing::error!(
+                blocker = ?self.blocker,
+                "previous agent version restored; it takes effect at the next start because nothing is verified to start the agent again"
+            ),
+            Err(error) => tracing::error!(%error, "agent update rollback failed"),
+        }
+    }
+}
+
+/// Performs the startup rollback check before config validation and logging init.
+/// The returned applier carries the pending-update state for the whole run so
+/// [`run`] never calls `on_start` again.
+pub(crate) fn startup(data_dir: &Path, guard: &RestartGuard) -> Startup {
+    let applier = match std::env::current_exe() {
+        Ok(exe) => Some(Arc::new(Applier::new(
+            exe,
+            staging_dir(data_dir),
+            agent_core::VERSION,
+            RealFs,
+            SystemClock::new(),
+        ))),
+        Err(error) => {
+            tracing::warn!(%error, "cannot locate the executable; agent self-update disabled");
+            None
+        }
+    };
+    let Some(applier) = applier else {
+        return Startup {
+            applier: None,
+            exit: None,
+            notice: None,
+        };
+    };
+    if let StartupAction::Rollback { attempts } = applier.on_start() {
+        let outcome = rollback_outcome(guard, || applier.rollback());
+        return match outcome {
+            RollbackOutcome::Verified(swapped) => Startup {
+                applier: Some(applier),
+                exit: Some(rolled_back(swapped)),
+                notice: None,
+            },
+            RollbackOutcome::Blocked { swapped, blocker } => Startup {
+                applier: Some(applier),
+                exit: None,
+                notice: Some(RollbackNotice {
+                    attempts,
+                    swapped,
+                    blocker,
+                }),
+            },
+        };
+    }
+    Startup {
+        applier: Some(applier),
+        exit: None,
+        notice: None,
+    }
+}
 
 /// How often the unconfirmed-update timeout is checked.
 const CONFIRMATION_POLL: Duration = Duration::from_secs(5);
@@ -108,29 +213,9 @@ pub async fn run(
     logs: Option<LogBuffer>,
     shutdown: impl Future<Output = Result<()>>,
     guard: RestartGuard,
+    applier: Option<Arc<SelfApplier>>,
 ) -> Result<()> {
     let data_dir = data_dir(&cfg);
-    let applier = match std::env::current_exe() {
-        Ok(exe) => Some(Arc::new(Applier::new(
-            exe,
-            staging_dir(&data_dir),
-            agent_core::VERSION,
-            RealFs,
-            SystemClock::new(),
-        ))),
-        Err(error) => {
-            tracing::warn!(%error, "cannot locate the executable; agent self-update disabled");
-            None
-        }
-    };
-    if let Some(applier) = &applier {
-        if let StartupAction::Rollback { attempts } = applier.on_start() {
-            tracing::error!(attempts, "agent update did not start cleanly; rolling back");
-            if let Some(exit) = startup_rollback(&guard, || applier.rollback()) {
-                return exit;
-            }
-        }
-    }
     let (trigger_tx, mut trigger_rx) = mpsc::unbounded_channel();
     let mut shutdown = std::pin::pin!(shutdown);
     let restart_tx = trigger_tx.clone();
@@ -177,22 +262,15 @@ pub async fn run(
 /// The swap comes first, whatever `guard` says: the running version is likely
 /// about to crash, and the previous binary must already be on disk when it does.
 /// The process only exits when something will start it again.
-fn startup_rollback(
+fn rollback_outcome(
     guard: &RestartGuard,
     rollback: impl FnOnce() -> Result<(), ApplyError>,
-) -> Option<Result<()>> {
+) -> RollbackOutcome {
     let swapped = rollback();
-    if let Err(blocker) = guard() {
-        match swapped {
-            Ok(()) => tracing::error!(
-                blocker = ?blocker,
-                "previous agent version restored; it takes effect at the next start because nothing is verified to start the agent again"
-            ),
-            Err(error) => tracing::error!(%error, "agent update rollback failed"),
-        }
-        return None;
+    match guard() {
+        Ok(()) => RollbackOutcome::Verified(swapped),
+        Err(blocker) => RollbackOutcome::Blocked { swapped, blocker },
     }
-    Some(rolled_back(swapped))
 }
 
 /// Acts on a pipeline trigger; `Some` ends the process. It only ends when `guard`
@@ -252,10 +330,7 @@ fn rolled_back(swapped: Result<(), ApplyError>) -> Result<()> {
 
 /// The agent data directory: where the buffer lives.
 fn data_dir(cfg: &Config) -> PathBuf {
-    cfg.buffer_path
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+    crate::config::data_dir_of_buffer(&cfg.buffer_path)
 }
 
 async fn run_pipeline(
@@ -592,7 +667,7 @@ mod tests {
 
     #[test]
     fn a_startup_rollback_swaps_first_and_exits_only_when_it_will_be_started_again() {
-        for (verified, exits) in [(true, true), (false, false)] {
+        for (verified, should_exit) in [(true, true), (false, false)] {
             let calls = Arc::new(Mutex::new(Vec::new()));
             let asked = calls.clone();
             let guard: RestartGuard = Arc::new(move || {
@@ -603,19 +678,30 @@ mod tests {
                     Err(RestartBlocker::RecoveryUnverified)
                 }
             });
-            let outcome = startup_rollback(&guard, || {
+            let outcome = rollback_outcome(&guard, || {
                 calls.lock().unwrap().push("swap");
                 Ok(())
             });
-            assert_eq!(outcome.is_some_and(|r| r.is_err()), exits);
+            let exits = match outcome {
+                RollbackOutcome::Verified(swapped) => rolled_back(swapped).is_err(),
+                RollbackOutcome::Blocked { .. } => false,
+            };
+            assert_eq!(exits, should_exit);
             // A version about to crash must already be gone from disk.
             assert_eq!(*calls.lock().unwrap(), ["swap", "guard"]);
         }
         let failed = || Err(ApplyError::Swap("locked".into()));
         let verified: RestartGuard = Arc::new(|| Ok(()));
-        assert!(startup_rollback(&verified, failed).is_some_and(|r| r.is_err()));
+        let exits = match rollback_outcome(&verified, failed) {
+            RollbackOutcome::Verified(swapped) => rolled_back(swapped).is_err(),
+            RollbackOutcome::Blocked { .. } => false,
+        };
+        assert!(exits);
         let blocked: RestartGuard = Arc::new(|| Err(RestartBlocker::NotAService));
-        assert!(startup_rollback(&blocked, failed).is_none());
+        assert!(matches!(
+            rollback_outcome(&blocked, failed),
+            RollbackOutcome::Blocked { .. }
+        ));
     }
 
     #[test]

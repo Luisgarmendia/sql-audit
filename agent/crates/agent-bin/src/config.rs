@@ -650,6 +650,110 @@ impl Config {
     }
 }
 
+/// The agent data directory derived from a buffer path: where the buffer,
+/// exclusions, order ledger and staged updates live.
+pub fn data_dir_of_buffer(buffer_path: &Path) -> PathBuf {
+    buffer_path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+}
+
+fn early_flag_values(args: &[String]) -> (Option<String>, Option<String>) {
+    let (mut config, mut buffer) = (None, None);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--check" || arg == "--discover-audits" {
+            continue;
+        }
+        if arg == "--peek" {
+            let _ = args.next();
+            continue;
+        }
+        let Some((_, key)) = FLAGS.iter().find(|(flag, _)| *flag == arg) else {
+            continue;
+        };
+        let Some(value) = args.next() else {
+            break;
+        };
+        match *key {
+            "CONFIG" => config = Some(value.clone()),
+            "BUFFER_PATH" => buffer = Some(value.clone()),
+            _ => {}
+        }
+    }
+    (config, buffer)
+}
+
+/// `BUFFER_PATH` from a config file without requiring the rest of it to validate.
+fn early_file_buffer_path(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut found = None;
+    for raw in text.trim_start_matches('\u{feff}').lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() == "BUFFER_PATH" {
+            found = Some(parse_value(value));
+        }
+    }
+    found
+}
+
+/// Derives the data directory needed by the startup update rollback before the
+/// full configuration is validated.
+///
+/// Resolves `BUFFER_PATH` with the same precedence and path rules as
+/// [`Config::build`] (flags > env > file > default, file/default relative to the
+/// config file directory), tolerating invalid arguments and malformed or
+/// unreadable config lines. When the config cannot be read it falls back to the
+/// default buffer next to that config path, which is what a valid run with the
+/// same path would have used.
+pub fn early_data_dir(
+    args: &[String],
+    env: impl Fn(&str) -> Option<String>,
+    exe_dir: Option<&Path>,
+) -> PathBuf {
+    let (config_flag, buffer_flag) = early_flag_values(args);
+    let explicit = config_flag
+        .or_else(|| env("SQLAUDIT_CONFIG"))
+        .filter(|path| !path.trim().is_empty())
+        .map(PathBuf::from);
+    let path = explicit.or_else(|| {
+        exe_dir
+            .map(|dir| dir.join(DEFAULT_CONFIG_FILE))
+            .filter(|path| path.is_file())
+    });
+    let file_dir = path.as_ref().map(|path| {
+        path.parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+    });
+    let file_buffer = path.as_deref().and_then(early_file_buffer_path);
+    let buffer_flag = buffer_flag.filter(|value| !value.trim().is_empty());
+    let env_buffer = env("SQLAUDIT_BUFFER_PATH").filter(|value| !value.trim().is_empty());
+    let file_buffer = file_buffer.filter(|value| !value.trim().is_empty());
+    let (value, from_file) = if let Some(value) = buffer_flag {
+        (value, false)
+    } else if let Some(value) = env_buffer {
+        (value, false)
+    } else if let Some(value) = file_buffer {
+        (value, true)
+    } else {
+        (DEFAULT_BUFFER_PATH.to_string(), true)
+    };
+    let buffer = PathBuf::from(value);
+    let buffer = match (&file_dir, from_file) {
+        (Some(dir), true) if buffer.is_relative() => dir.join(buffer),
+        _ => buffer,
+    };
+    data_dir_of_buffer(&buffer)
+}
+
 /// Loads the configuration from `args` (without the program name), the environment and
 /// the config file: `--config`, else `SQLAUDIT_CONFIG`, else `agent.conf` in
 /// `exe_dir` when it exists. Flags: see `FLAGS` plus `--check`. Env: `SQLAUDIT_<KEY>`.
@@ -1441,5 +1545,107 @@ mod tests {
         // An invalid edit is rejected and leaves the file unchanged.
         assert!(crate::confedit::set_value(&path, "LANGUAGE", "fr").is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+
+    #[test]
+    fn early_data_dir_mirrors_valid_paths_and_falls_back_without_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let none = |_: &str| None;
+        let args = |a: &[&str]| a.iter().map(ToString::to_string).collect::<Vec<_>>();
+
+        assert_eq!(early_data_dir(&args(&[]), none, None), Path::new("."));
+
+        let conf = root.join("agent.conf");
+        std::fs::write(&conf, "BUFFER_PATH=data/audit-buffer.dat\n").unwrap();
+        let loaded = load(args(&["--config", conf.to_str().unwrap()]), none, None).unwrap();
+        assert_eq!(
+            early_data_dir(&args(&["--config", conf.to_str().unwrap()]), none, None),
+            data_dir_of_buffer(&loaded.config.buffer_path)
+        );
+        assert_eq!(
+            early_data_dir(&args(&["--config", conf.to_str().unwrap()]), none, None),
+            root.join("data")
+        );
+
+        // A flag still selects the directory when the rest of the config is invalid,
+        // and relative flag paths are not rebased onto the config directory.
+        std::fs::write(
+            &conf,
+            "BUFFER_PATH=from-file.dat\nCONTROLD_ADDR=http://bad\n",
+        )
+        .unwrap();
+        let flag_dir = root.join("flag");
+        assert_eq!(
+            early_data_dir(
+                &args(&[
+                    "--config",
+                    conf.to_str().unwrap(),
+                    "--buffer-path",
+                    flag_dir.join("buf.dat").to_str().unwrap()
+                ]),
+                none,
+                None
+            ),
+            flag_dir
+        );
+        assert_eq!(
+            early_data_dir(
+                &args(&[
+                    "--config",
+                    conf.to_str().unwrap(),
+                    "--buffer-path",
+                    "rel/buf.dat"
+                ]),
+                none,
+                None
+            ),
+            Path::new("rel")
+        );
+
+        // Env beats the file (except an empty value, which falls through); an
+        // invalid config still yields the buffer path it does configure.
+        let env_buf = root.join("env").join("b.dat");
+        let env = |key: &str| {
+            (key == "SQLAUDIT_BUFFER_PATH").then(|| env_buf.to_string_lossy().into_owned())
+        };
+        assert_eq!(
+            early_data_dir(&args(&["--config", conf.to_str().unwrap()]), env, None),
+            root.join("env")
+        );
+        let env_empty = |key: &str| (key == "SQLAUDIT_BUFFER_PATH").then(String::new);
+        assert_eq!(
+            early_data_dir(
+                &args(&["--config", conf.to_str().unwrap()]),
+                env_empty,
+                None
+            ),
+            root
+        );
+        std::fs::write(
+            &conf,
+            "not a key=value line\nBUFFER_PATH=\"quoted/buf.dat\" # c\nCONTROLD_ADDR=http://bad\n",
+        )
+        .unwrap();
+        assert_eq!(
+            early_data_dir(&args(&["--config", conf.to_str().unwrap()]), none, None),
+            root.join("quoted")
+        );
+
+        // Unreadable explicit config: fall back to the default next to its path.
+        let missing = root.join("missing").join("agent.conf");
+        assert_eq!(
+            early_data_dir(&args(&["--config", missing.to_str().unwrap()]), none, None),
+            root.join("missing")
+        );
+
+        // Adjacent agent.conf is discovered next to the executable.
+        let exe_dir = root.join("exe");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        std::fs::copy(&conf, exe_dir.join(DEFAULT_CONFIG_FILE)).unwrap();
+        assert_eq!(
+            early_data_dir(&args(&[]), none, Some(&exe_dir)),
+            exe_dir.join("quoted")
+        );
     }
 }

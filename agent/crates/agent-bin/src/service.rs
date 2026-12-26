@@ -149,6 +149,21 @@ mod windows {
             .parent()
             .map(std::path::Path::to_path_buf)
             .unwrap_or_default();
+        let data_dir =
+            crate::config::early_data_dir(&args, |key| std::env::var(key).ok(), Some(&exe_dir));
+        let _lock = crate::platform::acquire_instance_lock(&data_dir)?;
+        // Running is reported first: the SCM names this process as the service's
+        // only from then on, and the guard needs that to read its own settings.
+        // It comes before the early startup rollback, which runs before logging.
+        handle
+            .set_service_status(status(ServiceState::Running, ServiceExitCode::Win32(0)))
+            .context("reporting Running")?;
+        let guard = crate::platform::service_guard(name);
+        let mut startup = runner::startup(&data_dir, &guard);
+        if let Some(exit) = startup.take_exit() {
+            return exit;
+        }
+
         let log_path = log_path(&args, &exe_dir);
         let log = SizeCappedLog::open(&log_path, MAX_LOG_BYTES).context("opening the log file")?;
         let logs = log_path
@@ -170,6 +185,7 @@ mod windows {
                 None => registry.init(),
             }
         }
+        startup.log_notice();
 
         // An agent updated from a version without the `sqlaudit-agent` command gains it
         // here (this runs as SYSTEM). Off the startup path: it never blocks or fails it.
@@ -206,14 +222,13 @@ mod windows {
                 .context("reporting StopPending")?;
             Ok(())
         };
-        // Running is reported first: the SCM names this process as the service's
-        // only from then on, and the guard needs that to read its own settings.
-        // It comes before the pipeline, whose startup rollback asks the guard.
-        handle
-            .set_service_status(status(ServiceState::Running, ServiceExitCode::Win32(0)))
-            .context("reporting Running")?;
-        let guard = crate::platform::service_guard(name);
-        runtime.block_on(runner::run(invocation.config, logs, stopped, guard))
+        runtime.block_on(runner::run(
+            invocation.config,
+            logs,
+            stopped,
+            guard,
+            startup.applier(),
+        ))
     }
 }
 

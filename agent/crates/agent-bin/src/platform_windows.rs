@@ -310,6 +310,14 @@ pub fn foreground_guard() -> RestartGuard {
     Arc::new(|| Err(RestartBlocker::NotAService))
 }
 
+/// Distinct instance processes are scoped by the Windows service manager; the
+/// Linux abstract-socket lock has no Windows counterpart.
+pub struct InstanceLock;
+
+pub fn acquire_instance_lock(_data_dir: &Path) -> Result<InstanceLock> {
+    Ok(InstanceLock)
+}
+
 /// Repairs the missing recovery settings of the running service `name` and
 /// returns the check of them, which reads them again on every call.
 pub fn service_guard(name: OsString) -> RestartGuard {
