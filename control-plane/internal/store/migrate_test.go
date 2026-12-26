@@ -753,3 +753,88 @@ func TestEventRecoveryMigration0046(t *testing.T) {
 		}
 	})
 }
+
+func TestMFAMigration0048(t *testing.T) {
+	ctx := context.Background()
+	t.Run("fresh schema adds mfa_enrollments", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "fresh.db")
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		for col, tc := range map[string]struct {
+			found, notNull bool
+			dflt           string
+		}{
+			"username":        {found: true, notNull: false},
+			"secret":          {found: true, notNull: true},
+			"pending":         {found: true, notNull: true, dflt: "0"},
+			"recovery_hashes": {found: true, notNull: true, dflt: "[]"},
+			"last_step":       {found: true, notNull: true, dflt: "0"},
+			"created_at":      {found: true, notNull: true},
+			"confirmed_at":    {found: true, notNull: false},
+		} {
+			found, nn, dflt := tableHasColumn(t, s.db, "mfa_enrollments", col)
+			if found != tc.found || nn != tc.notNull {
+				t.Fatalf("mfa_enrollments.%s = found %v notnull %v, want found %v notnull %v", col, found, nn, tc.found, tc.notNull)
+			}
+			if tc.dflt != "" && !strings.Contains(dflt, tc.dflt) {
+				t.Fatalf("mfa_enrollments.%s default = %q, want %q", col, dflt, tc.dflt)
+			}
+		}
+		var name string
+		if err := s.db.QueryRowContext(ctx, `SELECT name FROM schema_migrations WHERE version = 48`).Scan(&name); err != nil || name != "0048_mfa.sql" {
+			t.Fatalf("migration 48 = %q, %v; want 0048_mfa.sql", name, err)
+		}
+		ts := "2026-01-02T03:04:05.000000000Z"
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO mfa_enrollments (username, secret, created_at) VALUES ('u', 's', ?)`, ts); err != nil {
+			t.Fatal(err)
+		}
+		var pending, lastStep int
+		var hashes string
+		var confirmed sql.NullString
+		if err := s.db.QueryRowContext(ctx, `SELECT pending, recovery_hashes, last_step, confirmed_at FROM mfa_enrollments WHERE username = 'u'`).
+			Scan(&pending, &hashes, &lastStep, &confirmed); err != nil {
+			t.Fatal(err)
+		}
+		if pending != 0 || hashes != "[]" || lastStep != 0 || confirmed.Valid {
+			t.Fatalf("defaults pending=%d hashes=%q last_step=%d confirmed=%v", pending, hashes, lastStep, confirmed)
+		}
+	})
+	t.Run("database at 0047 keeps security data and gains the table", func(t *testing.T) {
+		db, path := openMigrationDBAt(t, "0047_console_security.sql")
+		created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+		if _, err := db.ExecContext(ctx, `INSERT INTO auth_sessions
+			(token_hash, username, display_name, role, created_at, expires_at, last_seen_at)
+			VALUES ('legacyhash', 'alice', 'Alice Admin', 'admin', ?, ?, ?)`,
+			created.Format(timeLayout), created.Add(time.Hour).Format(timeLayout), created.Format(timeLayout)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO api_tokens
+			(id, name, scope, token_hash, created_by, created_at)
+			VALUES ('tok1', 'ops', 'admin', 'hash1', 'admin', ?)`, created.Format(timeLayout)); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		sess, err := s.SessionByHash(ctx, "legacyhash")
+		if err != nil || sess.Username != "alice" || sess.Role != "admin" {
+			t.Fatalf("legacy session = %+v, %v", sess, err)
+		}
+		tok, err := s.APITokenByHash(ctx, "hash1")
+		if err != nil || tok.Name != "ops" {
+			t.Fatalf("legacy api token = %+v, %v", tok, err)
+		}
+		var n int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mfa_enrollments`).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("mfa_enrollments count = %d, %v; want 0", n, err)
+		}
+	})
+}

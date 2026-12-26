@@ -61,6 +61,11 @@ func main() {
 				commandError("verify-evidence failed", err, log)
 			}
 			return
+		case "mfa-reset":
+			if err := mfaResetCommand(os.Args[2:], os.Stdout, os.Getenv); err != nil {
+				commandError("mfa-reset failed", err, log)
+			}
+			return
 		case "service":
 			if err := serviceCommand(os.Args[2:], log); err != nil {
 				commandError("service failed", err, log)

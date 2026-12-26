@@ -24,6 +24,7 @@ const (
 type loginRequest struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
+	Code     string `json:"code"`
 }
 
 type loginResponse struct {
@@ -125,13 +126,16 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	fail := func(reason string) {
+	failLog := func(reason string) {
 		for _, key := range []string{userKey, ipKey} {
 			if locked, d := s.throttleFor(key).Fail(key, now); locked {
 				s.log.Warn("login lockout", "event", "login_lockout", "username", name, "client_ip", ip, "reason", "too_many_failures", "scope", key[:strings.Index(key, ":")], "lock_s", int(d.Seconds()))
 			}
 		}
 		s.log.Warn("login failed", "event", "login_failure", "username", name, "client_ip", ip, "reason", reason)
+	}
+	fail := func(reason string) {
+		failLog(reason)
 		s.failDelay(r.Context(), start)
 		writeError(w, http.StatusUnauthorized, errLoginInvalid)
 	}
@@ -169,6 +173,44 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("login directory returned unknown role", "username", name, "client_ip", ip, "role", user.Role)
 		writeError(w, http.StatusBadGateway, "directory unavailable")
 		return
+	}
+	mfaUsername := auth.MFAIdentity(user.Username)
+	if enrollment, found, err := s.store.GetMFAEnrollment(r.Context(), s.smtpKey, mfaUsername); err != nil {
+		s.log.Error("login mfa check failed", "event", "login_failure", "username", name, "client_ip", ip, "reason", "mfa_error", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	} else if found && !enrollment.Pending {
+		code := strings.TrimSpace(req.Code)
+		if code == "" {
+			s.log.Warn("login failed", "event", "login_failure", "username", name, "client_ip", ip, "reason", "mfa_required")
+			s.failDelay(r.Context(), start)
+			writeError(w, http.StatusUnauthorized, "mfa_required")
+			return
+		}
+		kind, step, hash := matchMFACode(enrollment, code, now)
+		accepted := false
+		switch kind {
+		case mfaCodeTOTP:
+			ok, err := s.store.AcceptMFAStep(r.Context(), mfaUsername, step)
+			if err != nil {
+				s.internalError(w, "accept mfa step failed", err)
+				return
+			}
+			accepted = ok
+		case mfaCodeRecovery:
+			ok, err := s.store.ConsumeMFARecoveryHash(r.Context(), mfaUsername, hash)
+			if err != nil {
+				s.internalError(w, "consume mfa recovery code failed", err)
+				return
+			}
+			accepted = ok
+		}
+		if !accepted {
+			failLog("mfa_invalid")
+			s.failDelay(r.Context(), start)
+			writeError(w, http.StatusUnauthorized, "mfa_invalid")
+			return
+		}
 	}
 	token, err := auth.NewToken()
 	if err != nil {
