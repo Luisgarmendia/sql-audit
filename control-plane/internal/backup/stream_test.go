@@ -107,7 +107,11 @@ func TestEncryptFileDecryptFileV2RoundTrip(t *testing.T) {
 			if !IsEncrypted(enc) {
 				t.Fatal("IsEncrypted = false")
 			}
-			if bytes.Contains(enc, plain) && len(plain) > 0 {
+			// Tiny plaintexts (e.g. one byte) can appear by chance in the random
+			// salt, nonce, or GCM tags, making a whole-file search flaky. Only
+			// assert containment where a chance match is negligible; the
+			// round-trip checks below still verify the exact decrypted payload.
+			if len(plain) >= 8 && bytes.Contains(enc, plain) {
 				t.Fatal("ciphertext contains plaintext")
 			}
 			_, recs := parseTestV2Records(t, enc)
