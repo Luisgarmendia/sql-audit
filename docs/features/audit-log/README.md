@@ -120,14 +120,17 @@ Who uses it:
   UTF-8 byte `offset`/`length`, incomplete/missing-part warnings and the
   additive `group` context (parent or standalone with its children). Both
   consoles show the **complete SQL** (`joined_statement` when split or
-  reconstructed, otherwise the stored statement) as the primary block by
-  default, not hidden behind a toggle, with a **Copiar SQL** (Copy SQL)
-  button and an explicit truncation badge (`Truncada` / `[truncated]`) plus
-  start/end context. Split statements show numbered parts (`Parte 1/N`) with
-  where each begins/ends in the joined SQL, missing part ranges and an
-  incomplete warning. A batch parent shows its full statement and
-  expandable children, each with full SQL and copy. Copy has feedback in both
-  consoles (web clipboard with fallback; desktop clipboard pattern).
+  reconstructed, otherwise the stored statement) once as the primary block by
+  default, not hidden behind a toggle, in a bounded scrollable field like raw
+  data (260 px in desktop), with a **Copiar SQL** (Copy SQL) button and an
+  explicit truncation badge (`Truncada` / `[truncated]`) plus start/end
+  context. Split statements show numbered parts (`Parte 1/N`) with where each
+  begins/ends in the joined SQL, missing part ranges and an incomplete warning,
+  without repeating the SQL text; a batch parent shows its full statement and
+  expandable children, each with its own bounded SQL block and copy, and the
+  group base SQL is not repeated when it matches the primary statement or the
+  parent role. Copy has feedback in both consoles (web clipboard with
+  fallback; desktop clipboard pattern).
 - **Grouped rows are one parent plus expandable children.** The list shows a
   parent row with its count badge and expandable child rows; the `⋯` marker
   is shown **only** for genuine split statements, from the API `split_part`
