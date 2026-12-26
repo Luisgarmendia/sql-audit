@@ -533,6 +533,7 @@ pub(super) fn procedure_events_filters(
     filters.action = Some("EXECUTE".to_string());
     filters.range = RangePreset::Last24h;
     filters.limit = Some(PROCEDURE_EVENTS_LIMIT);
+    filters.grouped = false;
     filters
 }
 
@@ -5005,8 +5006,11 @@ mod tests {
         assert_eq!(filters.action.as_deref(), Some("EXECUTE"));
         assert_eq!(filters.limit, Some(500));
         assert_eq!(filters.range, RangePreset::Last24h);
+        assert!(!filters.grouped);
         let path = api::events_path_for_bounds(&filters, None, None, 0);
-        assert!(path.contains("action=EXECUTE&limit=500"), "{path}");
+        assert!(path.contains("action=EXECUTE"), "{path}");
+        assert!(path.contains("grouped=0"), "{path}");
+        assert!(path.contains("limit=500"), "{path}");
         let path = api::events_path(&filters, Utc::now(), 0);
         assert!(path.contains("action=EXECUTE"), "{path}");
         assert!(path.contains("limit=500"), "{path}");

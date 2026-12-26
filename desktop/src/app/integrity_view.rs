@@ -1275,7 +1275,7 @@ mod tests {
         .unwrap();
         Snapshot {
             overview: api::Overview::default(),
-            events: api::EventsResponse::default(),
+            events: api::AuditEventsResponse::default(),
             instances,
             databases: Vec::new(),
             agents,

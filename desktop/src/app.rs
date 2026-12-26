@@ -2226,30 +2226,14 @@ impl AgentUpdateState {
     }
 }
 
-/// `GET /api/events/{id}` answer for the event whose detail is open, plus the
-/// joined-statement toggle.
+/// `GET /api/events/{id}` answer for the event whose detail is open, plus
+/// which group children have their SQL expanded.
 #[derive(Default)]
 struct EventDetailState {
     id: String,
     detail: Option<api::EventDetail>,
     error: Option<String>,
-    show_joined: bool,
-}
-
-impl EventDetailState {
-    fn parts(&self) -> usize {
-        self.detail
-            .as_ref()
-            .map(|detail| detail.parts.len())
-            .unwrap_or(0)
-    }
-
-    fn joined_statement(&self) -> Option<&str> {
-        self.detail
-            .as_ref()
-            .map(|detail| detail.joined_statement.as_str())
-            .filter(|joined| !joined.is_empty())
-    }
+    expanded_group_children: HashSet<String>,
 }
 
 pub struct ControlPlane {
@@ -2284,6 +2268,8 @@ pub struct ControlPlane {
     agent_updates: HashMap<String, AgentUpdateState>,
     selected: [usize; 13],
     expanded_event: Option<String>,
+    /// Expanded parent groups of the audit table, keyed by `group_id`/id.
+    expanded_groups: HashSet<String>,
     event_detail: Option<EventDetailState>,
     detail_scroll: ScrollHandle,
     search_focused: bool,
@@ -2421,6 +2407,7 @@ impl ControlPlane {
             agent_updates: HashMap::new(),
             selected: [0; 13],
             expanded_event: None,
+            expanded_groups: HashSet::new(),
             event_detail: None,
             detail_scroll: ScrollHandle::new(),
             search_focused: false,
@@ -3027,11 +3014,58 @@ impl ControlPlane {
         .detach();
     }
 
-    fn toggle_joined_statement(&mut self, cx: &mut Context<Self>) {
+    fn toggle_group_child_sql(&mut self, child_id: String, cx: &mut Context<Self>) {
         if let Some(state) = self.event_detail.as_mut() {
-            state.show_joined = !state.show_joined;
+            if !state.expanded_group_children.remove(&child_id) {
+                state.expanded_group_children.insert(child_id);
+            }
             cx.notify();
         }
+    }
+
+    fn toggle_group_expanded(&mut self, key: String, cx: &mut Context<Self>) {
+        toggle_group_expansion(&mut self.expanded_groups, &key);
+        cx.notify();
+    }
+
+    fn toggle_selected_group_expanded(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.snapshot.as_ref().and_then(|snapshot| {
+            let item = snapshot.events.items.get(self.selected_index())?;
+            group_has_expand_control(item, self.filters.grouped).then(|| audit_group_key(item).to_string())
+        }) else {
+            return;
+        };
+        self.toggle_group_expanded(key, cx);
+    }
+
+    fn collapse_selected_group_expanded(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.snapshot.as_ref().and_then(|snapshot| {
+            let item = snapshot.events.items.get(self.selected_index())?;
+            group_is_expanded(&self.expanded_groups, item).then(|| audit_group_key(item).to_string())
+        }) else {
+            return;
+        };
+        self.expanded_groups.remove(&key);
+        cx.notify();
+    }
+
+    fn click_child_event(&mut self, child_id: String, parent_index: usize, cx: &mut Context<Self>) {
+        if self.view != View::Audit {
+            return;
+        }
+        self.selected[View::Audit.index()] = parent_index;
+        let next = toggled_event_expansion(self.expanded_event.as_deref(), &child_id);
+        self.set_expanded_event(next);
+        if let Some(id) = self.expanded_event.clone() {
+            self.open_event_detail(id, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_flat_view(&mut self, cx: &mut Context<Self>) {
+        self.filters.grouped = !self.filters.grouped;
+        self.dropdown.close();
+        self.filters_changed(cx);
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -3131,7 +3165,7 @@ impl ControlPlane {
                         let expanded_missing = match (&this.expanded_event, this.snapshot.as_ref())
                         {
                             (Some(id), Some(snapshot)) => {
-                                !snapshot.events.items.iter().any(|event| &event.id == id)
+                                !audit_page_contains_event(&snapshot.events, id)
                             }
                             _ => false,
                         };
@@ -3142,6 +3176,7 @@ impl ControlPlane {
                             reset_audit_page_position(
                                 &mut this.selected[View::Audit.index()],
                                 &mut this.expanded_event,
+                                &mut this.expanded_groups,
                                 &this.detail_scroll,
                                 &this.scroll[View::Audit.index()],
                             );
@@ -3188,7 +3223,7 @@ impl ControlPlane {
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let result = executor
-                .spawn(async move { api::fetch_events(&api_base, &token, &filters, offset, &tls) })
+                .spawn(async move { api::fetch_audit_events(&api_base, &token, &filters, offset, &tls) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.fetch_generation != generation {
@@ -3207,6 +3242,7 @@ impl ControlPlane {
                             reset_audit_page_position(
                                 &mut this.selected[View::Audit.index()],
                                 &mut this.expanded_event,
+                                &mut this.expanded_groups,
                                 &this.detail_scroll,
                                 &this.scroll[View::Audit.index()],
                             );
@@ -3218,7 +3254,7 @@ impl ControlPlane {
                             let expanded_missing =
                                 match (&this.expanded_event, this.snapshot.as_ref()) {
                                     (Some(id), Some(snapshot)) => {
-                                        !snapshot.events.items.iter().any(|event| &event.id == id)
+                                        !audit_page_contains_event(&snapshot.events, id)
                                     }
                                     _ => false,
                                 };
@@ -3260,6 +3296,7 @@ impl ControlPlane {
         reset_audit_page_position(
             &mut self.selected[View::Audit.index()],
             &mut self.expanded_event,
+            &mut self.expanded_groups,
             &self.detail_scroll,
             &self.scroll[View::Audit.index()],
         );
@@ -3393,16 +3430,19 @@ impl ControlPlane {
     }
 
     fn event_child_index(&self, row_index: usize) -> usize {
-        let expanded_row = self.snapshot.as_ref().and_then(|snapshot| {
-            self.expanded_event.as_ref().and_then(|id| {
-                snapshot
-                    .events
-                    .items
-                    .iter()
-                    .position(|event| &event.id == id)
+        let offset = self
+            .snapshot
+            .as_ref()
+            .map(|snapshot| {
+                audit_row_offset(
+                    &snapshot.events,
+                    &self.expanded_groups,
+                    self.expanded_event.as_deref(),
+                    row_index,
+                )
             })
-        });
-        event_row_child_index(row_index, expanded_row, AUDIT_SCROLL_HEADER_CHILDREN)
+            .unwrap_or(row_index);
+        AUDIT_SCROLL_HEADER_CHILDREN + offset
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -3497,11 +3537,21 @@ impl ControlPlane {
                     self.open_event_detail(id, cx);
                 }
                 if self.expanded_event.is_some() {
-                    let child = event_detail_child_index(
-                        self.selected_index(),
-                        AUDIT_SCROLL_HEADER_CHILDREN,
-                    );
-                    self.scroll[View::Audit.index()].scroll_to_item(child);
+                    let row = self
+                        .snapshot
+                        .as_ref()
+                        .map(|snapshot| {
+                            audit_row_offset(
+                                &snapshot.events,
+                                &self.expanded_groups,
+                                self.expanded_event.as_deref(),
+                                self.selected_index(),
+                            )
+                        })
+                        .unwrap_or(self.selected_index())
+                        + 1;
+                    self.scroll[View::Audit.index()]
+                        .scroll_to_item(AUDIT_SCROLL_HEADER_CHILDREN + row);
                 }
                 cx.notify();
             }
@@ -3808,26 +3858,21 @@ impl ControlPlane {
     }
 
     fn copy_text(&mut self, label: &str, text: String, cx: &mut Context<Self>) {
-        if text.is_empty() {
-            self.transient_notice(
-                i18n::t_fmt("app.copy.empty", &[("label", label)]),
-                theme().warn,
-                cx,
-            );
-            return;
+        match copy_feedback(label, &text) {
+            CopyFeedback::Empty(message) => {
+                self.transient_notice(message, theme().warn, cx);
+            }
+            CopyFeedback::Copied(message) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.transient_notice(message, theme().success, cx);
+            }
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.transient_notice(
-            i18n::t_fmt("app.copy.copied", &[("label", label)]),
-            theme().success,
-            cx,
-        );
     }
 
     fn copy_expanded_json(&mut self, cx: &mut Context<Self>) {
         let Some(text) = self.snapshot.as_ref().and_then(|snapshot| {
             let id = self.expanded_event.as_ref()?;
-            let event = snapshot.events.items.iter().find(|event| &event.id == id)?;
+            let event = find_audit_event(&snapshot.events, id)?;
             Some(raw_json_text(event))
         }) else {
             return;
@@ -4047,6 +4092,7 @@ impl ControlPlane {
             &mut self.event_offset,
             &mut self.selected[View::Audit.index()],
             &mut self.expanded_event,
+            &mut self.expanded_groups,
             &self.detail_scroll,
             &self.scroll[View::Audit.index()],
         );
@@ -5069,6 +5115,14 @@ impl ControlPlane {
         }
         if self.view == View::Audit {
             let key_char = event.keystroke.key_char.as_deref();
+            if matches!(pressed, "right" | "space") {
+                self.toggle_selected_group_expanded(cx);
+                return;
+            }
+            if pressed == "left" {
+                self.collapse_selected_group_expanded(cx);
+                return;
+            }
             if matches!(pressed, "pageup" | "page_up" | "<") || key_char == Some("<") {
                 self.navigate_event_page(-1, cx);
                 return;
@@ -7241,6 +7295,31 @@ impl ControlPlane {
         }
     }
 
+    fn render_flat_view_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
+        let flat = !self.filters.grouped;
+        let button = action_button(
+            "filter-flat-view",
+            i18n::t("app.audit.flat_view"),
+            if flat {
+                theme().accent
+            } else {
+                theme().muted
+            },
+        )
+        .tooltip(sidebar::tooltip(
+            i18n::t("app.audit.flat_view_tip").to_string(),
+        ))
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_flat_view(cx)));
+        if flat {
+            button
+                .bg(rgb(theme().selection))
+                .border_color(rgb(theme().sel_bar))
+                .into_any_element()
+        } else {
+            button.into_any_element()
+        }
+    }
+
     fn render_filter_control(
         &self,
         id: &'static str,
@@ -7997,7 +8076,8 @@ impl ControlPlane {
                 self.filters.success.is_some(),
                 cx,
             ))
-            .child(self.render_include_batches_toggle(cx));
+            .child(self.render_include_batches_toggle(cx))
+            .child(self.render_flat_view_toggle(cx));
 
         let mut tabs: Vec<AnyElement> = Vec::new();
         let all_active = self.filters.category.is_none();
@@ -8061,6 +8141,14 @@ impl ControlPlane {
                         hint.push_str(i18n::t("app.audit.hint_clear"));
                     }
                 }
+                if self.filters.grouped
+                    && events
+                        .items
+                        .get(selected)
+                        .is_some_and(|item| item.has_children())
+                {
+                    hint.push_str(i18n::t("app.audit.hint_group"));
+                }
                 hint
             }
             _ => String::new(),
@@ -8106,11 +8194,72 @@ impl ControlPlane {
             .child(header_cell(i18n::t("app.col.result"), Some(W_OUTCOME)))
             .child(header_cell(i18n::t("app.col.client_host"), Some(W_HOST)));
 
-        let split_parts = split_part_ids(&events.items);
         let mut rows: Vec<AnyElement> = Vec::new();
-        for (index, event) in events.items.iter().enumerate() {
+        let grouped_mode = self.filters.grouped;
+        for (index, item) in events.items.iter().enumerate() {
+            let event = &item.event;
             let is_selected = index == selected;
             let is_expanded = expanded == Some(event.id.as_str());
+            let group_expanded = grouped_mode && group_is_expanded(&self.expanded_groups, item);
+            let has_group_control = group_has_expand_control(item, grouped_mode);
+            let child_count = item.child_count();
+            let group_key = audit_group_key(item).to_string();
+            let mut time_content = div().flex().items_center().gap(px(3.0));
+            if has_group_control {
+                let tip = group_toggle_tip(group_expanded, child_count);
+                let toggle_key = group_key.clone();
+                time_content = time_content.child(
+                    div()
+                        .id(SharedString::from(format!("group-toggle-{}", event.id)))
+                        .flex()
+                        .items_center()
+                        .gap(px(2.0))
+                        .cursor_pointer()
+                        .tooltip(sidebar::tooltip(tip))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_group_expanded(toggle_key.clone(), cx);
+                        }))
+                        .child(
+                            div()
+                                .text_size(px(9.0))
+                                .text_color(rgb(theme().muted))
+                                .child(if group_expanded { "▾" } else { "▸" }),
+                        )
+                        .child(
+                            div()
+                                .min_w(px(12.0))
+                                .px(px(2.0))
+                                .rounded_sm()
+                                .bg(rgb(theme().bg3))
+                                .text_size(px(9.0))
+                                .text_color(rgb(theme().muted))
+                                .child(child_count.to_string()),
+                        ),
+                );
+            }
+            if shows_split_marker(item.split_part) {
+                time_content = time_content.child(split_part_marker(&event.id));
+            }
+            if let Some(warning) = group_link_warning(&item.group_link) {
+                time_content = time_content.child(group_link_marker(&event.id, warning));
+            }
+            time_content = time_content.child(
+                div()
+                    .truncate()
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme().muted))
+                    .child(format::format_relative(&event.occurred_at, now)),
+            );
+            let time_cell = fixed_cell(
+                div()
+                    .flex()
+                    .items_center()
+                    .px(px(6.0))
+                    .overflow_hidden()
+                    .child(time_content),
+                W_TIME,
+            );
             let row = selectable_row(format!("event-row-{}", event.id), is_selected)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.click_row(View::Audit, index, cx);
@@ -8118,23 +8267,7 @@ impl ControlPlane {
                 .child(row_bar(is_selected))
                 .child(row_gutter(is_selected))
                 .child(with_tip(
-                    fixed_cell(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(3.0))
-                            .when(split_parts.contains(event.id.as_str()), |cell| {
-                                cell.child(split_part_marker(&event.id))
-                            })
-                            .child(cell_text(
-                                &format::format_relative(&event.occurred_at, now),
-                                theme().muted,
-                                None,
-                                false,
-                                11.0,
-                            )),
-                        W_TIME,
-                    ),
+                    time_cell,
                     format!("ev-time-{}", event.id),
                     &format::format_exact(&event.occurred_at),
                 ))
@@ -8199,6 +8332,152 @@ impl ControlPlane {
                     )
                     .into_any_element(),
                 );
+            }
+            if group_expanded {
+                for child in &item.children {
+                    let child_event = &child.event;
+                    let child_open = expanded == Some(child_event.id.as_str());
+                    let child_click_id = child_event.id.clone();
+                    let child_time = {
+                        let mut content = div().flex().items_center().gap(px(3.0));
+                        content = content.child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(rgb(theme().faint))
+                                .child("↳"),
+                        );
+                        if shows_split_marker(child.split_part) {
+                            content = content.child(split_part_marker(&child_event.id));
+                        }
+                        if let Some(warning) = group_link_warning(&child.group_link) {
+                            content = content.child(group_link_marker(&child_event.id, warning));
+                        }
+                        content = content.child(
+                            div()
+                                .truncate()
+                                .text_size(px(10.5))
+                                .text_color(rgb(theme().muted))
+                                .child(format::format_relative(&child_event.occurred_at, now)),
+                        );
+                        fixed_cell(
+                            div()
+                                .flex()
+                                .items_center()
+                                .pl(px(10.0))
+                                .pr(px(6.0))
+                                .overflow_hidden()
+                                .child(content),
+                            W_TIME,
+                        )
+                    };
+                    let statement_text = child
+                        .statement
+                        .as_deref()
+                        .map(|text| statement_preview(statement_body(text)))
+                        .unwrap_or_else(|| "—".to_string());
+                    let child_row =
+                        selectable_row(format!("event-child-row-{}", child_event.id), child_open)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.click_child_event(child_click_id.clone(), index, cx);
+                            }))
+                            .child(row_bar(child_open))
+                            .child(row_gutter(child_open))
+                            .child(with_tip(
+                                child_time,
+                                format!("ev-child-time-{}", child_event.id),
+                                &format::format_exact(&child_event.occurred_at),
+                            ))
+                            .child(category_cell(child_event, Some(W_CAT)))
+                            .child(with_tip(
+                                cell_text(
+                                    &child_event.action,
+                                    theme().text,
+                                    Some(W_ACTION),
+                                    true,
+                                    10.5,
+                                ),
+                                format!("ev-child-action-{}", child_event.id),
+                                &child_event.action,
+                            ))
+                            .child(with_tip(
+                                cell_text(
+                                    &child_event.principal,
+                                    theme().text,
+                                    None,
+                                    false,
+                                    10.5,
+                                ),
+                                format!("ev-child-principal-{}", child_event.id),
+                                &child_event.principal,
+                            ))
+                            .child(with_tip(
+                                cell_text(
+                                    child_event.object_name.as_deref().unwrap_or("—"),
+                                    theme().muted,
+                                    None,
+                                    false,
+                                    10.5,
+                                ),
+                                format!("ev-child-object-{}", child_event.id),
+                                child_event.object_name.as_deref().unwrap_or("—"),
+                            ))
+                            .child(outcome_query_cell(child_event, Some(W_OUTCOME)))
+                            .child(with_tip(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(120.0))
+                                    .px(px(6.0))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(theme().muted))
+                                            .child(statement_text.clone()),
+                                    ),
+                                format!("ev-child-stmt-{}", child_event.id),
+                                &statement_text,
+                            ));
+                    rows.push(child_row.into_any_element());
+                    if child_open {
+                        rows.push(
+                            render_event_detail(
+                                child_event,
+                                self.event_detail
+                                    .as_ref()
+                                    .filter(|state| state.id == child_event.id),
+                                now,
+                                &self.detail_scroll,
+                                self.can_mutate(),
+                                cx,
+                            )
+                            .into_any_element(),
+                        );
+                    }
+                }
+                if let Some(notice) =
+                    children_truncated_notice(item.children.len(), item.child_count())
+                {
+                    rows.push(
+                        div()
+                            .flex()
+                            .items_center()
+                            .h(px(24.0))
+                            .bg(rgb(theme().bg2))
+                            .border_b_1()
+                            .border_color(rgb(theme().line))
+                            .child(row_bar(false))
+                            .child(div().flex_none().w(px(W_GUTTER)))
+                            .child(
+                                div()
+                                    .pl(px(10.0))
+                                    .text_size(px(10.0))
+                                    .text_color(rgb(theme().warn))
+                                    .child(notice),
+                            )
+                            .into_any_element(),
+                    );
+                }
             }
         }
 
@@ -10269,20 +10548,158 @@ fn clicked_agent_expansion(
     }
 }
 
-fn event_row_child_index(
-    row_index: usize,
-    expanded_row: Option<usize>,
-    header_children: usize,
+fn audit_row_offset(
+    page: &api::AuditEventsResponse,
+    expanded_groups: &HashSet<String>,
+    expanded_event: Option<&str>,
+    index: usize,
 ) -> usize {
-    header_children
-        + match expanded_row {
-            Some(expanded) if expanded < row_index => row_index + 1,
-            _ => row_index,
-        }
+    page.items
+        .iter()
+        .take(index)
+        .map(|item| {
+            let mut rows = 1;
+            if expanded_event == Some(item.id.as_str()) {
+                rows += 1;
+            }
+            if group_has_expand_control(item, true) && group_is_expanded(expanded_groups, item) {
+                rows += item.children.len();
+                rows += item
+                    .children
+                    .iter()
+                    .filter(|child| expanded_event == Some(child.id.as_str()))
+                    .count();
+                if item.children_truncated {
+                    rows += 1;
+                }
+            }
+            rows
+        })
+        .sum()
 }
 
-fn event_detail_child_index(row_index: usize, header_children: usize) -> usize {
-    header_children + row_index + 1
+fn audit_page_contains_event(page: &api::AuditEventsResponse, id: &str) -> bool {
+    page.items
+        .iter()
+        .any(|item| item.id == id || item.children.iter().any(|child| child.id == id))
+}
+
+fn find_audit_event<'a>(page: &'a api::AuditEventsResponse, id: &str) -> Option<&'a Event> {
+    for item in &page.items {
+        if item.id == id {
+            return Some(&item.event);
+        }
+        if let Some(child) = item.children.iter().find(|child| child.id == id) {
+            return Some(&child.event);
+        }
+    }
+    None
+}
+
+fn audit_group_key(item: &api::AuditEvent) -> &str {
+    if item.group_id.is_empty() {
+        &item.id
+    } else {
+        &item.group_id
+    }
+}
+
+fn group_has_expand_control(item: &api::AuditEvent, grouped_mode: bool) -> bool {
+    grouped_mode && item.has_children()
+}
+
+fn group_is_expanded(expanded: &HashSet<String>, item: &api::AuditEvent) -> bool {
+    expanded.contains(audit_group_key(item))
+}
+
+/// Toggles a parent group's children; returns whether it is now expanded.
+fn toggle_group_expansion(expanded: &mut HashSet<String>, key: &str) -> bool {
+    if expanded.remove(key) {
+        false
+    } else {
+        expanded.insert(key.to_string());
+        true
+    }
+}
+
+fn group_toggle_tip(expanded: bool, count: usize) -> String {
+    let count = count.to_string();
+    if expanded {
+        i18n::t_fmt("app.group.collapse", &[("count", &count)])
+    } else {
+        i18n::t_fmt("app.group.expand", &[("count", &count)])
+    }
+}
+
+fn children_truncated_notice(shown: usize, total: usize) -> Option<String> {
+    (total > shown).then(|| {
+        i18n::t_fmt(
+            "app.group.children_truncated",
+            &[("shown", &shown.to_string()), ("total", &total.to_string())],
+        )
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GroupLinkWarning {
+    Ambiguous,
+    Missing,
+}
+
+impl GroupLinkWarning {
+    fn from_link(link: &str) -> Option<Self> {
+        match link {
+            "ambiguous" => Some(Self::Ambiguous),
+            "missing" => Some(Self::Missing),
+            _ => None,
+        }
+    }
+
+    fn glyph(self) -> &'static str {
+        "⚠"
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Ambiguous => i18n::t("app.group.link_ambiguous"),
+            Self::Missing => i18n::t("app.group.link_missing"),
+        }
+    }
+
+    fn tooltip(self) -> &'static str {
+        match self {
+            Self::Ambiguous => i18n::t("app.group.link_ambiguous_tip"),
+            Self::Missing => i18n::t("app.group.link_missing_tip"),
+        }
+    }
+}
+
+fn group_link_warning(link: &str) -> Option<GroupLinkWarning> {
+    GroupLinkWarning::from_link(link)
+}
+
+fn group_link_badge(link: &str) -> Option<&'static str> {
+    match link {
+        "linked" => Some(i18n::t("app.group.link_linked")),
+        "ambiguous" => Some(i18n::t("app.group.link_ambiguous")),
+        "missing" => Some(i18n::t("app.group.link_missing")),
+        _ => None,
+    }
+}
+
+fn shows_split_marker(split_part: bool) -> bool {
+    split_part
+}
+
+fn statement_preview(text: &str) -> String {
+    let line = text.lines().next().unwrap_or_default().trim();
+    if line.chars().count() > 160 {
+        let mut preview: String = line.chars().take(160).collect();
+        preview.push('…');
+        preview
+    } else {
+        line.to_string()
+    }
 }
 
 fn apply_expanded_event(
@@ -10301,11 +10718,13 @@ fn apply_expanded_event(
 fn reset_audit_page_position(
     selected: &mut usize,
     expanded: &mut Option<String>,
+    expanded_groups: &mut HashSet<String>,
     detail_scroll: &ScrollHandle,
     events_scroll: &ScrollHandle,
 ) {
     *selected = 0;
     *expanded = None;
+    expanded_groups.clear();
     detail_scroll.set_offset(point(px(0.0), px(0.0)));
     events_scroll.set_offset(point(px(0.0), px(0.0)));
 }
@@ -10314,11 +10733,18 @@ fn reset_audit_for_filter_change(
     event_offset: &mut usize,
     selected: &mut usize,
     expanded: &mut Option<String>,
+    expanded_groups: &mut HashSet<String>,
     detail_scroll: &ScrollHandle,
     events_scroll: &ScrollHandle,
 ) {
     *event_offset = 0;
-    reset_audit_page_position(selected, expanded, detail_scroll, events_scroll);
+    reset_audit_page_position(
+        selected,
+        expanded,
+        expanded_groups,
+        detail_scroll,
+        events_scroll,
+    );
 }
 
 fn preview_group_field_label(field: &str) -> &str {
@@ -10828,6 +11254,23 @@ fn split_part_marker(id: &str) -> Stateful<Div> {
         .text_size(px(10.5))
         .text_color(rgb(theme().muted))
         .child("⋯")
+}
+
+/// Compact warning marker when the API could not confidently link a group.
+fn group_link_marker(id: &str, warning: GroupLinkWarning) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(format!("group-link-{id}")))
+        .tooltip(sidebar::tooltip(format!(
+            "{}: {}",
+            warning.label(),
+            warning.tooltip()
+        )))
+        .text_size(px(10.0))
+        .text_color(rgb(match warning {
+            GroupLinkWarning::Ambiguous => theme().warn,
+            GroupLinkWarning::Missing => theme().muted,
+        }))
+        .child(warning.glyph())
 }
 
 /// Full value shown on hover for a cell whose text may be truncated.
@@ -11803,33 +12246,88 @@ fn joined_statement_caption(parts: usize) -> String {
     )
 }
 
-/// IDs of the events that are one part of a statement written as several
-/// audit events: more than one event shares their `occurred_at` and
-/// `session_id` (the same rule the API uses for `split_part`).
-fn split_part_ids(events: &[Event]) -> HashSet<&str> {
-    let mut counts: HashMap<(&str, &str), usize> = HashMap::new();
-    for event in events {
-        *counts
-            .entry((event.occurred_at.as_str(), event.session_id.as_str()))
-            .or_default() += 1;
-    }
-    events
-        .iter()
-        .filter(|event| counts[&(event.occurred_at.as_str(), event.session_id.as_str())] > 1)
-        .map(|event| event.id.as_str())
-        .collect()
+/// Complete SQL shown by default in the detail: `joined_statement` when the
+/// API reconstructed it, else the statement stored on the event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PrimarySql {
+    text: String,
+    truncated: bool,
+    reconstructed: bool,
 }
 
-/// Dedicated "Sentencia" section of the event detail: the statement text
-/// and, for a statement stored as several audit records, the joined
-/// statement. Both are plain text (never markup) in the monospace font,
-/// wrapped to the available width.
+fn primary_sql(event: &Event, detail: Option<&api::EventDetail>) -> Option<PrimarySql> {
+    if let Some(detail) = detail {
+        if !detail.joined_statement.trim().is_empty() {
+            let truncated = statement_is_truncated(&detail.joined_statement);
+            return Some(PrimarySql {
+                text: statement_body(&detail.joined_statement).to_string(),
+                truncated,
+                reconstructed: detail.parts.len() > 1 || detail.split_part,
+            });
+        }
+    }
+    statement_lines(event).map(|(body, truncated)| PrimarySql {
+        text: body.to_string(),
+        truncated,
+        reconstructed: false,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CopyFeedback {
+    Empty(String),
+    Copied(String),
+}
+
+fn copy_feedback(label: &str, text: &str) -> CopyFeedback {
+    if text.is_empty() {
+        CopyFeedback::Empty(i18n::t_fmt("app.copy.empty", &[("label", label)]))
+    } else {
+        CopyFeedback::Copied(i18n::t_fmt("app.copy.copied", &[("label", label)]))
+    }
+}
+
+fn part_line_number(joined: &str, offset: i64) -> usize {
+    let end = (offset.max(0) as usize).min(joined.len());
+    1 + joined.as_bytes()[..end]
+        .iter()
+        .filter(|byte| **byte == b'\n')
+        .count()
+}
+
+fn part_title_text(index: usize, total: usize) -> String {
+    i18n::t_fmt(
+        "app.detail.part_title",
+        &[("index", &index.to_string()), ("total", &total.to_string())],
+    )
+}
+
+fn part_span_text(joined: &str, offset: i64, length: i64) -> String {
+    let start = offset.max(0);
+    let line = part_line_number(joined, offset).to_string();
+    let start = start.to_string();
+    if length > 0 {
+        let end = offset.max(0).saturating_add(length).to_string();
+        i18n::t_fmt(
+            "app.detail.part_span",
+            &[("start", &start), ("line", &line), ("end", &end)],
+        )
+    } else {
+        i18n::t_fmt(
+            "app.detail.part_span_start",
+            &[("start", &start), ("line", &line)],
+        )
+    }
+}
+
+/// Dedicated "Sentencia" section of the event detail: the complete SQL is
+/// primary (joined when reconstructed), with copy feedback, truncated badge,
+/// numbered split parts with offsets and incomplete warnings.
 fn statement_section(
     event: &Event,
     detail: Option<&EventDetailState>,
     cx: &mut Context<ControlPlane>,
 ) -> Option<Div> {
-    let statement = statement_lines(event);
     let loaded = detail.and_then(|state| state.detail.as_ref());
     let missing_notice = loaded.and_then(|detail| {
         missing_parts_notice(
@@ -11838,9 +12336,17 @@ fn statement_section(
             detail.missing_end,
         )
     });
+    let primary = primary_sql(event, loaded);
+    let stored_truncated = statement_lines(event).is_some_and(|(_, truncated)| truncated);
     let incomplete = loaded.is_some_and(|detail| detail.statement_incomplete);
-    let has_parts = detail.is_some_and(|detail| parts_heading(detail.parts(), incomplete).is_some());
-    if statement.is_none() && !has_parts && missing_notice.is_none() {
+    let show_parts = loaded.is_some_and(|detail| {
+        detail.split_part
+            || detail.parts.len() > 1
+            || detail.statement_incomplete
+            || !detail.missing_parts.is_empty()
+    });
+    let detail_error = detail.and_then(|state| state.error.as_deref());
+    if primary.is_none() && !show_parts && missing_notice.is_none() && detail_error.is_none() {
         return None;
     }
     let mut section = div().flex().flex_col().gap(px(4.0)).w_full();
@@ -11853,7 +12359,7 @@ fn statement_section(
                 .child(notice),
         );
     }
-    if let Some((body, truncated)) = statement {
+    if let Some(primary) = primary {
         let mut header = div().flex().items_center().gap(px(6.0)).child(
             div()
                 .text_size(px(9.5))
@@ -11861,7 +12367,7 @@ fn statement_section(
                 .text_color(rgb(theme().faint))
                 .child(i18n::t("app.audit.statement_label")),
         );
-        if truncated {
+        if primary.truncated || stored_truncated {
             header = header.child(
                 div()
                     .text_size(px(9.5))
@@ -11869,69 +12375,343 @@ fn statement_section(
                     .child(i18n::t("app.detail.truncated")),
             );
         }
-        section = section.child(header).child(
+        let copy_sql = primary.text.clone();
+        header = header.child(
+            action_button(
+                SharedString::from(format!("copy-sql-{}", event.id)),
+                i18n::t("app.detail.copy_sql"),
+                theme().text,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.copy_text(i18n::t("app.copy.sql_label"), copy_sql.clone(), cx);
+            })),
+        );
+        section = section.child(header);
+        if primary.reconstructed {
+            if let Some(detail) = loaded {
+                if detail.parts.len() > 1 {
+                    section = section.child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(rgb(theme().faint))
+                            .child(joined_statement_caption(detail.parts.len())),
+                    );
+                }
+            }
+        }
+        section = section.child(
             div()
                 .id(SharedString::from(format!("statement-{}", event.id)))
                 .font_family(MONO)
                 .text_size(px(10.5))
                 .text_color(rgb(theme().detail_text))
                 .whitespace_normal()
-                .child(body.to_string()),
+                .child(primary.text),
         );
     }
     if let Some(detail) = detail {
-        if let Some(summary) = parts_heading(detail.parts(), incomplete) {
-            let open = detail.show_joined;
-            section = section.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .text_size(px(9.5))
-                            .text_color(rgb(theme().muted))
-                            .child(summary),
-                    )
-                    .child(
-                        action_button(
-                            SharedString::from(format!("toggle-joined-{}", event.id)),
-                            if open {
-                                i18n::t("app.detail.hide_joined")
-                            } else {
-                                i18n::t("app.detail.show_joined")
-                            },
-                            theme().accent,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_joined_statement(cx))),
-                    ),
-            );
-            if open {
-                if let Some(joined) = detail.joined_statement() {
-                    section = section
-                        .child(
-                            div()
-                                .text_size(px(9.5))
-                                .text_color(rgb(theme().faint))
-                                .child(joined_statement_caption(detail.parts())),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("joined-{}", event.id)))
-                                .font_family(MONO)
-                                .text_size(px(10.5))
-                                .text_color(rgb(theme().detail_text))
-                                .whitespace_normal()
-                                .child(joined.to_string()),
-                        );
-                }
-            }
-        } else if let Some(error) = &detail.error {
+        if let Some(error) = &detail.error {
             section = section.child(
                 div()
                     .text_size(px(10.5))
                     .text_color(rgb(theme().danger))
                     .child(i18n::t_fmt("app.detail.statement_error", &[("error", error)])),
+            );
+        }
+    }
+    if show_parts {
+        if let Some(detail) = loaded {
+            let total = detail.parts.len();
+            if let Some(summary) = parts_heading(total, incomplete) {
+                section = section.child(
+                    div()
+                        .text_size(px(9.5))
+                        .text_color(rgb(theme().muted))
+                        .child(summary),
+                );
+            }
+            for (idx, part) in detail.parts.iter().enumerate() {
+                let mut part_head = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme().text))
+                            .child(part_title_text(idx + 1, total)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(rgb(theme().faint))
+                            .child(part_span_text(
+                                &detail.joined_statement,
+                                part.offset,
+                                part.length,
+                            )),
+                    );
+                if part.is_this {
+                    part_head = part_head.child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(rgb(theme().accent))
+                            .child(i18n::t("app.detail.part_this")),
+                    );
+                }
+                let part_text = statement_body(&part.statement);
+                let mut part_block = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .pb(px(4.0))
+                    .child(part_head);
+                if statement_is_truncated(&part.statement) {
+                    part_block = part_block.child(
+                        div()
+                            .text_size(px(9.0))
+                            .text_color(rgb(theme().muted))
+                            .child(i18n::t("app.detail.truncated")),
+                    );
+                }
+                part_block = part_block.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "part-{}-{idx}",
+                            event.id
+                        )))
+                        .font_family(MONO)
+                        .text_size(px(10.0))
+                        .text_color(rgb(theme().detail_text))
+                        .whitespace_normal()
+                        .child(if part_text.is_empty() {
+                            "—".to_string()
+                        } else {
+                            part_text.to_string()
+                        }),
+                );
+                section = section.child(part_block);
+            }
+        }
+    }
+    Some(section)
+}
+
+/// Detail group block: base query/batch SQL plus its linked child events,
+/// each with expandable SQL and copy.
+fn group_section(
+    event: &Event,
+    detail: Option<&EventDetailState>,
+    cx: &mut Context<ControlPlane>,
+) -> Option<Div> {
+    let state = detail?;
+    let group = state.detail.as_ref()?.group.as_ref()?;
+    let structured = group.group_role == "parent"
+        || group.group_role == "child"
+        || !group.children.is_empty()
+        || group.statement_incomplete
+        || group.split_part;
+    if !structured {
+        return None;
+    }
+    let mut section = div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .w_full()
+        .p(px(8.0))
+        .rounded_sm()
+        .border_1()
+        .border_color(rgb(theme().line2))
+        .bg(rgb(theme().bg));
+    let mut title = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            div()
+                .text_size(px(9.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(theme().faint))
+                .child(i18n::t("app.group.section_title")),
+        );
+    if let Some(badge) = group_link_badge(&group.group_link) {
+        let color = if group.group_link == "linked" {
+            theme().success
+        } else {
+            theme().warn
+        };
+        title = title.child(
+            div()
+                .px(px(4.0))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(color))
+                .text_size(px(9.0))
+                .text_color(rgb(color))
+                .child(badge),
+        );
+    }
+    section = section.child(title);
+    if let Some(notice) = missing_parts_notice(
+        group.statement_incomplete,
+        &group.missing_parts,
+        group.missing_end,
+    ) {
+        section = section.child(
+            div()
+                .text_size(px(10.5))
+                .text_color(rgb(theme().danger))
+                .whitespace_normal()
+                .child(notice),
+        );
+    }
+    if let Some(base) = group.base_statement() {
+        let base_text = base.trim();
+        if !base_text.is_empty() {
+            let truncated = statement_is_truncated(base_text);
+            let body = statement_body(base_text).to_string();
+            let copy_base = body.clone();
+            let mut base_head = div().flex().items_center().gap(px(6.0)).child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(rgb(theme().muted))
+                    .child(i18n::t("app.group.parent_label")),
+            );
+            if truncated {
+                base_head = base_head.child(
+                    div()
+                        .text_size(px(9.0))
+                        .text_color(rgb(theme().muted))
+                        .child(i18n::t("app.detail.truncated")),
+                );
+            }
+            base_head = base_head.child(
+                action_button(
+                    SharedString::from(format!("copy-group-base-{}", event.id)),
+                    i18n::t("app.detail.copy_sql"),
+                    theme().text,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.copy_text(i18n::t("app.copy.sql_label"), copy_base.clone(), cx);
+                })),
+            );
+            section = section.child(base_head).child(
+                div()
+                    .id(SharedString::from(format!("group-base-{}", event.id)))
+                    .font_family(MONO)
+                    .text_size(px(10.0))
+                    .text_color(rgb(theme().detail_text))
+                    .whitespace_normal()
+                    .child(body),
+            );
+        }
+    }
+    if !group.children.is_empty() {
+        let total = group.children_total.max(group.children.len() as i64) as usize;
+        section = section.child(
+            div()
+                .text_size(px(9.5))
+                .text_color(rgb(theme().muted))
+                .child(i18n::t_fmt(
+                    "app.group.children_title",
+                    &[("count", &total.to_string())],
+                )),
+        );
+        for child in &group.children {
+            let expanded = state.expanded_group_children.contains(&child.id);
+            let show_label = if expanded {
+                i18n::t("app.group.child_sql_hide")
+            } else {
+                i18n::t("app.group.child_sql_show")
+            };
+            let toggle_id = child.id.clone();
+            let copy_text = child
+                .statement
+                .as_deref()
+                .map(|text| statement_body(text).to_string())
+                .unwrap_or_default();
+            let mut row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme().text))
+                        .child(child.action.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(rgb(theme().muted))
+                        .child(format::format_exact_detail(&child.occurred_at)),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(rgb(theme().muted))
+                        .child(child.principal.clone()),
+                );
+            if let Some(badge) = group_link_badge(&child.group_link) {
+                row = row.child(
+                    div()
+                        .text_size(px(9.0))
+                        .text_color(rgb(theme().faint))
+                        .child(badge),
+                );
+            }
+            row = row
+                .child(
+                    action_button(
+                        SharedString::from(format!("group-child-toggle-{}", child.id)),
+                        show_label,
+                        theme().accent,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_group_child_sql(toggle_id.clone(), cx);
+                    })),
+                )
+                .child(
+                    action_button(
+                        SharedString::from(format!("group-child-copy-{}", child.id)),
+                        i18n::t("app.detail.copy_sql"),
+                        theme().text,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.copy_text(i18n::t("app.copy.sql_label"), copy_text.clone(), cx);
+                    })),
+                );
+            section = section.child(row);
+            if expanded {
+                let text = child
+                    .statement
+                    .as_deref()
+                    .map(statement_body)
+                    .filter(|text| !text.trim().is_empty())
+                    .unwrap_or("—");
+                section = section.child(
+                    div()
+                        .id(SharedString::from(format!("group-child-sql-{}", child.id)))
+                        .font_family(MONO)
+                        .text_size(px(10.0))
+                        .text_color(rgb(theme().detail_text))
+                        .whitespace_normal()
+                        .child(text.to_string()),
+                );
+            }
+        }
+        if let Some(notice) = children_truncated_notice(group.children.len(), total) {
+            section = section.child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(rgb(theme().warn))
+                    .child(notice),
             );
         }
     }
@@ -11946,6 +12726,10 @@ fn render_event_detail(
     can_mutate: bool,
     cx: &mut Context<ControlPlane>,
 ) -> Div {
+    let event = event_detail
+        .and_then(|state| state.detail.as_ref())
+        .map(|detail| &detail.event)
+        .unwrap_or(event);
     let mut fact_rows: Vec<AnyElement> = Vec::new();
     let excluded = event.clone();
     fact_rows.push(
@@ -12108,7 +12892,8 @@ fn render_event_detail(
                         .gap(px(8.0))
                         .children(fact_rows)
                         .children(query_result_section(event, event_detail))
-                        .children(statement_section(event, event_detail, cx)),
+                        .children(statement_section(event, event_detail, cx))
+                        .children(group_section(event, event_detail, cx)),
                 )
                 .child(raw_block),
         )
@@ -15779,16 +16564,25 @@ mod tests {
         let mut offset = 400;
         let mut selected = 3;
         let mut expanded = Some("ev-1".to_string());
+        let mut expanded_groups = HashSet::from(["g1".to_string()]);
         let detail = ScrollHandle::new();
         let events = ScrollHandle::new();
         detail.set_offset(point(px(0.0), px(-40.0)));
         events.set_offset(point(px(0.0), px(-120.0)));
 
-        reset_audit_for_filter_change(&mut offset, &mut selected, &mut expanded, &detail, &events);
+        reset_audit_for_filter_change(
+            &mut offset,
+            &mut selected,
+            &mut expanded,
+            &mut expanded_groups,
+            &detail,
+            &events,
+        );
 
         assert_eq!(offset, 0);
         assert_eq!(selected, 0);
         assert_eq!(expanded, None);
+        assert!(expanded_groups.is_empty());
         assert_eq!(detail.offset(), point(px(0.0), px(0.0)));
         assert_eq!(events.offset(), point(px(0.0), px(0.0)));
     }
@@ -15855,12 +16649,16 @@ mod tests {
     }
 
     #[test]
-    fn event_row_child_index_accounts_for_expanded_detail_and_headers() {
-        assert_eq!(event_row_child_index(4, None, 0), 4);
-        assert_eq!(event_row_child_index(4, Some(4), 0), 4);
-        assert_eq!(event_row_child_index(4, Some(2), 0), 5);
-        assert_eq!(event_row_child_index(0, Some(2), 0), 0);
-        assert_eq!(event_row_child_index(4, Some(2), 2), 7);
+    fn audit_row_offset_accounts_for_group_children_and_detail_rows() {
+        let page: api::AuditEventsResponse = serde_json::from_str(
+            r#"{"items":[{"id":"a","occurred_at":"t","received_at":"t","instance_id":"i","engine":"e","category":"c","action":"a","principal":"p","success":true,"severity":"s","session_id":"s","sequence_no":1,"raw":"{}","group_id":"g","group_role":"parent","group_count":1,"group_link":"linked","children":[{"id":"a1","occurred_at":"t","received_at":"t","instance_id":"i","engine":"e","category":"c","action":"a","principal":"p","success":true,"severity":"s","session_id":"s","sequence_no":2,"group_id":"g","group_role":"child","group_parent_id":"g","group_link":"linked"}]},{"id":"b","occurred_at":"t","received_at":"t","instance_id":"i","engine":"e","category":"c","action":"a","principal":"p","success":true,"severity":"s","session_id":"s","sequence_no":3,"raw":"{}","group_id":"b","group_role":"standalone","group_count":0,"group_link":"missing"}],"total":2,"limit":200,"offset":0}"#,
+        )
+        .unwrap();
+        assert_eq!(audit_row_offset(&page, &HashSet::new(), None, 1), 1);
+        assert_eq!(audit_row_offset(&page, &HashSet::new(), Some("a"), 1), 2);
+        let expanded = HashSet::from(["g".to_string()]);
+        assert_eq!(audit_row_offset(&page, &expanded, None, 1), 2);
+        assert_eq!(audit_row_offset(&page, &expanded, Some("a1"), 1), 3);
     }
 
     fn sample_event() -> Event {
@@ -16114,26 +16912,27 @@ mod tests {
     }
 
     #[test]
-    fn split_part_ids_require_another_event_of_the_same_statement() {
-        let mut first = sample_event();
-        first.id = "a".to_string();
-        first.occurred_at = "2026-03-05T14:30:10Z".to_string();
-        first.session_id = "s1".to_string();
-        let mut second = first.clone();
-        second.id = "b".to_string();
-        second.sequence_no = 8;
-        let mut other_session = first.clone();
-        other_session.id = "c".to_string();
-        other_session.session_id = "s2".to_string();
-        let mut other_time = first.clone();
-        other_time.id = "d".to_string();
-        other_time.occurred_at = "2026-03-05T14:31:10Z".to_string();
-        let events = [first, second, other_session, other_time];
-        let ids = split_part_ids(&events);
-        assert!(ids.contains("a") && ids.contains("b"));
-        assert!(!ids.contains("c") && !ids.contains("d"));
-        assert_eq!(ids.len(), 2);
-        assert!(split_part_ids(&[]).is_empty());
+    fn split_part_marker_uses_only_the_api_flag() {
+        let mut event = sample_event();
+        let base: api::AuditEvent = serde_json::from_value(serde_json::json!({
+            "id":"a","occurred_at":"t","received_at":"t","instance_id":"i",
+            "engine":"e","category":"c","action":"a","principal":"p","success":true,
+            "severity":"s","session_id":"s","sequence_no":1,"raw":"{}",
+            "split_part":false
+        }))
+        .unwrap();
+        assert!(!shows_split_marker(base.split_part));
+        event.session_id = base.session_id.clone();
+        event.occurred_at = base.occurred_at.clone();
+        assert!(!shows_split_marker(event.id != base.id && base.split_part));
+        let flagged: api::AuditEvent = serde_json::from_value(serde_json::json!({
+            "id":"b","occurred_at":"t","received_at":"t","instance_id":"i",
+            "engine":"e","category":"c","action":"a","principal":"p","success":true,
+            "severity":"s","session_id":"s","sequence_no":2,"raw":"{}",
+            "split_part":true
+        }))
+        .unwrap();
+        assert!(shows_split_marker(flagged.split_part));
     }
 
     #[test]
@@ -16146,11 +16945,183 @@ mod tests {
         assert_eq!(full["statement"], "SELECT 1");
     }
 
+
     #[test]
-    fn event_detail_child_index_accounts_for_headers() {
-        assert_eq!(event_detail_child_index(0, 0), 1);
-        assert_eq!(event_detail_child_index(4, 0), 5);
-        assert_eq!(event_detail_child_index(4, 2), 7);
+    fn group_children_expand_state_and_child_count_helpers() {
+        let item: api::AuditEvent = serde_json::from_str(
+            r#"{"id":"b1","occurred_at":"2026-05-01T10:00:10Z","received_at":"2026-05-01T10:00:10Z","instance_id":"i1","database_name":"App","engine":"sql_server","category":"admin","action":"BATCH_COMPLETED","principal":"alice","client_host":null,"object_name":"App","statement":"SELECT 1","success":true,"severity":"info","session_id":"s1","sequence_no":10,"raw":"{}","group_id":"b1","group_role":"parent","group_count":2,"group_link":"linked","children_total":2,"children_truncated":true,"split_part":false,"children":[{"id":"a1","occurred_at":"2026-05-01T10:00:01Z","received_at":"2026-05-01T10:00:01Z","instance_id":"i1","database_name":"App","engine":"sql_server","category":"dml","action":"SELECT","principal":"alice","success":true,"severity":"info","session_id":"s1","sequence_no":7,"statement":"SELECT 1","split_part":false,"group_id":"b1","group_role":"child","group_parent_id":"b1","group_link":"linked"},{"id":"a2","occurred_at":"2026-05-01T10:00:02Z","received_at":"2026-05-01T10:00:02Z","instance_id":"i1","database_name":"App","engine":"sql_server","category":"dml","action":"SELECT","principal":"alice","success":true,"severity":"info","session_id":"s1","sequence_no":8,"statement":"SELECT 2","split_part":false,"group_id":"b1","group_role":"child","group_parent_id":"b1","group_link":"linked"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(item.child_count(), 2);
+        assert!(item.has_children());
+        assert_eq!(audit_group_key(&item), "b1");
+        assert!(group_has_expand_control(&item, true));
+        assert!(!group_has_expand_control(&item, false));
+
+        let mut expanded = HashSet::new();
+        assert!(!group_is_expanded(&expanded, &item));
+        assert!(toggle_group_expansion(&mut expanded, audit_group_key(&item)));
+        assert!(group_is_expanded(&expanded, &item));
+        assert!(!toggle_group_expansion(&mut expanded, audit_group_key(&item)));
+        assert!(!group_is_expanded(&expanded, &item));
+
+        assert_eq!(
+            children_truncated_notice(100, 120).as_deref(),
+            Some("Mostrando 100 de 120 eventos hijos; el resto está en el detalle.")
+        );
+        assert_eq!(children_truncated_notice(2, 2), None);
+        assert_eq!(
+            group_toggle_tip(false, 2),
+            "Ver 2 eventos hijos"
+        );
+        assert_eq!(
+            group_toggle_tip(true, 2),
+            "Ocultar 2 eventos hijos"
+        );
+    }
+
+    #[test]
+    fn group_link_warning_badges_cover_ambiguous_and_missing_only() {
+        assert!(group_link_warning("linked").is_none());
+        assert!(group_link_warning("").is_none());
+        let ambiguous = group_link_warning("ambiguous").unwrap();
+        assert_eq!(ambiguous.glyph(), "⚠");
+        assert_eq!(ambiguous.label(), "enlace ambiguo");
+        assert!(!ambiguous.tooltip().is_empty());
+        let missing = group_link_warning("missing").unwrap();
+        assert_eq!(missing.glyph(), "⚠");
+        assert_eq!(missing.label(), "sin lote vinculado");
+        assert!(!missing.tooltip().is_empty());
+        assert_eq!(group_link_badge("linked"), Some("vinculado"));
+        assert_eq!(group_link_badge("ambiguous"), Some("enlace ambiguo"));
+        assert_eq!(group_link_badge("missing"), Some("sin lote vinculado"));
+    }
+
+    #[test]
+    fn primary_sql_prefers_joined_statement_and_flags_truncation() {
+        let mut event = sample_event();
+        event.statement = Some(format!("SELECT 1{STATEMENT_TRUNCATION_MARKER}"));
+        let fallback = primary_sql(&event, None).unwrap();
+        assert_eq!(fallback.text, "SELECT 1");
+        assert!(fallback.truncated);
+        assert!(!fallback.reconstructed);
+
+        let detail: api::EventDetail = serde_json::from_value(serde_json::json!({
+            "id":"p2","occurred_at":"t","received_at":"t","instance_id":"i",
+            "engine":"e","category":"dml","action":"SELECT","principal":"p",
+            "success":true,"severity":"s","session_id":"s","sequence_no":2,"raw":"{}",
+            "split_part":true,"parts":[
+                {"id":"p1","sequence_no":1,"statement":"SELECT 1 ","is_this":false,"offset":0,"length":9},
+                {"id":"p2","sequence_no":2,"statement":"WHERE x = 1","is_this":true,"offset":9,"length":11}
+            ],"joined_statement":"SELECT 1 WHERE x = 1"
+        }))
+        .unwrap();
+        let joined = primary_sql(&event, Some(&detail)).unwrap();
+        assert_eq!(joined.text, "SELECT 1 WHERE x = 1");
+        assert!(!joined.truncated);
+        assert!(joined.reconstructed);
+
+        let empty_joined: api::EventDetail = serde_json::from_value(serde_json::json!({
+            "id":"p2","occurred_at":"t","received_at":"t","instance_id":"i",
+            "engine":"e","category":"dml","action":"SELECT","principal":"p",
+            "success":true,"severity":"s","session_id":"s","sequence_no":2,"raw":"{}",
+            "joined_statement":""
+        }))
+        .unwrap();
+        assert_eq!(
+            primary_sql(&event, Some(&empty_joined)).unwrap().text,
+            "SELECT 1"
+        );
+        assert!(primary_sql(&Event { statement: None, ..event }, None).is_none());
+    }
+
+    #[test]
+    fn split_part_numbering_and_start_positions() {
+        assert_eq!(part_line_number("a\nb\nc", 0), 1);
+        assert_eq!(part_line_number("a\nb\nc", 2), 2);
+        assert_eq!(part_line_number("a\nb\nc", 4), 3);
+        assert_eq!(part_line_number("ñ\nx", 3), 2);
+        assert_eq!(part_line_number("abc", -5), 1);
+        assert_eq!(part_line_number("abc", 999), 1);
+        assert_eq!(part_title_text(1, 3), "Parte 1/3");
+        assert_eq!(
+            part_span_text("SELECT 1\nFROM t", 0, 8),
+            "inicia en byte 0, línea 1 · termina en byte 8"
+        );
+        assert_eq!(
+            part_span_text("SELECT 1\nFROM t", 9, 0),
+            "inicia en byte 9, línea 2"
+        );
+    }
+
+    #[test]
+    fn copy_sql_feedback_uses_existing_copy_notice() {
+        let label = i18n::t("app.copy.sql_label");
+        assert_eq!(
+            copy_feedback(label, "SELECT 1"),
+            CopyFeedback::Copied("Copiado SQL".to_string())
+        );
+        assert_eq!(
+            copy_feedback(label, ""),
+            CopyFeedback::Empty("SQL está vacío, no se copió nada".to_string())
+        );
+    }
+
+    #[test]
+    fn grouped_page_helpers_find_children_and_offset_rendered_rows() {
+        let page: api::AuditEventsResponse = serde_json::from_str(
+            r#"{"items":[{"id":"b1","occurred_at":"t","received_at":"t","instance_id":"i","engine":"e","category":"admin","action":"BATCH_COMPLETED","principal":"p","success":true,"severity":"s","session_id":"s","sequence_no":1,"raw":"{}","group_id":"b1","group_role":"parent","group_count":2,"group_link":"linked","children_total":2,"children_truncated":true,"split_part":false,"children":[{"id":"a1","occurred_at":"t","received_at":"t","instance_id":"i","engine":"e","category":"dml","action":"SELECT","principal":"p","success":true,"severity":"s","session_id":"s","sequence_no":2,"statement":"SELECT 1","split_part":false,"group_id":"b1","group_role":"child","group_parent_id":"b1","group_link":"linked"},{"id":"a2","occurred_at":"t","received_at":"t","instance_id":"i","engine":"e","category":"dml","action":"SELECT","principal":"p","success":true,"severity":"s","session_id":"s","sequence_no":3,"statement":"SELECT 2","split_part":true,"group_id":"b1","group_role":"child","group_parent_id":"b1","group_link":"linked"}]},{"id":"l1","occurred_at":"t2","received_at":"t2","instance_id":"i","engine":"e","category":"login","action":"LOGIN_SUCCESS","principal":"p","success":true,"severity":"s","session_id":"s2","sequence_no":4,"raw":"{}","group_id":"l1","group_role":"standalone","group_count":0,"group_link":"missing","split_part":false}],"total":2,"limit":200,"offset":0}"#,
+        )
+        .unwrap();
+        assert!(audit_page_contains_event(&page, "a2"));
+        assert!(!audit_page_contains_event(&page, "missing"));
+        assert_eq!(
+            find_audit_event(&page, "a2").map(|event| event.id.as_str()),
+            Some("a2")
+        );
+        assert_eq!(audit_row_offset(&page, &HashSet::new(), None, 1), 1);
+        let mut expanded = HashSet::new();
+        expanded.insert("b1".to_string());
+        // parent + two children + truncated notice before the second top-level row
+        assert_eq!(audit_row_offset(&page, &expanded, None, 1), 4);
+        assert_eq!(
+            audit_row_offset(&page, &expanded, Some("a2"), 1),
+            5
+        );
+        assert_eq!(audit_row_offset(&page, &HashSet::new(), Some("b1"), 1), 2);
+        assert!(shows_split_marker(true));
+        assert!(!shows_split_marker(false));
+        assert_eq!(
+            find_audit_event(&page, "a2")
+                .and_then(|event| event.statement.as_deref()),
+            Some("SELECT 2")
+        );
+        assert_eq!(statement_preview("SELECT 1\nFROM t"), "SELECT 1");
+    }
+
+    #[test]
+    fn group_and_flat_labels_exist_in_both_languages() {
+        for (key, es, en) in [
+            ("app.audit.flat_view", "Vista plana", "Flat view"),
+            ("app.audit.flat_view_tip", "Mostrar cada evento por separado en lugar de agrupar por consulta o lote", "Show each event separately instead of grouping by query or batch"),
+            ("app.detail.copy_sql", "Copiar SQL", "Copy SQL"),
+            ("app.copy.sql_label", "SQL", "SQL"),
+            ("app.detail.part_title", "Parte {index}/{total}", "Part {index}/{total}"),
+            ("app.detail.part_span", "inicia en byte {start}, línea {line} · termina en byte {end}", "starts at byte {start}, line {line} · ends at byte {end}"),
+            ("app.detail.part_span_start", "inicia en byte {start}, línea {line}", "starts at byte {start}, line {line}"),
+            ("app.group.section_title", "Grupo de la consulta", "Query group"),
+            ("app.group.parent_label", "Consulta/lote base", "Base query/batch"),
+            ("app.group.children_title", "Eventos hijos ({count})", "Child events ({count})"),
+            ("app.group.link_ambiguous", "enlace ambiguo", "ambiguous link"),
+            ("app.group.link_missing", "sin lote vinculado", "no linked batch"),
+            ("app.group.link_linked", "vinculado", "linked"),
+            ("app.group.expand", "Ver {count} eventos hijos", "Show {count} child events"),
+            ("app.group.collapse", "Ocultar {count} eventos hijos", "Hide {count} child events"),
+            ("app.group.children_truncated", "Mostrando {shown} de {total} eventos hijos; el resto está en el detalle.", "Showing {shown} of {total} child events; the rest are in the detail."),
+        ] {
+            assert_eq!(table_text(i18n::Lang::Es, key), es, "ES {key}");
+            assert_eq!(table_text(i18n::Lang::En, key), en, "EN {key}");
+        }
     }
 
     fn sample_instance() -> Instance {

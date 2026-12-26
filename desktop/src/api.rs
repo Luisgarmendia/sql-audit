@@ -154,7 +154,7 @@ impl PreviewRange {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Filters {
     pub instance: Option<String>,
     pub database: Option<String>,
@@ -186,6 +186,33 @@ pub struct Filters {
     pub limit: Option<usize>,
     /// Advanced audit-log filter: `include_batches=1` shows batch/RPC rows.
     pub include_batches: bool,
+    /// Grouped audit-list mode (`grouped=1`, default); `false` requests the
+    /// flat per-event listing (`grouped=0`). Not a user filter (see `is_empty`).
+    pub grouped: bool,
+}
+
+impl Default for Filters {
+    fn default() -> Self {
+        Self {
+            instance: None,
+            database: None,
+            object: None,
+            action: None,
+            label: None,
+            category: None,
+            principal: None,
+            client_host: None,
+            q: String::new(),
+            statement_q: String::new(),
+            archive_session: None,
+            success: None,
+            range: RangePreset::default(),
+            window: None,
+            limit: None,
+            include_batches: false,
+            grouped: true,
+        }
+    }
 }
 
 impl Filters {
@@ -237,6 +264,7 @@ pub struct Event {
     pub severity: String,
     pub session_id: String,
     pub sequence_no: u64,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
     pub raw: String,
     /// Linked batch counts for an access event of a database with row counts
     /// enabled; absent when row counts are disabled or unlinked.
@@ -284,6 +312,12 @@ pub struct EventPart {
     pub statement: String,
     #[serde(default)]
     pub is_this: bool,
+    /// UTF-8 byte offset of this part in `joined_statement`.
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub offset: i64,
+    /// UTF-8 byte length of this part in `joined_statement`; may be 0.
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub length: i64,
 }
 
 /// Missing sequence-number range of an incomplete split statement.
@@ -301,6 +335,8 @@ pub struct EventPartRange {
 pub struct EventDetail {
     #[serde(flatten)]
     pub event: Event,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub split_part: bool,
     #[serde(default, deserialize_with = "null_to_empty_vec")]
     pub parts: Vec<EventPart>,
     #[serde(default, deserialize_with = "null_as_empty_string")]
@@ -312,9 +348,162 @@ pub struct EventDetail {
     pub missing_parts: Vec<EventPartRange>,
     #[serde(default, deserialize_with = "null_as_false")]
     pub missing_end: bool,
+    /// Additive group context of the event (older servers omit it).
+    #[serde(default)]
+    pub group: Option<EventGroupDetail>,
     /// Derived result of the linked batch for row-count databases.
     #[serde(default)]
     pub query_result: Option<QueryResult>,
+}
+
+/// One bounded child summary of a grouped audit item (`GET /api/events`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct EventChild {
+    #[serde(flatten)]
+    pub event: Event,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub split_part: bool,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub statement_incomplete: bool,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub missing_parts: Vec<EventPartRange>,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub missing_end: bool,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub group_id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub group_role: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub group_parent_id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub group_link: String,
+}
+
+impl std::ops::Deref for EventChild {
+    type Target = Event;
+    fn deref(&self) -> &Self::Target {
+        &self.event
+    }
+}
+
+/// One logical query group row of the grouped audit list (`GET /api/events?grouped=1`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct AuditEvent {
+    #[serde(flatten)]
+    pub event: Event,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub split_part: bool,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub statement_incomplete: bool,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub missing_parts: Vec<EventPartRange>,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub missing_end: bool,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub group_id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub group_role: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub group_parent_id: String,
+    #[serde(default)]
+    pub group_count: Option<i64>,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub group_link: String,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub children: Vec<EventChild>,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub children_total: i64,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub children_truncated: bool,
+}
+
+impl std::ops::Deref for AuditEvent {
+    type Target = Event;
+    fn deref(&self) -> &Self::Target {
+        &self.event
+    }
+}
+
+impl AuditEvent {
+    pub fn has_children(&self) -> bool {
+        !self.children.is_empty()
+    }
+
+    /// Total child events of the group, including children not sent in the
+    /// bounded list page.
+    pub fn child_count(&self) -> usize {
+        if let Some(count) = self.group_count {
+            return count.max(0) as usize;
+        }
+        if self.children_total > 0 {
+            return self.children_total as usize;
+        }
+        self.children.len()
+    }
+
+    pub fn is_group_parent(&self) -> bool {
+        self.group_role == "parent"
+    }
+}
+
+/// Additive `group` object of `GET /api/events/{id}`.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct EventGroupDetail {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub group_id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub group_role: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub group_parent_id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub group_link: String,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub group_count: i64,
+    #[serde(default)]
+    pub statement: Option<String>,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub joined_statement: String,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub split_part: bool,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub statement_incomplete: bool,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub missing_parts: Vec<EventPartRange>,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub missing_end: bool,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub children: Vec<EventChild>,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub children_total: i64,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub children_truncated: bool,
+}
+
+impl EventGroupDetail {
+    /// Parent/base SQL of the group, preferring the reconstructed statement.
+    pub fn base_statement(&self) -> Option<&str> {
+        if !self.joined_statement.trim().is_empty() {
+            return Some(self.joined_statement.as_str());
+        }
+        self.statement
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+    }
+}
+
+/// Grouped audit list page (`GET /api/events?grouped=1`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AuditEventsResponse {
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub items: Vec<AuditEvent>,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub total: i64,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub limit: usize,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub offset: usize,
 }
 
 /// One enabled row-counts database from `GET /api/row-counts`.
@@ -2228,6 +2417,16 @@ pub fn parse_incident_events(body: &[u8]) -> Result<EventsResponse, String> {
     })
 }
 
+/// Related-events page of an incident, preserving additive split/group fields.
+pub fn parse_incident_audit_events(body: &[u8]) -> Result<AuditEventsResponse, String> {
+    serde_json::from_slice(body).map_err(|err| {
+        i18n::t_fmt(
+            "api.invalid_incident_events",
+            &[("err", &err.to_string())],
+        )
+    })
+}
+
 pub const INCIDENT_EVENTS_PAGE: usize = 50;
 pub const MAX_INCIDENT_NOTE_CHARS: usize = 2000;
 
@@ -2378,7 +2577,7 @@ pub struct Alarms {
 #[derive(Debug, Clone)]
 pub struct Snapshot {
     pub overview: Overview,
-    pub events: EventsResponse,
+    pub events: AuditEventsResponse,
     pub instances: Vec<Instance>,
     pub databases: Vec<Database>,
     pub agents: Vec<Agent>,
@@ -3535,6 +3734,11 @@ pub fn events_path_for_bounds(
     if filters.include_batches {
         query.push("include_batches=1".to_string());
     }
+    query.push(if filters.grouped {
+        "grouped=1".to_string()
+    } else {
+        "grouped=0".to_string()
+    });
     push_param(&mut query, "from", from);
     push_param(&mut query, "to", to);
     let limit = filters.limit.unwrap_or(EVENT_PAGE_LIMIT);
@@ -4187,6 +4391,20 @@ pub fn fetch_events(
     offset: usize,
     tls: &TlsConfig,
 ) -> Result<EventsResponse, FetchError> {
+    let agent = tls.agent(Duration::from_secs(3));
+    let now = Utc::now();
+    get_json(&agent, base, token, &events_path(filters, now, offset))
+}
+
+/// One page of the desktop audit list, including additive group fields and
+/// API-computed `split_part`.
+pub fn fetch_audit_events(
+    base: &str,
+    token: &str,
+    filters: &Filters,
+    offset: usize,
+    tls: &TlsConfig,
+) -> Result<AuditEventsResponse, FetchError> {
     let agent = tls.agent(Duration::from_secs(3));
     let now = Utc::now();
     get_json(&agent, base, token, &events_path(filters, now, offset))
@@ -5019,6 +5237,25 @@ pub fn fetch_incident_events(
 ) -> Result<EventsResponse, String> {
     let path = incident_events_path(id, offset, false);
     parse_incident_events(&get_incident_body(
+        base,
+        token,
+        tls,
+        &path,
+        INCIDENT_READ_TIMEOUT,
+    )?)
+}
+
+/// Related-events page preserving additive `split_part`/group fields (desktop
+/// incident panel).
+pub fn fetch_incident_audit_events(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+    offset: usize,
+) -> Result<AuditEventsResponse, String> {
+    let path = incident_events_path(id, offset, false);
+    parse_incident_audit_events(&get_incident_body(
         base,
         token,
         tls,
@@ -6788,15 +7025,15 @@ mod tests {
         let now = fixed_now();
         assert_eq!(
             events_path(&filters, now, 0),
-            "/api/events?instance=sql-prod-01&database=Billing&category=ddl&limit=200&offset=0"
+            "/api/events?instance=sql-prod-01&database=Billing&category=ddl&grouped=1&limit=200&offset=0"
         );
         assert_eq!(
             events_path(&Filters::default(), now, 0),
-            "/api/events?limit=200&offset=0"
+            "/api/events?grouped=1&limit=200&offset=0"
         );
         assert_eq!(
             events_path(&filters, now, 200),
-            "/api/events?instance=sql-prod-01&database=Billing&category=ddl&limit=200&offset=200"
+            "/api/events?instance=sql-prod-01&database=Billing&category=ddl&grouped=1&limit=200&offset=200"
         );
     }
 
@@ -6849,13 +7086,13 @@ mod tests {
                 Some("2024-01-02T04:05:06Z"),
                 0
             ),
-            "/api/events?instance=sql-prod-01&database=Billing&category=ddl&q=login%20fail&success=false&from=2024-01-02T03%3A04%3A05Z&to=2024-01-02T04%3A05%3A06Z&limit=200&offset=0"
+            "/api/events?instance=sql-prod-01&database=Billing&category=ddl&q=login%20fail&success=false&grouped=1&from=2024-01-02T03%3A04%3A05Z&to=2024-01-02T04%3A05%3A06Z&limit=200&offset=0"
         );
         filters.success = Some(true);
         filters.q = "  ".into();
         assert_eq!(
             events_path_for_bounds(&filters, None, None, 400),
-            "/api/events?instance=sql-prod-01&database=Billing&category=ddl&success=true&limit=200&offset=400"
+            "/api/events?instance=sql-prod-01&database=Billing&category=ddl&success=true&grouped=1&limit=200&offset=400"
         );
     }
 
@@ -6887,7 +7124,7 @@ mod tests {
         filters.range = RangePreset::Last15m;
         assert_eq!(
             events_path(&filters, now, 0),
-            "/api/events?from=2024-03-04T04%3A51%3A07Z&limit=200&offset=0"
+            "/api/events?grouped=1&from=2024-03-04T04%3A51%3A07Z&limit=200&offset=0"
         );
         assert_eq!(
             overview_path(&filters, now),
@@ -8548,6 +8785,127 @@ mod tests {
     }
 
     #[test]
+    fn grouped_mode_is_the_default_and_flat_mode_requests_grouped_zero() {
+        let mut filters = Filters::default();
+        assert!(filters.grouped);
+        assert!(filters.is_empty());
+        let path = events_path(&filters, fixed_now(), 0);
+        assert!(path.contains("grouped=1"), "{path}");
+
+        filters.grouped = false;
+        assert!(filters.is_empty());
+        let path = events_path(&filters, fixed_now(), 0);
+        assert!(path.contains("grouped=0"), "{path}");
+        let bounds = events_path_for_bounds(&filters, None, None, 0);
+        assert!(bounds.contains("grouped=0"), "{bounds}");
+    }
+
+    #[test]
+    fn grouped_list_deserializes_contract_fields_and_old_flat_items() {
+        let page: AuditEventsResponse = serde_json::from_str(
+            r#"{"items":[{"id":"b1","occurred_at":"2026-05-01T10:00:10Z","received_at":"2026-05-01T10:00:11Z","instance_id":"i1","database_name":"App","engine":"sql_server","category":"admin","action":"BATCH_COMPLETED","principal":"alice","client_host":null,"object_name":"App","application_name":null,"statement":"SELECT 1; SELECT 2","success":true,"severity":"info","session_id":"s1","sequence_no":10,"raw":"{}","group_id":"b1","group_role":"parent","group_count":2,"group_link":"linked","children_total":2,"children_truncated":false,"statement_incomplete":true,"missing_parts":[{"from":2,"to":2}],"missing_end":true,"split_part":true,"children":[{"id":"a1","occurred_at":"2026-05-01T10:00:02Z","received_at":"2026-05-01T10:00:03Z","instance_id":"i1","database_name":"App","engine":"sql_server","category":"dml","action":"SELECT","principal":"alice","client_host":"host","object_name":"dbo.A","application_name":"SSMS","statement":"SELECT * FROM dbo.A","success":true,"severity":"info","session_id":"s1","sequence_no":7,"split_part":false,"group_id":"b1","group_role":"child","group_parent_id":"b1","group_link":"linked","query_rows":5,"query_ms":10}]},{"id":"l1","occurred_at":"2026-05-01T10:00:05Z","received_at":"2026-05-01T10:00:05Z","instance_id":"i1","database_name":null,"engine":"sql_server","category":"login","action":"LOGIN_SUCCESS","principal":"alice","client_host":null,"object_name":null,"statement":null,"success":true,"severity":"info","session_id":"s2","sequence_no":9,"raw":"{}","group_id":"l1","group_role":"standalone","group_count":0,"group_link":"missing","split_part":false}],"total":2,"limit":200,"offset":0}"#,
+        )
+        .unwrap();
+        assert_eq!(page.items.len(), 2);
+        let parent = &page.items[0];
+        assert_eq!(parent.group_id, "b1");
+        assert_eq!(parent.group_role, "parent");
+        assert_eq!(parent.group_link, "linked");
+        assert_eq!(parent.group_count, Some(2));
+        assert_eq!(parent.child_count(), 2);
+        assert!(parent.has_children());
+        assert!(parent.split_part);
+        assert!(parent.statement_incomplete);
+        assert!(parent.missing_end);
+        assert_eq!(parent.missing_parts, vec![EventPartRange { from: 2, to: 2 }]);
+        assert_eq!(parent.children.len(), 1);
+        let child = &parent.children[0];
+        assert_eq!(child.id, "a1");
+        assert_eq!(child.group_role, "child");
+        assert_eq!(child.group_parent_id, "b1");
+        assert_eq!(child.split_part, false);
+        assert_eq!(child.statement.as_deref(), Some("SELECT * FROM dbo.A"));
+        assert_eq!(child.query_rows, Some(5));
+        assert_eq!(child.query_ms, Some(10));
+        assert_eq!(child.raw, "");
+        let standalone = &page.items[1];
+        assert_eq!(standalone.group_role, "standalone");
+        assert_eq!(standalone.group_link, "missing");
+        assert!(!standalone.has_children());
+        assert_eq!(standalone.child_count(), 0);
+
+        // Older flat responses still deserialize with defaults.
+        let flat: AuditEventsResponse = serde_json::from_str(
+            r#"{"items":[{"id":"old","occurred_at":"t","received_at":"t","instance_id":"i","engine":"e","category":"c","action":"a","principal":"p","success":true,"severity":"s","session_id":"s","sequence_no":1,"raw":"{}"}],"total":1,"limit":200,"offset":0}"#,
+        )
+        .unwrap();
+        let old = &flat.items[0];
+        assert_eq!(old.id, "old");
+        assert!(!old.split_part);
+        assert!(old.group_id.is_empty());
+        assert_eq!(old.group_count, None);
+        assert!(old.children.is_empty());
+        assert!(!old.statement_incomplete);
+        assert!(old.missing_parts.is_empty());
+    }
+
+    #[test]
+    fn event_detail_parses_split_part_offsets_and_group_contract() {
+        let detail = parse_event_detail(
+            br#"{"id":"a1","occurred_at":"t","received_at":"t","instance_id":"i",
+                "engine":"e","category":"dml","action":"SELECT","principal":"p",
+                "success":true,"severity":"s","session_id":"s","sequence_no":2,"raw":"{}",
+                "split_part":true,"statement_incomplete":true,"missing_parts":[{"from":3,"to":3}],"missing_end":true,
+                "parts":[{"id":"p1","sequence_no":1,"statement":"SELECT * ","is_this":false,"offset":0,"length":9},
+                         {"id":"p2","sequence_no":2,"statement":"FROM t","is_this":true,"offset":9,"length":6}],
+                "joined_statement":"SELECT * FROM t",
+                "group":{"group_id":"b1","group_role":"child","group_parent_id":"b1","group_link":"linked",
+                    "group_count":2,"statement":"SELECT * FROM t","joined_statement":"SELECT * FROM t",
+                    "split_part":true,"statement_incomplete":false,"missing_parts":null,"missing_end":false,
+                    "children":[{"id":"a1","occurred_at":"t","received_at":"t","instance_id":"i",
+                        "engine":"e","category":"dml","action":"SELECT","principal":"p",
+                        "success":true,"severity":"s","session_id":"s","sequence_no":2,
+                        "statement":"FROM t","split_part":true,"group_id":"b1","group_role":"child",
+                        "group_parent_id":"b1","group_link":"linked"}],
+                    "children_total":2,"children_truncated":true}}"#,
+        )
+        .unwrap();
+        assert!(detail.split_part);
+        assert_eq!(detail.parts[0].offset, 0);
+        assert_eq!(detail.parts[0].length, 9);
+        assert_eq!(detail.parts[1].offset, 9);
+        assert_eq!(detail.parts[1].length, 6);
+        let group = detail.group.as_ref().unwrap();
+        assert_eq!(group.group_id, "b1");
+        assert_eq!(group.group_role, "child");
+        assert_eq!(group.group_parent_id, "b1");
+        assert_eq!(group.group_link, "linked");
+        assert_eq!(group.group_count, 2);
+        assert_eq!(group.statement.as_deref(), Some("SELECT * FROM t"));
+        assert_eq!(group.joined_statement, "SELECT * FROM t");
+        assert_eq!(group.base_statement(), Some("SELECT * FROM t"));
+        assert!(group.split_part);
+        assert!(group.missing_parts.is_empty());
+        assert_eq!(group.children.len(), 1);
+        assert_eq!(group.children[0].id, "a1");
+        assert_eq!(group.children_total, 2);
+        assert!(group.children_truncated);
+
+        // Detail from an older server without split_part/group/offsets.
+        let legacy = parse_event_detail(
+            br#"{"id":"x","occurred_at":"t","received_at":"t","instance_id":"i",
+                "engine":"e","category":"c","action":"a","principal":"p",
+                "success":true,"severity":"s","session_id":"s","sequence_no":1,"raw":"{}",
+                "parts":[{"id":"x","sequence_no":1,"statement":"SELECT 1","is_this":true}]}"#,
+        )
+        .unwrap();
+        assert!(!legacy.split_part);
+        assert_eq!(legacy.parts[0].offset, 0);
+        assert_eq!(legacy.parts[0].length, 0);
+        assert!(legacy.group.is_none());
+    }
+
+    #[test]
     fn event_list_and_detail_parse_query_counts_and_unlinked() {
         let mut page: EventsResponse = serde_json::from_value(json!({
             "items": [
@@ -8625,7 +8983,7 @@ mod tests {
         filters.include_batches = true;
         assert!(!filters.is_empty());
         let path = events_path(&filters, fixed_now(), 0);
-        assert_eq!(path, "/api/events?include_batches=1&limit=200&offset=0");
+        assert_eq!(path, "/api/events?include_batches=1&grouped=1&limit=200&offset=0");
         let off = Filters::default();
         assert!(!events_path(&off, fixed_now(), 0).contains("include_batches"));
         assert!(Filters::cleared().is_empty());
@@ -9723,7 +10081,7 @@ mod table_tracking_api_tests {
         assert!(!filters.is_empty());
         assert_eq!(
             events_path(&filters, Utc::now(), 0),
-            "/api/events?object=dbo.Clientes&limit=200&offset=0"
+            "/api/events?object=dbo.Clientes&grouped=1&limit=200&offset=0"
         );
         assert_eq!(overview_path(&filters, Utc::now()), "/api/overview");
 
@@ -9735,7 +10093,7 @@ mod table_tracking_api_tests {
         let path = events_path_for_bounds(&scoped, None, None, 200);
         assert_eq!(
             path,
-            "/api/events?instance=sql-01&database=Sales&object=dbo.Clientes&category=dml&limit=200&offset=200"
+            "/api/events?instance=sql-01&database=Sales&object=dbo.Clientes&category=dml&grouped=1&limit=200&offset=200"
         );
     }
 
@@ -9751,15 +10109,19 @@ mod table_tracking_api_tests {
         };
         assert!(!filters.is_empty());
         let path = events_path_for_bounds(&filters, None, None, 0);
-        assert!(path.contains("action=EXECUTE&limit=500"), "{path}");
-        assert!(path.contains("limit=500&offset=0"), "{path}");
+        assert!(path.contains("action=EXECUTE"), "{path}");
+        assert!(path.contains("grouped=1"), "{path}");
+        assert!(path.contains("limit=500"), "{path}");
+        assert!(path.contains("offset=0"), "{path}");
 
         let defaulted = Filters {
             action: Some("ALTER_TABLE".into()),
             ..Filters::default()
         };
         let path = events_path_for_bounds(&defaulted, None, None, 0);
-        assert!(path.contains("action=ALTER_TABLE&limit=200"), "{path}");
+        assert!(path.contains("action=ALTER_TABLE"), "{path}");
+        assert!(path.contains("grouped=1"), "{path}");
+        assert!(path.contains("limit=200"), "{path}");
     }
 
     #[test]
@@ -9769,20 +10131,20 @@ mod table_tracking_api_tests {
         assert!(!filters.is_empty());
         assert_eq!(
             events_path(&filters, fixed_now(), 0),
-            "/api/events?label=Datos%20Personales%2F%C3%B1&limit=200&offset=0"
+            "/api/events?label=Datos%20Personales%2F%C3%B1&grouped=1&limit=200&offset=0"
         );
 
         filters.label = Some("   ".to_string());
         assert!(filters.is_empty(), "a blank label is not an active filter");
         assert_eq!(
             events_path(&filters, fixed_now(), 0),
-            "/api/events?limit=200&offset=0"
+            "/api/events?grouped=1&limit=200&offset=0"
         );
 
         filters.label = None;
         assert_eq!(
             events_path(&filters, fixed_now(), 0),
-            "/api/events?limit=200&offset=0"
+            "/api/events?grouped=1&limit=200&offset=0"
         );
         assert_eq!(Filters::cleared().label, None);
     }
@@ -9798,7 +10160,7 @@ mod table_tracking_api_tests {
         let now = fixed_now();
         assert_eq!(
             events_path(&filters, now, 0),
-            "/api/events?instance=sql-01&database=Sales&object=dbo.Clientes&label=PII%20%26%20confidencial&from=2024-03-04T04%3A06%3A07Z&limit=200&offset=0"
+            "/api/events?instance=sql-01&database=Sales&object=dbo.Clientes&label=PII%20%26%20confidencial&grouped=1&from=2024-03-04T04%3A06%3A07Z&limit=200&offset=0"
         );
         assert_eq!(
             events_path_for_bounds(
@@ -9807,7 +10169,7 @@ mod table_tracking_api_tests {
                 Some("2024-01-02T04:05:06Z"),
                 200
             ),
-            "/api/events?instance=sql-01&database=Sales&object=dbo.Clientes&label=PII%20%26%20confidencial&from=2024-01-02T03%3A04%3A05Z&to=2024-01-02T04%3A05%3A06Z&limit=200&offset=200"
+            "/api/events?instance=sql-01&database=Sales&object=dbo.Clientes&label=PII%20%26%20confidencial&grouped=1&from=2024-01-02T03%3A04%3A05Z&to=2024-01-02T04%3A05%3A06Z&limit=200&offset=200"
         );
         assert_eq!(
             overview_path(&filters, now),
@@ -10398,7 +10760,7 @@ mod search_archive_api_tests {
         let path = events_path(&filters, Utc::now(), 0);
         assert_eq!(
             path,
-            "/api/events?statement_q=drop%20table&limit=200&offset=0"
+            "/api/events?statement_q=drop%20table&grouped=1&limit=200&offset=0"
         );
         assert!(!filters.is_empty());
         let blank = Filters {
@@ -10407,7 +10769,7 @@ mod search_archive_api_tests {
         };
         assert_eq!(
             events_path(&blank, Utc::now(), 0),
-            "/api/events?limit=200&offset=0"
+            "/api/events?grouped=1&limit=200&offset=0"
         );
         assert!(blank.is_empty());
     }
@@ -10423,7 +10785,7 @@ mod search_archive_api_tests {
         let path = events_path(&filters, Utc::now(), 200);
         assert_eq!(
             path,
-            "/api/archive/consult/abc%2F1/events?q=login&statement_q=select&limit=200&offset=200"
+            "/api/archive/consult/abc%2F1/events?q=login&statement_q=select&grouped=1&limit=200&offset=200"
         );
         // The session alone is not a user filter.
         let only_session = Filters {

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::api::{
-    EventsResponse, IncidentBreakdown, IncidentChange, IncidentDetail, IncidentRange, IncidentRule,
+    AuditEventsResponse, IncidentBreakdown, IncidentChange, IncidentDetail, IncidentRange, IncidentRule,
     SeriesPoint,
 };
 
@@ -281,7 +281,7 @@ pub(super) struct IncidentPanel {
     rule_id: String,
     generation: u64,
     detail: Load<IncidentDetail>,
-    events: Load<EventsResponse>,
+    events: Load<AuditEventsResponse>,
     events_offset: usize,
     open_event: Option<String>,
     breakdown: Load<IncidentBreakdown>,
@@ -417,7 +417,7 @@ impl ControlPlane {
         let id = events_id.clone();
         self.incident_fetch(
             events_id.clone(),
-            move |base, token, tls| api::fetch_incident_events(base, token, tls, &id, offset),
+            move |base, token, tls| api::fetch_incident_audit_events(base, token, tls, &id, offset),
             move |panel, result| {
                 if panel.events_offset == offset {
                     panel.events.set(result);
@@ -485,7 +485,9 @@ impl ControlPlane {
         let fetch_id = id.clone();
         self.incident_fetch(
             id,
-            move |base, token, tls| api::fetch_incident_events(base, token, tls, &fetch_id, offset),
+            move |base, token, tls| {
+                api::fetch_incident_audit_events(base, token, tls, &fetch_id, offset)
+            },
             move |panel, result| {
                 if panel.events_offset == offset {
                     panel.events.set(result);
@@ -574,15 +576,19 @@ impl ControlPlane {
             Load::Ready(breakdown) => Some(breakdown),
             _ => None,
         };
-        let events = match &panel.events {
-            Load::Ready(events) => events.items.as_slice(),
-            _ => &[],
+        let events: Vec<Event> = match &panel.events {
+            Load::Ready(events) => events
+                .items
+                .iter()
+                .map(|item| item.event.clone())
+                .collect(),
+            _ => Vec::new(),
         };
-        let choices = incident_choices(&detail.group, breakdown, events);
+        let choices = incident_choices(&detail.group, breakdown, &events);
         let instance = incident_instance(
             &detail.group,
             detail.rule.filter.plain_text("instance").as_deref(),
-            events,
+            &events,
         );
         self.exclude_choices(&choices, instance, cx);
     }
@@ -1045,7 +1051,12 @@ impl ControlPlane {
             incident_statements_summary(incident.event_count, detail.distinct_statements);
         let since_line = match &panel.events {
             Load::Ready(page) => {
-                incident_since_summary(detail.acknowledged_at.as_deref(), &page.items)
+                let events: Vec<Event> = page
+                    .items
+                    .iter()
+                    .map(|item| item.event.clone())
+                    .collect();
+                incident_since_summary(detail.acknowledged_at.as_deref(), &events)
                     .unwrap_or_default()
             }
             _ => String::new(),
@@ -1366,7 +1377,6 @@ impl ControlPlane {
             ],
             &[],
         ));
-        let split_parts = split_part_ids(&page.items);
         for event in &page.items {
             let open = panel.open_event.as_deref() == Some(event.id.as_str());
             let event_id = event.id.clone();
@@ -1385,7 +1395,7 @@ impl ControlPlane {
                             .flex_shrink(1.0)
                             .min_w_0()
                             .w(px(150.0))
-                            .when(split_parts.contains(event.id.as_str()), |cell| {
+                            .when(event.split_part, |cell| {
                                 cell.child(split_part_marker(&event.id))
                             })
                             .child(cell_text(

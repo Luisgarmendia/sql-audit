@@ -770,11 +770,10 @@ impl ControlPlane {
     pub(super) fn exclude_expanded_event(&mut self, cx: &mut Context<Self>) {
         let Some(event) = self.snapshot.as_ref().and_then(|snapshot| {
             let id = self.expanded_event.as_ref()?;
-            snapshot.events.items.iter().find(|event| &event.id == id)
+            find_audit_event(&snapshot.events, id).cloned()
         }) else {
             return;
         };
-        let event = event.clone();
         self.exclude_event(&event, cx);
     }
 
