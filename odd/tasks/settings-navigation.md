@@ -26,3 +26,5 @@
 - L1 User request (S1) and approval to include in v0.1.65 (S2).
 - L2 Recommendation A selected (grouped settings rail), scope S3-S8 and tasks T1-T3.
 - L3 T1 web done commits 68e2870 + bundle ecdedd0 (479 web tests green); T2 desktop done commit f319966 (lib 390 / bin 391 green); T3 changelog/nfr doc commit (latest docs).
+
+- L4 v0.1.65 published with settings navigation: commits f319966 desktop, 68e2870 + ecdedd0 web/bundle, notes in 3d90ef4 updated by 7d11c3f, CI green on a429af8, tag v0.1.65 at a429af8, Release success, 9 assets; nfr.md updated.
