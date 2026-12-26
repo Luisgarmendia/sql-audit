@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -508,6 +509,24 @@ func TestLDAPSettingsPasswordRequiredWhenEndpointChanges(t *testing.T) {
 	}
 }
 
+func TestLDAPSettingsRejectInternalURL(t *testing.T) {
+	t.Cleanup(api.SetLDAPTargetCheckForTest(nil))
+	for _, raw := range []string{
+		"ldaps://127.0.0.1:636", "ldaps://10.0.0.5:636", "ldaps://169.254.169.254:636",
+		"ldaps://0.0.0.0:636", "ldaps://[::1]:636", "ldaps://localhost:636",
+	} {
+		e := newLoginEnv(t)
+		body := fmt.Sprintf(`{"enabled":true,"url":"%s","base_dn":"dc=test","admin_group_dn":"cn=a"}`, raw)
+		w := e.admin("PUT", "/api/settings/ldap", body)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "not allowed") {
+			t.Errorf("%s: %d %s, want 400 not allowed", raw, w.Code, w.Body)
+		}
+		if got := e.admin("GET", "/api/settings/ldap", "").Body.String(); !strings.Contains(got, `"enabled":false`) || !strings.Contains(got, `"url":"ldaps://dc.example.com:636"`) {
+			t.Errorf("%s: rejected URL changed settings: %s", raw, got)
+		}
+	}
+}
+
 func TestLDAPSettingsValidation(t *testing.T) {
 	for name, tc := range map[string]struct{ body, msg string }{
 		"plain ldap":        {`{"url":"ldap://dc.test:389"}`, "start_tls"},
@@ -609,6 +628,43 @@ func TestUnknownUserAndBadPasswordFailTakeSamePaddedTime(t *testing.T) {
 		if took < floor {
 			t.Errorf("%s took %v, want at least %v", tc.name, took, floor)
 		}
+	}
+}
+
+func TestLoginDirectoryErrorsCountTowardIPThrottle(t *testing.T) {
+	e := newLoginEnv(t)
+	e.enable(t)
+	e.dir.err = errors.New("directory socket exploded")
+	const ip = "198.51.100.9:4000"
+	for i := 0; i < 20; i++ {
+		w := e.call("POST", "/api/auth/login", loginBody(fmt.Sprintf("ghost%d", i), "bad"), "", ip)
+		if w.Code != http.StatusBadGateway || strings.Contains(w.Body.String(), "exploded") {
+			t.Fatalf("directory error %d: %d %s", i, w.Code, w.Body)
+		}
+	}
+	calls := e.dir.callCount()
+	w := e.call("POST", "/api/auth/login", loginBody("alice", "pw-alice"), "", ip)
+	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("after 20 directory errors: %d %s, want 429", w.Code, w.Body)
+	}
+	if e.dir.callCount() != calls {
+		t.Fatal("directory contacted while the IP was locked out")
+	}
+}
+
+func TestLoginDirectoryErrorTakesFailureDelay(t *testing.T) {
+	const floor = 200 * time.Millisecond
+	e := newLoginEnvDelay(t, floor)
+	e.enable(t)
+	e.dir.err = errors.New("directory down")
+	start := time.Now()
+	w := e.call("POST", "/api/auth/login", loginBody("alice", "pw-alice"), "", "198.51.100.10:4000")
+	took := time.Since(start)
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d %s", w.Code, w.Body)
+	}
+	if took < floor {
+		t.Fatalf("directory error took %v, want at least %v", took, floor)
 	}
 }
 

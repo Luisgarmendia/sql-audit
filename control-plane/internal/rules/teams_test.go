@@ -49,7 +49,9 @@ func postTeams(t *testing.T, n Notification) (teamsCard, string) {
 	}))
 	defer srv.Close()
 	n.Rule.NotifyTarget = srv.URL + "/webhook"
-	if err := NewTeamsNotifier().Notify(context.Background(), n); err != nil {
+	nt := NewTeamsNotifier()
+	nt.Client = loopbackHTTPClient()
+	if err := nt.Notify(context.Background(), n); err != nil {
 		t.Fatalf("notify: %v", err)
 	}
 	if ctype != "application/json" {

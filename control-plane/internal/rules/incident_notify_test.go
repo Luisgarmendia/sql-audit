@@ -45,7 +45,9 @@ func TestWebhookPayloadIncludesIncident(t *testing.T) {
 			defer srv.Close()
 			n := incidentNotification(tc.url)
 			n.Rule.NotifyTarget = srv.URL
-			if err := NewWebhookNotifier().Notify(context.Background(), n); err != nil {
+			w := NewWebhookNotifier()
+			w.Client = loopbackHTTPClient()
+			if err := w.Notify(context.Background(), n); err != nil {
 				t.Fatal(err)
 			}
 			mu.Lock()
@@ -81,7 +83,9 @@ func TestSlackTextIncludesIncident(t *testing.T) {
 			defer srv.Close()
 			n := incidentNotification(tc.url)
 			n.Rule.NotifyTarget = srv.URL
-			if err := NewSlackNotifier().Notify(context.Background(), n); err != nil {
+			w := NewSlackNotifier()
+			w.Client = loopbackHTTPClient()
+			if err := w.Notify(context.Background(), n); err != nil {
 				t.Fatal(err)
 			}
 			mu.Lock()

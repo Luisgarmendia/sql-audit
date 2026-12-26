@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/sqlaudit/control-plane/internal/netguard"
 )
 
 const (
@@ -34,7 +36,7 @@ type TeamsNotifier struct {
 
 // NewTeamsNotifier returns a notifier with the 5s delivery timeout.
 func NewTeamsNotifier() *TeamsNotifier {
-	return &TeamsNotifier{Client: &http.Client{Timeout: webhookTimeout}}
+	return &TeamsNotifier{Client: netguard.NewClient(webhookTimeout)}
 }
 
 type teamsFact struct {

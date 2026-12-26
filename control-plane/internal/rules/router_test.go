@@ -24,6 +24,7 @@ var routeKey = bytes.Repeat([]byte{9}, 32)
 func (f *fixture) router(smtp *SMTPSettings, log *slog.Logger) *Router {
 	f.t.Helper()
 	d := NewDeliverer(smtp)
+	d.Client = loopbackHTTPClient()
 	d.Backoff = []time.Duration{time.Millisecond}
 	return &Router{Store: f.s, Deliverer: d, MasterKey: routeKey, Logger: log, Now: func() time.Time { return now }}
 }

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -35,7 +36,9 @@ func TestPlatformTimezoneDrivesReportsAndNotifications(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := &rules.Router{Store: st, Deliverer: rules.NewDeliverer(nil), MasterKey: key, Logger: s.log}
+	d := rules.NewDeliverer(nil)
+	d.Client = &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DialContext: (&net.Dialer{}).DialContext}}
+	router := &rules.Router{Store: st, Deliverer: d, MasterKey: key, Logger: s.log}
 
 	check := func(zone, local, notified string) {
 		t.Helper()

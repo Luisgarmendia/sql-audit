@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -25,6 +26,14 @@ import (
 )
 
 var schedulerTestKey = bytes.Repeat([]byte{3}, 32)
+
+// loopbackDeliverer lets scheduler tests reach their local httptest webhook
+// through the exported Client field without weakening the production guard.
+func loopbackDeliverer() *rules.Deliverer {
+	d := rules.NewDeliverer(nil)
+	d.Client = &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DialContext: (&net.Dialer{}).DialContext}}
+	return d
+}
 
 func openSchedulerStore(t *testing.T) (*store.Store, string) {
 	t.Helper()
@@ -137,7 +146,7 @@ func TestReportSchedulerTimezoneGenerationRetentionAndNotification(t *testing.T)
 		}
 	}
 	e("ev1", now.Add(-time.Hour))
-	router := &rules.Router{Store: st, Deliverer: rules.NewDeliverer(nil), MasterKey: schedulerTestKey,
+	router := &rules.Router{Store: st, Deliverer: loopbackDeliverer(), MasterKey: schedulerTestKey,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return now }}
 	sched, err := st.CreateReportSchedule(ctx, store.ReportSchedule{
 		Name: "Daily ops", Kind: "instance", InstanceID: "i1", Range: "24h", Cadence: "daily",
@@ -285,7 +294,7 @@ func TestReportSchedulerNotificationLanguage(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			router := &rules.Router{Store: st, Deliverer: rules.NewDeliverer(nil), MasterKey: schedulerTestKey,
+			router := &rules.Router{Store: st, Deliverer: loopbackDeliverer(), MasterKey: schedulerTestKey,
 				Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return now }}
 			if _, err := st.CreateReportSchedule(ctx, store.ReportSchedule{
 				Name: "Daily ops", Kind: "instance", InstanceID: "i1", Range: "24h", Cadence: "daily",

@@ -555,6 +555,9 @@ func TestAlarmRuleNotificationValidation(t *testing.T) {
 		{"slack without target", notifyRuleBody("slack", "", "")},
 		{"slack ftp target", notifyRuleBody("slack", "ftp://hooks.example/x", "")},
 		{"slack malformed target", notifyRuleBody("slack", "not-a-url", "")},
+		{"slack loopback target", notifyRuleBody("slack", "http://127.0.0.1:8080/hook", "")},
+		{"slack private target", notifyRuleBody("slack", "http://10.0.0.5/hook", "")},
+		{"webhook link-local target", notifyRuleBody("webhook", "http://169.254.169.254/latest", "")},
 	}
 	for _, tt := range rejections {
 		t.Run(tt.name, func(t *testing.T) {
@@ -575,7 +578,6 @@ func TestAlarmRuleNotificationValidation(t *testing.T) {
 		{"email list", "email", "ops@example.com, oncall@example.com"},
 		{"email basic form", "email", "a@b"},
 		{"slack https url", "slack", "https://hooks.slack.com/services/T000/B000/XXX"},
-		{"slack local http url", "slack", "http://127.0.0.1:8080/hook"},
 	}
 	for _, tt := range valid {
 		t.Run(tt.name, func(t *testing.T) {

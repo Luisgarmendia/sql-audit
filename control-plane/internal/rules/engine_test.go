@@ -530,6 +530,7 @@ func TestWebhookRetriesThenSucceeds(t *testing.T) {
 	}))
 	defer srv.Close()
 	w := NewWebhookNotifier()
+	w.Client = loopbackHTTPClient()
 	err := w.Notify(ctx, Notification{
 		Rule: store.AlarmRule{Name: "r", NotifyTarget: srv.URL}, GroupKey: "{}", EventCount: 1, OpenedAt: now,
 	})

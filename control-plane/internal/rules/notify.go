@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sqlaudit/control-plane/internal/i18n"
+	"github.com/sqlaudit/control-plane/internal/netguard"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -96,7 +97,7 @@ type WebhookNotifier struct {
 
 // NewWebhookNotifier returns a notifier with the 5s delivery timeout.
 func NewWebhookNotifier() *WebhookNotifier {
-	return &WebhookNotifier{Client: &http.Client{Timeout: webhookTimeout}}
+	return &WebhookNotifier{Client: netguard.NewClient(webhookTimeout)}
 }
 
 type webhookPayload struct {
@@ -110,7 +111,13 @@ type webhookPayload struct {
 	Lines       []string `json:"lines,omitempty"`
 }
 
-func validHTTPURL(target string) bool { return ValidateHTTPURL(target) == nil }
+// validHTTPURL checks only the http/https URL shape. Delivery callers rely
+// on the guarded HTTP client (or an explicitly injected test client) for
+// address vetting, so save-time literal checks do not block test fixtures.
+func validHTTPURL(target string) bool {
+	u, err := url.Parse(target)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
 
 // redactURLError drops the request URL from a *url.Error: webhook and Slack
 // URLs carry secret tokens and must never reach logs or API responses.
@@ -122,13 +129,11 @@ func redactURLError(err error) error {
 	return err
 }
 
-// ValidateHTTPURL reports whether target is an http or https URL with a host.
+// ValidateHTTPURL reports whether target is an http or https URL with a host
+// that is not an internal literal address or localhost name. Hostnames that
+// resolve internally are refused when the delivery client dials.
 func ValidateHTTPURL(target string) error {
-	u, err := url.Parse(target)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("target must be an http or https URL")
-	}
-	return nil
+	return netguard.ValidateURL(target)
 }
 
 func boundedContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
@@ -166,7 +171,7 @@ func postWithRetry(ctx context.Context, client *http.Client, backoff []time.Dura
 	ctx, cancel := boundedContext(ctx, webhookTimeout)
 	defer cancel()
 	if client == nil {
-		client = &http.Client{Timeout: webhookTimeout}
+		client = netguard.NewClient(webhookTimeout)
 	}
 	return retryDo(ctx, "post "+op, backoff, func(ctx context.Context) (bool, error) {
 		return postJSON(ctx, client, op, target, body, retry429)
@@ -181,7 +186,11 @@ func postJSON(ctx context.Context, client *http.Client, op, target string, body 
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return ctx.Err() == nil, fmt.Errorf("post %s: %w", op, redactURLError(err))
+		cause := redactURLError(err)
+		if errors.Is(cause, netguard.ErrForbiddenAddress) {
+			return false, configErrorf("%s target address is not allowed", op)
+		}
+		return ctx.Err() == nil, fmt.Errorf("post %s: %w", op, cause)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, resp.Body)
@@ -200,7 +209,7 @@ type SlackNotifier struct {
 
 // NewSlackNotifier returns a notifier with the 5s delivery timeout.
 func NewSlackNotifier() *SlackNotifier {
-	return &SlackNotifier{Client: &http.Client{Timeout: webhookTimeout}}
+	return &SlackNotifier{Client: netguard.NewClient(webhookTimeout)}
 }
 
 // emailSeverity is the visual and verbal severity of an email notification.

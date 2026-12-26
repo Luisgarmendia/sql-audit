@@ -9,6 +9,7 @@ import (
 	"net/textproto"
 	"strings"
 
+	"github.com/sqlaudit/control-plane/internal/netguard"
 	"github.com/sqlaudit/control-plane/internal/rules"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
@@ -35,6 +36,10 @@ type smtpResponse struct {
 }
 
 const errSMTPUnavailable = "smtp settings unavailable; restart controld after fixing the database"
+
+// smtpTargetCheck resolves and vets the configured SMTP host. Package tests
+// replace it through a test-only helper to keep loopback fixtures working.
+var smtpTargetCheck = netguard.ValidateHost
 
 type smtpPutRequest struct {
 	Host     *string `json:"host"`
@@ -174,6 +179,12 @@ func (s *server) putSMTP(w http.ResponseWriter, r *http.Request) {
 	if next.TLS == "" {
 		next.TLS = defaultSMTPTLS
 	}
+	if req.Host != nil && next.Host != "" {
+		if err := smtpTargetCheck(r.Context(), next.Host); err != nil {
+			writeError(w, http.StatusBadRequest, "host is not an allowed outbound target")
+			return
+		}
+	}
 	if len(s.smtpKey) == 0 {
 		writeError(w, http.StatusServiceUnavailable, "smtp settings storage is not available")
 		return
@@ -205,6 +216,10 @@ func (s *server) handleSMTPTest(w http.ResponseWriter, r *http.Request) {
 	cfg := s.smtp.Get()
 	if strings.TrimSpace(cfg.Host) == "" {
 		writeError(w, http.StatusBadRequest, "SMTP is not configured")
+		return
+	}
+	if err := smtpTargetCheck(r.Context(), cfg.Host); err != nil {
+		writeError(w, http.StatusBadRequest, "SMTP host is not an allowed outbound target")
 		return
 	}
 	to := strings.TrimSpace(req.To)

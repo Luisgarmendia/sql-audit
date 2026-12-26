@@ -86,7 +86,7 @@ func (s *server) archiveKey(w http.ResponseWriter) *archive.Key {
 	key, err := archive.EnsureKey(s.dataDir, s.smtpKey)
 	if err != nil {
 		s.log.Error("archive signing key unavailable", "error", err)
-		writeError(w, http.StatusServiceUnavailable, "archive signing key is unavailable: "+err.Error()+" ("+signingKeyHint+")")
+		writeError(w, http.StatusServiceUnavailable, signingKeyUnavailable)
 		return nil
 	}
 	return key

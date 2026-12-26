@@ -166,6 +166,10 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	case err != nil:
 		s.log.Error("login directory error", "event", "login_failure", "username", name, "client_ip", ip, "reason", "directory_error", "error", err)
+		if locked, d := s.throttleFor(ipKey).Fail(ipKey, now); locked {
+			s.log.Warn("login lockout", "event", "login_lockout", "username", name, "client_ip", ip, "reason", "too_many_failures", "scope", "ip", "lock_s", int(d.Seconds()))
+		}
+		s.failDelay(r.Context(), start)
 		writeError(w, http.StatusBadGateway, "directory unavailable")
 		return
 	}

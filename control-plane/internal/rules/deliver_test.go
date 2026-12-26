@@ -18,8 +18,15 @@ import (
 
 var fastBackoff = []time.Duration{time.Millisecond, time.Millisecond}
 
+// loopbackHTTPClient lets package tests reach httptest servers on 127.0.0.1
+// without weakening the production guard installed by the constructors.
+func loopbackHTTPClient() *http.Client {
+	return &http.Client{Timeout: webhookTimeout, Transport: &http.Transport{DialContext: (&net.Dialer{}).DialContext}}
+}
+
 func testDeliverer(smtp *SMTPSettings) *Deliverer {
 	d := NewDeliverer(smtp)
+	d.Client = loopbackHTTPClient()
 	d.Backoff = fastBackoff
 	return d
 }
