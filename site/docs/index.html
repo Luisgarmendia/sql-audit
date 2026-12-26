@@ -1,0 +1,1060 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Documentation — SQL Audit Platform</title>
+  <meta name="description" content="Complete user and operator documentation for SQL Audit Platform: Windows and Linux install, agents, grouped audit log, alarms, notifications, reports, signed evidence, encrypted backups, security, API and limits.">
+  <link rel="canonical" href="https://luisgarmendia.github.io/sql-audit/docs/">
+  <link rel="alternate" hreflang="en" href="https://luisgarmendia.github.io/sql-audit/docs/">
+  <link rel="alternate" hreflang="es" href="https://luisgarmendia.github.io/sql-audit/es/docs/">
+  <link rel="alternate" hreflang="x-default" href="https://luisgarmendia.github.io/sql-audit/docs/">
+  <meta name="theme-color" content="#0b0f14">
+  <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="../assets/favicon-32.png">
+  <link rel="apple-touch-icon" href="../assets/mark-512.png">
+  <link rel="stylesheet" href="../styles.css">
+  <link rel="stylesheet" href="../assets/docs.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="docs-header">
+    <div class="docs-header-inner">
+      <a class="brand" href="../" aria-label="SQL Audit Platform home">
+        <img src="../assets/mark.svg" alt="" width="34" height="34">
+        <span>SQL Audit<span class="brand-sub">Documentation</span></span>
+      </a>
+      <nav class="docs-top-links" aria-label="Site">
+        <a href="../">← Back to site</a>
+        <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/README.md">Docs index</a>
+        <a href="https://github.com/Luisgarmendia/sql-audit">GitHub</a>
+      </nav>
+      <div class="docs-search" data-search role="search">
+        <svg class="docs-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+        <input class="docs-search-input" id="docs-search-input" type="search" data-search-input role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="docs-search-listbox" aria-haspopup="listbox" placeholder="Search documentation…" autocomplete="off" spellcheck="false" aria-label="Search documentation">
+        <button class="docs-search-clear" type="button" data-search-clear hidden aria-label="Clear search">×</button>
+        <div class="search-panel" data-search-panel hidden>
+          <p class="search-status" data-search-status role="status" aria-live="polite" hidden></p>
+          <div class="search-results" id="docs-search-listbox" data-search-listbox role="listbox" aria-label="Search results" hidden></div>
+          <div class="search-suggestions" data-search-suggestions></div>
+        </div>
+      </div>
+      <div class="lang-switch" aria-label="Language">
+        <span aria-current="true" lang="en">EN</span>
+        <a href="../es/docs/" lang="es" hreflang="es">ES</a>
+      </div>
+      <a class="btn btn-ghost" href="https://github.com/Luisgarmendia/sql-audit">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.4 5.4 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></svg>
+        GitHub
+      </a>
+    </div>
+  </header>
+
+  <div class="docs-layout">
+    <aside class="docs-sidebar">
+      <nav aria-label="Table of contents">
+        <div class="toc-groups">
+          <div class="toc-group">
+            <p class="toc-group-title">Getting started</p>
+            <ul class="toc-list">
+              <li><a href="#overview">Overview</a></li>
+              <li><a href="#capabilities">Capabilities</a></li>
+              <li><a href="#install-windows">Install on Windows</a></li>
+              <li><a href="#install-linux">Install on Linux</a></li>
+            </ul>
+          </div>
+          <div class="toc-group">
+            <p class="toc-group-title">Capabilities</p>
+            <ul class="toc-list">
+              <li><a href="#agents">Agents</a></li>
+              <li><a href="#audit-log">Audit log</a></li>
+              <li><a href="#alarms">Alarms &amp; incidents</a></li>
+              <li><a href="#notifications">Notifications</a></li>
+              <li><a href="#reports-evidence">Reports &amp; evidence</a></li>
+              <li><a href="#backups">Backups &amp; archive</a></li>
+            </ul>
+          </div>
+          <div class="toc-group">
+            <p class="toc-group-title">Operations</p>
+            <ul class="toc-list">
+              <li><a href="#operations">Operations &amp; troubleshooting</a></li>
+            </ul>
+          </div>
+          <div class="toc-group">
+            <p class="toc-group-title">Security</p>
+            <ul class="toc-list">
+              <li><a href="#security">Security &amp; access</a></li>
+            </ul>
+          </div>
+          <div class="toc-group">
+            <p class="toc-group-title">Reference</p>
+            <ul class="toc-list">
+              <li><a href="#api">HTTP &amp; gRPC API</a></li>
+              <li><a href="#limits">Limits</a></li>
+              <li><a href="#development">Development</a></li>
+              <li><a href="#faq">FAQ</a></li>
+            </ul>
+          </div>
+        </div>
+      </nav>
+    </aside>
+
+    <main id="main" class="docs-main">
+      <div class="docs-intro">
+        <p class="eyebrow">Documentation</p>
+        <h1>SQL Audit Platform documentation</h1>
+        <p class="lede">Self-hosted, centralized SQL Server auditing without the cloud. A Rust agent reads SQL Server audit files and ships events over mTLS gRPC to a Go control plane with embedded SQLite, web, desktop and terminal consoles, alerts, signed evidence and encrypted backups.</p>
+        <p class="doc-meta">Everything on this page is grounded in the repository documentation. For the exhaustive reference, see the <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/README.md">documentation map</a>, <a href="https://github.com/Luisgarmendia/sql-audit/releases">GitHub Releases</a> and the <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/README.md">README</a> (<a href="https://github.com/Luisgarmendia/sql-audit/blob/main/README.es.md">ES</a>).</p>
+      </div>
+
+      <section class="doc-section" id="overview">
+        <h2>Overview</h2>
+        <p>SQL Audit Platform brings the SQL Server audit trail of a fleet into one place you run yourself. Each database server runs a small Rust agent that reads SQL Server audit files (<code>.sqlaudit</code>) and system catalogs, buffers events on local disk and reports them over gRPC with mutual TLS. A single Go daemon (<code>controld</code>) stores everything in embedded SQLite, serves the JSON API and web console, evaluates alarm rules, provisions agents through an internal CA and verifies integrity.</p>
+        <p>It is built for DBAs and SQL Server security/compliance teams that want centralized auditing without sending audit data to a third-party service. Windows and Linux are supported. v1 targets Microsoft SQL Server. The project is free and open source under the MIT license.</p>
+
+        <h3 class="doc-subsection" id="overview-architecture">Architecture and data flow</h3>
+        <ol>
+          <li><strong>Agent → SQL Server.</strong> The agent reads audit files read-only through <code>sys.fn_get_audit_file</code>, applies category and exclusion rules, normalizes rows into the shared <code>audit.v1.AuditEvent</code> contract and stores them in a durable on-disk buffer.</li>
+          <li><strong>Agent → controld.</strong> Buffered events are sent over mTLS gRPC (default port 9443). Agent identity is its client certificate; the control plane verifies the chain, checks revocation and rejects identity/claim mismatches.</li>
+          <li><strong>controld → SQLite.</strong> The Go daemon stores events in embedded SQLite (WAL mode), evaluates alarm rules, builds integrity seals, signs evidence, records audit health and manages the internal certificate authority.</li>
+          <li><strong>API → consoles.</strong> Operators use the embedded Svelte 5 web console, the native GPUI desktop console or the terminal TUI against the JSON API (default loopback port 8080).</li>
+        </ol>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Components and ports">
+          <table>
+            <caption>Components, language and defaults</caption>
+            <thead>
+              <tr><th scope="col">Component</th><th scope="col">Technology</th><th scope="col">Role</th><th scope="col">Default</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">Agent (<code>agent-bin</code>)</th><td>Rust</td><td>Only component that talks to SQL Server; reads audit files and sys catalogs, buffers, reports, renews its certificate.</td><td>gRPC target <code>https://127.0.0.1:50051</code> unless configured; daemon listens on <code>9443</code> by default, so set <code>CONTROLD_ADDR</code>.</td></tr>
+              <tr><th scope="row">Control plane (<code>controld</code>)</th><td>Go, single binary</td><td>Ingest, HTTP API, embedded web SPA, alarm engine, internal CA, backup/restore, update check.</td><td>HTTP <code>127.0.0.1:8080</code>, gRPC <code>127.0.0.1:9443</code>.</td></tr>
+              <tr><th scope="row">Storage</th><td>Embedded SQLite (pure Go)</td><td>Events, settings, alarms, certificates, sessions, tokens, audit trail, integrity seals.</td><td><code>controld.db</code> or <code>&lt;data-dir&gt;/controld.db</code> for the service.</td></tr>
+              <tr><th scope="row">Web console</th><td>Svelte 5 + Vite SPA</td><td>Embedded in the <code>controld</code> binary; no CDN or external fonts; works offline.</td><td>Served at <code>/</code> on the HTTP address.</td></tr>
+              <tr><th scope="row">Desktop console</th><td>Rust + GPUI</td><td>Native Windows console over the same HTTP API; installed by the Windows platform installer.</td><td><code>http://127.0.0.1:8080</code> (override <code>--api</code>).</td></tr>
+              <tr><th scope="row">Terminal UIs</th><td>Rust</td><td><code>sqlaudit-tui</code> read-only triage panel; <code>sqlaudit-agent console</code> agent management UI on Linux and Windows.</td><td>—</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>See the <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/architecture.md">architecture notes</a>, <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/architecture/c4-containers.md">C4 containers</a> and <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/architecture/deployment.md">deployment guide</a> for deep detail.</p>
+
+        <h3 class="doc-subsection" id="overview-consoles">Consoles and interfaces</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Consoles">
+          <table>
+            <caption>Where operators work</caption>
+            <thead>
+              <tr><th scope="col">Console</th><th scope="col">What you get</th><th scope="col">Platforms</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">Web console</th><td>Dashboard and attention band, audit log (grouped or flat), timeline, instances, databases, agents, alarms, exclusions, reports, integrity, settings, backups, channels and deliveries. English and Spanish (ES/EN).</td><td>Any modern browser against <code>controld</code>; works offline.</td></tr>
+              <tr><th scope="row">Desktop console</th><td>Native GPUI app over the same HTTP API: Panel, Audit log, Instances, Databases, Agents, Agent logs, Alarms, Noise/Exclusions, Settings, Reports, Timeline and Integrity; command palette (<kbd>Ctrl/Cmd+K</kbd>), keyboard navigation (<kbd>1</kbd>–<kbd>9</kbd>, <kbd>j</kbd>/<kbd>k</kbd>, <kbd>Enter</kbd>, <kbd>Esc</kbd>, <kbd>r</kbd>, <kbd>q</kbd>) and theme toggle (<kbd>F2</kbd>).</td><td>Windows (installed by the platform installer). No Linux desktop package yet; the crate can be built from source.</td></tr>
+              <tr><th scope="row">TUI panel</th><td>Read-only keyboard triage over SSH or Windows Server Core: Panel, Audit log, Alarms, Agents and agent logs; ES/EN; automation flags for scripts.</td><td>Windows (installed by the platform installer and added to <code>Path</code>); Linux built from source with Cargo.</td></tr>
+              <tr><th scope="row">Agent console</th><td><code>sqlaudit-agent console</code> edits agent configuration, discovers audit paths, checks connectivity, installs/uninstalls and tails logs.</td><td>Linux and Windows, including Server Core.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="doc-section" id="capabilities">
+        <h2>Capabilities</h2>
+        <p>Every shipped capability is listed below. Nothing here is a roadmap promise; features not implemented are called out in <a href="#limits">Limits</a>.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Capability catalogue">
+          <table>
+            <caption>Shipped capabilities</caption>
+            <thead>
+              <tr><th scope="col">Capability</th><th scope="col">What it does</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">Centralized collection</th><td>Rust agent on each SQL Server host normalizes audit rows, buffers locally (64 MiB default) and ships them over mTLS gRPC with offline buffering, backpressure and replay after crash.</td></tr>
+              <tr><th scope="row">Grouped audit log</th><td>One parent row per query/batch with expandable child statements, full reconstructed SQL, numbered split parts with offsets, copy SQL, truncation badges and a flat-view toggle.</td></tr>
+              <tr><th scope="row">Filters, search and timeline</th><td>Category tabs with counts, full-text search over indexed event fields, statement search, label filter, instance/database/outcome/time filters, URL-stable pagination, per-instance and per-database views, account/client-IP timeline grouped by platform-zone day.</td></tr>
+              <tr><th scope="row">Noise exclusions</th><td>Glob rules by principal, database, action, object, client host, host name and application, evaluated by the agent inside its SQL query; preview and affected-alarm estimate; excluded events stay in SQL Server files.</td></tr>
+              <tr><th scope="row">Alarms and incidents</th><td>Rules with filter, group-by, threshold, sliding window and optional conditions (<code>after_failures</code>, <code>outside_schedule</code>, <code>first_seen</code>, <code>rows_over</code>, <code>classified</code>); incidents with activity, team notes, related events, breakdown, CSV export and evidence ZIP.</td></tr>
+              <tr><th scope="row">Recommended alarm catalog</th><td>Ready-made templates (brute force, privilege changes, xp_cmdshell, audit tampering, outside-hours, baseline changes, classified access and more) previewed and activated explicitly; nothing activates automatically.</td></tr>
+              <tr><th scope="row">Maintenance windows</th><td>Suppress alarm notifications for planned work without stopping incident creation, updates, coverage or audit-health notices.</td></tr>
+              <tr><th scope="row">Notification channels</th><td>Reusable email (SMTP), webhook, Slack and Teams channels with test action, routing for alarm rules and audit health, retry categories, delivery history and delivery health in the dashboard attention band.</td></tr>
+              <tr><th scope="row">Dashboard and attention</th><td>Totals and period comparison, activity chart, breakdowns, failed logins, recent changes, alarm counts, fleet/agent status, attention items (agent, integrity, delivery, baseline), maintenance notices.</td></tr>
+              <tr><th scope="row">Management reports</th><td>Per-principal, per-instance, risk-preset and trend reports with period comparison, saved decisions, CSV/PDF export and daily/weekly scheduled reports delivered through channels.</td></tr>
+              <tr><th scope="row">Inventory and followed objects</th><td>Database/table/column catalog with native sensitivity labels refreshed every 6 hours; follow tables or procedures; coverage derived from stored events; per-database row counts and duration (opt-in).</td></tr>
+              <tr><th scope="row">Integrity seals and reconciliation</th><td>Per-instance SHA-256 hash chain over closed UTC hours; automatic and manual sealing; verification detects changed, added or removed events and chain breaks; reconciliation compares delivered vs stored per audit file; off-site JSON export.</td></tr>
+              <tr><th scope="row">Signed evidence packages</th><td>Export an incident or a filtered event range as a ZIP with <code>events.jsonl</code>, <code>manifest.json</code> and an Ed25519 signature; verify offline with the exported public key.</td></tr>
+              <tr><th scope="row">Cold archive</th><td>Write complete older UTC days to gzip JSONL with signed manifests, verify offline with <code>controld verify-archive</code> and consult archived days through the API with the same filters and grouped contract.</td></tr>
+              <tr><th scope="row">Encrypted backups</th><td>Manual download and scheduled daily/weekly backups as Argon2id + AES-256-GCM streaming archives (format v2), count-based retention, restore CLI with manifest verification and rollback directory.</td></tr>
+              <tr><th scope="row">Access control and security</th><td>AD/LDAP login with role mapping, optional TOTP MFA with recovery codes and local reset, break-glass admin token, scoped API tokens with optional expiry/rotation/revocation, session listing/revocation, admin action audit trail, agent mTLS and internal CA.</td></tr>
+              <tr><th scope="row">Agent health and remote actions</th><td>Per-path audit health, coverage risk, configuration drift, baseline snapshots, certificate renewal, restart/read-inventory orders, agent self-update with rollback.</td></tr>
+              <tr><th scope="row">APIs</th><td>JSON HTTP API under <code>/api/</code> and mTLS gRPC <code>audit.v1.AuditService</code>; CLI commands for service management, MFA reset, restore, evidence/archive verification and agent issuance.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="doc-section" id="install-windows">
+        <h2>Install on Windows</h2>
+        <p>Download release artifacts from <a href="https://github.com/Luisgarmendia/sql-audit/releases/latest">GitHub Releases</a> and verify the <code>.sha256</code> file before running anything. The Windows host installer bundles <code>controld</code>, the GPUI desktop console, the <code>sqlaudit-tui</code> panel, the agent binary and the agent setup stub.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Windows release artifacts">
+          <table>
+            <caption>Windows artifacts</caption>
+            <thead><tr><th scope="col">Artifact</th><th scope="col">Purpose</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>sqlaudit-platform-setup-&lt;version&gt;.exe</code></th><td>Host installer and uninstaller for <code>controld</code>, desktop console, TUI and agent factory binaries.</td></tr>
+              <tr><th scope="row"><code>sqlaudit-platform-setup-&lt;version&gt;.exe.sha256</code></th><td><code>sha256sum</code>-compatible checksum.</td></tr>
+              <tr><th scope="row"><code>sqlaudit-platform-setup-&lt;version&gt;.manifest.json</code></th><td>Name, version, payload entry hashes and installer SHA-256.</td></tr>
+              <tr><th scope="row"><code>latest.json</code> and <code>latest.json.sig</code></th><td>Signed update descriptor checked by the control plane.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <pre tabindex="0"><code># PowerShell: compare the file hash with the published .sha256
+$exe = ".\sqlaudit-platform-setup-&lt;version&gt;.exe"
+(Get-FileHash $exe -Algorithm SHA256).Hash
+Get-Content "$exe.sha256"</code></pre>
+
+        <h3 class="doc-subsection" id="install-windows-installer">Run the platform installer</h3>
+        <p>Double-click the installer for the wizard or run it unattended. Options accept <code>/x</code>, <code>--x</code> and <code>-x</code> spellings.</p>
+        <pre tabindex="0"><code>.\sqlaudit-platform-setup-&lt;version&gt;.exe /quiet /installdir="C:\Program Files\SQL Audit Platform\platform" /datadir="C:\ProgramData\SQL Audit Platform\platform" /lang=en</code></pre>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Windows installer options">
+          <table>
+            <caption>Installer options</caption>
+            <thead><tr><th scope="col">Option</th><th scope="col">Meaning</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>/quiet</code> (<code>/q</code>, <code>/silent</code>)</th><td>Unattended; never opens a window.</td></tr>
+              <tr><th scope="row"><code>/installdir=&lt;dir&gt;</code></th><td>Install directory. Default <code>C:\Program Files\SQL Audit Platform\platform</code>.</td></tr>
+              <tr><th scope="row"><code>/datadir=&lt;dir&gt;</code></th><td>Data directory. Default <code>C:\ProgramData\SQL Audit Platform\platform</code>.</td></tr>
+              <tr><th scope="row"><code>/lang=es|en</code></th><td>Installer language: <code>es</code> default or <code>en</code>; <code>SQLAUDIT_LANG</code> applies when absent.</td></tr>
+              <tr><th scope="row"><code>/extract=&lt;dir&gt;</code></th><td>Extract the payload and exit. Set <code>SQLAUDIT_SETUP_NO_ELEVATE=1</code> to skip elevation and inspect without installing.</td></tr>
+              <tr><th scope="row"><code>/uninstall</code> and <code>/keepdata</code></th><td>Uninstall; <code>/keepdata</code> keeps the data directory (database, CA, master key, admin token).</td></tr>
+              <tr><th scope="row"><code>KEY=VALUE</code></th><td>Overrides: <code>HTTP_ADDR</code>, <code>GRPC_ADDR</code>, <code>INSTALL_DIR</code>, <code>DATA_DIR</code>, <code>ADVERTISE_ADDR</code>, <code>LAUNCH</code> (<code>0</code>/<code>1</code>).</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The installer stops an existing owned <code>SqlAuditPlatformControl</code> service, copies <code>controld.exe</code>, <code>sql-audit-desktop.exe</code> and <code>sqlaudit-tui.exe</code> into the install directory and the agent factory binaries into <code>&lt;data-dir&gt;\agent-bin</code>, then runs <code>controld.exe install-service</code>. It copies the admin token to <code>%APPDATA%\SQL Audit Platform\admin.token</code>, creates a Start Menu shortcut and registers the uninstall entry in Add/Remove Programs. The log is written to <code>%TEMP%\sqlaudit-platform-setup.log</code> and then copied to <code>&lt;DATA_DIR&gt;\logs\platform-setup.log</code>.</p>
+        <p>Inspect a built installer without installing:</p>
+        <pre tabindex="0"><code>SQLAUDIT_SETUP_NO_ELEVATE=1 .\dist\sqlaudit-platform-setup-&lt;version&gt;.exe /extract=C:\Temp\sqlaudit-payload</code></pre>
+
+        <h3 class="doc-subsection" id="install-windows-service">Service, status and admin token</h3>
+        <p>The control plane runs as the Windows service <code>SqlAuditPlatformControl</code>. The default data directory is <code>C:\ProgramData\SQL Audit Platform\platform</code>; the admin bearer token file is <code>&lt;data-dir&gt;\admin.token</code> unless <code>CONTROLD_ADMIN_TOKEN</code> or <code>--admin-token-file</code> is configured. Never share or paste the admin token.</p>
+        <pre tabindex="0"><code>&amp; "C:\Program Files\SQL Audit Platform\platform\controld.exe" status
+Restart-Service -Name "SqlAuditPlatformControl"
+Get-Service -Name "SqlAuditPlatformControl"</code></pre>
+        <p><code>controld status</code> prints the service state, probes <code>GET /api/session</code> on the HTTP address and prints the admin token file path (never the token). The service writes no log file on Windows; <code>install-service</code> waits for the API to answer.</p>
+        <div class="callout callout-warn">
+          <p class="callout-title">First start after an upgrade can take time</p>
+          <p>Migrations run before <code>controld</code> listens. Migration <code>0027</code> builds an index over every stored event (and <code>0044</code>/<code>0049</code> add small indexes), so on a large database the service can appear running while the API and ingest are not ready yet. Agents buffer on disk meanwhile. Do not kill the process; an interrupted migration rolls back and starts again. The installer and <code>install-service</code> wait up to 30 minutes.</p>
+        </div>
+
+        <h3 class="doc-subsection" id="install-windows-agent">Install an agent on Windows</h3>
+        <p>Register the SQL Server instance in the console or API, then download its generated installer (<code>GET /api/instances/{id}/agent-installer?os=windows</code>) or manual ZIP bundle (<code>GET /api/instances/{id}/agent-bundle?os=windows</code>). Both are admin-only and contain credentials.</p>
+        <pre tabindex="0"><code>.\sqlaudit-agent-setup.exe /quiet /installdir="C:\Program Files\SQL Audit Platform\agent\sql01" /lang=en
+agent-bin install --config ".\agent.conf"
+agent-bin status</code></pre>
+        <p>The generated installer accepts <code>/quiet</code>, <code>/installdir=&lt;dir&gt;</code>, <code>/extract=&lt;dir&gt;</code>, <code>/lang=es|en</code> and <code>KEY=VALUE</code> overrides written into <code>agent.conf</code> before running <code>agent-bin --config &lt;agent.conf&gt; --check</code> and <code>agent-bin install --config &lt;agent.conf&gt;</code>. It logs to <code>%TEMP%\sqlaudit-agent-setup.log</code> and copies that log to <code>&lt;INSTALL_DIR&gt;\logs\agent-setup.log</code>.</p>
+        <p>Each instance gets an independent service named <code>SqlAuditAgent$&lt;suffix&gt;</code>, an install directory under <code>C:\Program Files\SQL Audit Platform\agent\&lt;suffix&gt;</code>, its own buffer, cursor and certificate. The manual bundle also includes <code>install-windows.ps1</code>. Use <code>agent-bin --check</code> to diagnose SQL Server connectivity, audit path and control-plane mTLS; <code>--peek &lt;n&gt;</code> prints the next mapped events read-only. For a named instance (<code>HOST\INSTANCE</code>), provide the explicit <code>SQL_PORT</code>; SQL Browser is not used.</p>
+
+        <h3 class="doc-subsection" id="install-windows-upgrade">Upgrade and rollback</h3>
+        <p>Take a backup first. Upgrading means running the newer platform installer over the existing installation: it detects and stops the owned service, stages and verifies each payload file, replaces binaries with rollback backups, recreates and starts the service, and leaves the data directory in place. Migrations run on the next start. Update the server and both consoles (web and desktop) together; newer releases may add response fields that older consoles ignore or need.</p>
+        <p>The control plane checks GitHub Releases at startup and hourly for the signed <code>latest.json</code> descriptor. On Windows an admin can apply an update from the console/API; the installer runs quietly and restarts the service. For a binary rollback, keep the data:</p>
+        <pre tabindex="0"><code>.\sqlaudit-platform-setup-&lt;previous&gt;.exe /uninstall /keepdata
+.\sqlaudit-platform-setup-&lt;previous&gt;.exe</code></pre>
+        <p>If the newer version already migrated the database and the older binary cannot read it, restore the data backup taken before the upgrade (<a href="#backup-restore">Restore</a>).</p>
+      </section>
+
+      <section class="doc-section" id="install-linux">
+        <h2>Install on Linux</h2>
+        <p>Linux releases publish amd64 tarballs with <code>.sha256</code> files plus the signed update descriptor. The web console is embedded in <code>controld</code>, so the single binary serves it; there is no separate web package.</p>
+        <pre tabindex="0"><code>sha256sum -c sqlaudit-controld-&lt;version&gt;-linux-amd64.tar.gz.sha256
+tar -xzf sqlaudit-controld-&lt;version&gt;-linux-amd64.tar.gz
+cd sqlaudit-controld-&lt;version&gt;-linux-amd64
+sudo ./controld install-service</code></pre>
+
+        <h3 class="doc-subsection" id="install-linux-control-plane">Control plane with systemd</h3>
+        <p><code>controld install-service</code> must run as root. It creates the system user and group <code>sqlaudit</code> when missing, copies the binary to <code>/opt/sql-audit-platform/platform/controld</code>, creates the data directory <code>/var/lib/sql-audit-platform/platform</code> (mode 0700) and the agent binary directory, writes a hardened unit <code>/etc/systemd/system/sql-audit-platform.service</code>, runs <code>daemon-reload</code>, enables and restarts it. Running it again is safe and is also the upgrade path.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Linux install-service flags">
+          <table>
+            <caption>Key <code>install-service</code> flags</caption>
+            <thead><tr><th scope="col">Flag</th><th scope="col">Meaning / default</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>--data-dir &lt;dir&gt;</code></th><td>Data directory; default <code>/var/lib/sql-audit-platform/platform</code>.</td></tr>
+              <tr><th scope="row"><code>--http-addr &lt;addr&gt;</code></th><td>API/web listen address; default <code>127.0.0.1:8080</code>. A non-loopback address requires TLS.</td></tr>
+              <tr><th scope="row"><code>--grpc-addr &lt;addr&gt;</code></th><td>Agent mTLS listen address; default <code>0.0.0.0:9443</code> for the service (foreground daemon default is <code>127.0.0.1:9443</code>).</td></tr>
+              <tr><th scope="row"><code>--http-tls-cert</code>/<code>--http-tls-key</code></th><td>Certificate and key for HTTPS on the API/web port; both files must be readable by <code>sqlaudit</code>.</td></tr>
+              <tr><th scope="row"><code>--http-tls-self-signed</code></th><td>Generates a one-year ECDSA P-256 self-signed pair in the data dir for testing/internal use; cannot be combined with <code>--http-tls-cert</code>/<code>--http-tls-key</code>.</td></tr>
+              <tr><th scope="row"><code>--http-hosts &lt;names&gt;</code></th><td>Comma-separated additional <code>Host</code> header names/IPs accepted by the API; loopback is always allowed.</td></tr>
+              <tr><th scope="row"><code>--advertise-addr &lt;url&gt;</code></th><td><code>https://host:port</code> endpoint agents dial; derived from <code>--grpc-addr</code> by default.</td></tr>
+              <tr><th scope="row"><code>--agent-binary-dir &lt;dir&gt;</code></th><td>Where prebuilt agent binaries and the Windows setup stub live; default <code>&lt;data-dir&gt;/agent-bin</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <pre tabindex="0"><code>sudo controld status
+sudo journalctl -u sql-audit-platform -f
+sudo controld install-service --data-dir /var/lib/sql-audit-platform/platform \
+  --http-addr 127.0.0.1:8080 --grpc-addr 0.0.0.0:9443
+sudo controld uninstall-service --keep-data   # keep database, CA and keys</code></pre>
+        <p>The unit runs as <code>sqlaudit</code> with <code>NoNewPrivileges=yes</code>, <code>ProtectSystem=strict</code>, <code>ProtectHome=yes</code>, <code>PrivateTmp=yes</code> and <code>ReadWritePaths</code> limited to the data directory (and an agent binary dir outside it). Logs go to the journal. An archive destination outside the data dir needs a systemd drop-in adding it to <code>ReadWritePaths</code> and ownership for <code>sqlaudit</code>. <code>uninstall-service</code> removes the data directory unless <code>--keep-data</code> is passed. Run <code>controld restore-backup</code> and <code>verify-archive</code> as <code>sudo -u sqlaudit</code> so files stay owned by the service account.</p>
+
+        <h3 class="doc-subsection" id="install-linux-agent">Agent on Linux</h3>
+        <p>Download <code>sqlaudit-agent-&lt;version&gt;-linux-amd64.tar.gz</code> and its <code>.sha256</code>; the agent bundle/installer generated from the control plane ships <code>agent-bin</code>, <code>agent.conf</code>, certificates and <code>install-systemd.sh</code>.</p>
+        <pre tabindex="0"><code>sha256sum -c sqlaudit-agent-&lt;version&gt;-linux-amd64.tar.gz.sha256
+tar -xzf sqlaudit-agent-&lt;version&gt;-linux-amd64.tar.gz
+sudo ./agent-bin install --config ./agent.conf
+sudo sqlaudit-agent status
+sudo journalctl -u sqlaudit-agent-&lt;suffix&gt; -f</code></pre>
+        <p>The install checks the configuration first, creates the <code>sqlaudit</code> account, copies files into <code>/opt/sql-audit-platform/agent/&lt;suffix&gt;</code>, hands them to <code>sqlaudit</code>, writes <code>/etc/systemd/system/sqlaudit-agent-&lt;suffix&gt;.service</code>, enables it and requires the service to stay active for about 4 seconds (otherwise it rolls back). Linux supports SQL authentication (<code>SQL_AUTH=sql</code>); Windows authentication is Windows-only. A plain <code>SQL_PASSWORD</code> in the supplied config is converted on install into <code>SQL_PASSWORD_ENC</code> encrypted with <code>agent.key.secret</code> (mode 0600, owned by <code>sqlaudit</code>); the original config still contains the plain password, so delete it after install. The password and key are never printed or logged.</p>
+        <div class="callout callout-warn">
+          <p class="callout-title">Manage the installed agent through <code>sqlaudit-agent</code></p>
+          <p>On Linux the instance directory is writable by the <code>sqlaudit</code> service account. Do not run <code>sudo &lt;instance dir&gt;/agent-bin</code>, because that would run a file the service account can replace as root. Use <code>sudo sqlaudit-agent console|status|check|discover|config|install|uninstall</code> instead. With several instances on a host, target one with <code>--instance &lt;id&gt;</code>. Only one agent pipeline runs per data directory; a second one fails fast with “An agent is already running for the data directory”.</p>
+        </div>
+        <p>The systemd unit uses the same hardening as the control plane with <code>ReadWritePaths</code> limited to the install directory. Self-update downloads and verifies the new binary into <code>&lt;install dir&gt;/agent-update/</code>, swaps it keeping <code>agent-bin.previous</code>, then exits so systemd restarts the new version; three starts without a heartbeat (or 10 minutes) triggers rollback to the previous binary. To upgrade from a root-run legacy install, run the new package's <code>sudo ./agent-bin install --config &lt;installed agent.conf or a new one&gt;</code>; buffer, cursor and password are preserved and the directory is re-owned by <code>sqlaudit</code>.</p>
+
+        <h3 class="doc-subsection" id="install-linux-sqlserver">SQL Server on Linux</h3>
+        <p>The path style follows the OS of the SQL Server host, not the OS of the agent host. Once per SQL connection the agent detects the server OS via <code>sys.dm_os_host_info.host_platform</code> (SQL Server 2017+) with fallbacks to <code>SERVERPROPERTY('HostPlatform')</code> and <code>@@VERSION</code>. On Linux the audit folder is POSIX and the pattern is <code>&lt;folder&gt;/*.sqlaudit</code>, for example <code>AUDIT_PATH=/var/opt/mssql/audit/*.sqlaudit</code>.</p>
+        <pre tabindex="0"><code>sudo mkdir -p /var/opt/mssql/audit
+sudo chown mssql:mssql /var/opt/mssql/audit
+sudo chmod 750 /var/opt/mssql/audit</code></pre>
+        <p>SQL Server runs as <code>mssql</code> and writes the audit files; the agent reads them through <code>sys.fn_get_audit_file</code> with its SQL login, so the agent host needs no file-system access to that folder. The generated <code>server-audit</code> script chooses <code>/var/opt/mssql/audit/</code> on Linux or <code>D:\SqlAudit\</code> on Windows when no audit path is given. Free disk health uses <code>sys.dm_os_enumerate_fixed_drives</code>; on Linux the longest listed path that is a path-component prefix of the audit folder is used, and disk fields are omitted when nothing matches.</p>
+
+        <h3 class="doc-subsection" id="install-linux-tls">HTTPS, reverse proxy and firewall</h3>
+        <p>The default HTTP address is loopback plain HTTP. Binding a non-loopback address without TLS is refused with <code>refusing to serve the admin API in plaintext on a non-loopback address</code>. Provide <code>--http-tls-cert</code> and <code>--http-tls-key</code> readable by <code>sqlaudit</code> (for example root-owned key with group <code>sqlaudit</code> and mode 0640), or use a reverse proxy on loopback and list the public host in <code>--http-hosts</code>.</p>
+        <pre tabindex="0"><code>sudo ./controld install-service --http-addr 0.0.0.0:8443 \
+  --http-tls-cert /etc/ssl/sql-audit/console.crt --http-tls-key /etc/ssl/sql-audit/console.key \
+  --http-hosts audit.example.com
+# testing/internal only:
+sudo ./controld install-service --http-addr 0.0.0.0:8443 --http-tls-self-signed --http-hosts audit.example.com,10.0.0.5</code></pre>
+        <pre tabindex="0"><code># ufw (Ubuntu/Debian)
+sudo ufw allow 9443/tcp
+sudo ufw allow from 10.0.0.0/24 to any port 8443 proto tcp
+# firewalld (RHEL/Fedora/SUSE)
+sudo firewall-cmd --permanent --add-port=9443/tcp
+sudo firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=10.0.0.0/24 port port=8443 protocol=tcp accept'
+sudo firewall-cmd --reload</code></pre>
+        <pre tabindex="0"><code># nginx reverse proxy (TLS terminated here; controld stays on loopback HTTP)
+server {
+    listen 443 ssl;
+    server_name audit.example.com;
+    ssl_certificate     /etc/ssl/sql-audit/fullchain.pem;
+    ssl_certificate_key /etc/ssl/sql-audit/privkey.pem;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}</code></pre>
+        <p>Agents do not go through an HTTP proxy: they connect directly to the gRPC port (default 9443) with mTLS, which must not be terminated by a proxy. Renewed HTTP certificates are read at startup; restart the service after replacing them. The API validates the <code>Host</code> header against loopback plus <code>--http-hosts</code>.</p>
+      </section>
+
+      <section class="doc-section" id="agents">
+        <h2>Agents</h2>
+        <p>The Rust agent is the only component that connects to SQL Server. It reads audit files and system catalogs read-only, normalizes rows into the shared <code>audit.v1</code> contract, keeps a durable cursor and disk buffer, and reports over mTLS gRPC. Each registered instance is an independent agent service, directory, buffer, cursor and certificate, so several instances can share a host.</p>
+
+        <h3 class="doc-subsection" id="agents-provision">Provisioning an agent</h3>
+        <ol>
+          <li>Register the instance in the console or with <code>POST /api/instances</code> (admin): id, name, host, port, environment, categories (<code>login</code>, <code>ddl</code>, <code>dml</code>, <code>permission</code>, <code>admin</code>), audit path, SQL authentication and optionally SQL credentials. Named instances use <code>HOST\INSTANCE</code> plus an explicit TCP port; SQL Browser is not used.</li>
+          <li>Download the generated agent installer (<code>GET /api/instances/{id}/agent-installer?os=windows|linux</code>) or manual bundle (<code>GET /api/instances/{id}/agent-bundle?os=...</code>). Both mint and record the client certificate, render <code>agent.conf</code>, and are admin-only because they carry the client key and SQL password.</li>
+          <li>Generate and run the T-SQL scripts from <code>GET /api/instances/{id}/scripts</code> / <code>/scripts/{name}</code>: <code>server-audit</code>, <code>server-spec</code>, <code>database-spec</code>, <code>agent-permissions</code>, <code>verify</code> and <code>rollback</code>. The scripts are safe to re-run where documented; re-apply <code>server-spec</code> on instances created with older scripts to pick up password-change and table-permission groups.</li>
+          <li>Install the agent on the database server, verify with <code>agent-bin --check</code> or the agent console, and watch its first heartbeat and audit health in the console.</li>
+        </ol>
+        <p>The <code>agent.conf</code> is a <code>KEY=VALUE</code> file; precedence is flags &gt; <code>SQLAUDIT_*</code> environment &gt; <code>agent.conf</code> &gt; defaults. The full key list is in <a href="#operations-config">Configuration</a> and the <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/operations/config.md">repository config reference</a>.</p>
+
+        <h3 class="doc-subsection" id="agents-health">Audit health and configuration drift</h3>
+        <p>Every heartbeat (30 s) reports per audit path: audit enabled/stopped, newest event, lag, disk free/total, read errors, reading mode, coverage facts (file count, oldest file, total bytes, rollover capacity), delivered row counts per file and exclusion degradation. The control plane evaluates health on read and the health monitor evaluates every non-revoked agent every 60 s.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Agent health reasons">
+          <table>
+            <caption>Health reasons and severities</caption>
+            <thead><tr><th scope="col">Code</th><th scope="col">Severity</th><th scope="col">Trigger</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>audit_disabled</code> / <code>audit_stopped</code></th><td>critical</td><td>SQL Server audit disabled or status not STARTED.</td></tr>
+              <tr><th scope="row"><code>read_error</code></th><td>critical</td><td>Last read error code/message present (missing files, unreadable records, SQL error).</td></tr>
+              <tr><th scope="row"><code>audit_notice</code></th><td>warn</td><td>Informational reading notice (for example unreadable-record count) separate from real errors.</td></tr>
+              <tr><th scope="row"><code>coverage_at_risk</code> / <code>coverage_exceeded</code></th><td>warn / critical</td><td>Lag reaches 50% / 100% of the estimated audit coverage window before files roll over; computed from retained facts or elapsed time, also while offline.</td></tr>
+              <tr><th scope="row"><code>lag</code></th><td>warn &gt; 15 min; critical &gt; 60 min</td><td>Newest event older than threshold while the agent is online.</td></tr>
+              <tr><th scope="row"><code>disk_low</code></th><td>warn &lt; 2 GB; critical &lt; 512 MB</td><td>Free space on the volume holding the audit folder.</td></tr>
+              <tr><th scope="row"><code>agent_offline</code></th><td>critical</td><td>No heartbeat for more than 5 minutes (agent is online when seen within 2 minutes).</td></tr>
+              <tr><th scope="row"><code>reading_degraded</code></th><td>warn</td><td>Agent reads the whole pattern with one cursor or is re-reading all files after incremental read failure.</td></tr>
+              <tr><th scope="row"><code>exclusions_degraded</code></th><td>warn</td><td>SQL Server rejected some exclusion rules; agent applies fewer and retries the full set with backoff (10 to 60 minutes).</td></tr>
+              <tr><th scope="row"><code>audit_drift</code></th><td>critical</td><td>Expected server audit group missing, platform specification missing/disabled, missing xp_cmdshell audit specification in master, or disabled platform database spec.</td></tr>
+              <tr><th scope="row"><code>audit_drift_extra</code> / <code>drift_unknown</code></th><td>warn</td><td>Extra group on the server spec / agent lacks permission to verify configuration.</td></tr>
+              <tr><th scope="row"><code>audit_script_outdated</code></th><td>informative</td><td>Newer password-change or table-permission groups were never reported because the instance uses an older script; re-apply <code>server-spec</code>.</td></tr>
+              <tr><th scope="row"><code>no_data</code></th><td>unknown</td><td>No health report received yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Health changes to <code>warn</code>/<code>critical</code>, new kinds of problems under the same status, and recovery to <code>ok</code> are notified through configured notification channels (see <a href="#notification-health">Notification health</a>). The dashboard attention band surfaces current agent findings.</p>
+
+        <h3 class="doc-subsection" id="agents-certificates">Certificates, renewal and revocation</h3>
+        <p>The control plane runs an internal certificate authority: a P-256 CA valid 10 years, agent client certificates valid 90 days with identity = instance id, and a gRPC server certificate valid 1 year reissued within 30 days of expiry or when SANs/config change. The CA private key is encrypted at rest with the master key. Agents renew by generating a new local key and CSR (<code>RenewCertificate</code>) when 30 days or fewer remain; the server requires the CSR CN to match the authenticated identity and limits renewal to once per identity per 24 hours. Operators never handle certificates by hand.</p>
+        <p>An admin revokes an instance with <code>POST /api/instances/{id}/revoke</code> and a reason (up to 200 characters); an admin can list certificates with <code>GET /api/instances/{id}/certificates</code>. Revocation is checked on every RPC and again before every <code>ReportEvents</code> batch, so a revoked agent stops on its next heartbeat or batch with <code>PermissionDenied client certificate revoked</code>. Revocation is not a pause: re-enabling requires issuing a new certificate/bundle. See the <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/operations/runbooks/revoke-an-agent.md">revoke runbook</a>.</p>
+
+        <h3 class="doc-subsection" id="agents-inventory">Inventory, followed objects and row counts</h3>
+        <p>The agent streams a read-only inventory of online user databases, tables, columns and native sensitivity classifications every 6 hours (or on remote request). The control plane replaces a database snapshot only when the stream completes. Every database in <code>sys.databases</code> is listed with a state (<code>read</code>, <code>no_permission</code>, <code>offline</code>, <code>system</code> or <code>error</code>) so missing permissions are visible.</p>
+        <p>Operators can follow a table (must exist in stored inventory) or a stored procedure (valid identifiers) as a bookmark. Coverage is derived from stored audit events for that instance, database and <code>schema.object</code>, not from extra SQL Server scripts. The label filter matches followed labels and native sensitivity labels. Audit events on a table require the instance to collect <code>dml</code> and/or <code>ddl</code> as appropriate.</p>
+        <p>Per-database row counts and duration are opt-in (<code>GET/PUT /api/row-counts</code>). Enabling requires <code>dml</code>, adds <code>admin</code>, and asks the DBA to run the generated idempotent T-SQL (<code>GET /api/row-counts/script</code>), which adds <code>BATCH_COMPLETED_GROUP</code>. SQL Server then records one event per batch and per RPC call whose current database is the toggled one, with literal statement text. Counts are attached at read time to matching access events; ambiguous or missing links show no numbers. See <a href="#audit-rowcounts">Row counts</a>.</p>
+
+        <h3 class="doc-subsection" id="agents-remote">Remote actions, update targets and baseline</h3>
+        <p>An admin can order a running agent to <code>restart</code> or <code>read_inventory</code> (<code>POST /api/agents/{id}/orders</code>). The agent must be online (heartbeat within 2 minutes) and new enough; restart also requires the service manager to be verified to start it again. Orders go <code>requested</code> → <code>received</code> → <code>done</code>, or <code>not_possible</code>, <code>cancelled</code>, or <code>expired</code> after 10 minutes. One order is pending per agent and restarts are limited to one per 5 minutes. Blocker codes are <code>not_a_service</code>, <code>recovery_not_configured</code> and <code>recovery_unverified</code>; both consoles localize them and show manual commands when needed.</p>
+        <p>An agent sends a baseline snapshot at startup and every 6 hours: server configuration, permissions, role members, logins, database options, and per-database permissions, roles and principals. The first complete snapshot seeds the baseline; later complete snapshots record changes (latest 5,000 per instance, up to 90 days) and exposed rollback hints feed the <code>baseline</code> alarm template and <code>config</code> server-configuration alerts. Incomplete or failed streams leave the previous snapshot untouched.</p>
+
+        <h3 class="doc-subsection" id="agents-updates">Agent updates and rollback</h3>
+        <p>Upgrade an agent by generating a fresh installer from the control plane (it embeds the current agent binary) and running it, or by re-running <code>agent-bin install</code> against an owned installation. From the console/API, <code>POST /api/agents/{id}/update</code> sets an update target; the agent fetches the version and binary through gRPC (<code>GetAgentUpdateInfo</code>/<code>DownloadAgentUpdate</code>), verifies it and swaps it while keeping a previous copy. The agent never exits for an update unless it verified that its service manager will start it again; otherwise it reports <code>update_blocked</code>. After three starts without confirming a heartbeat (or 10 minutes), the previous binary is restored. On Linux, a self-update does not update <code>/usr/bin/sqlaudit-agent</code>; refresh it from the release package. See <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/operations/agent-update.md">agent update</a> and <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/operations/update-troubleshooting.md">update troubleshooting</a>.</p>
+      </section>
+
+      <section class="doc-section" id="audit-log">
+        <h2>Audit log</h2>
+        <p>The audit log is the read side of the stored audit trail: list, search, filter, paginate, inspect detail, drill down per instance or database, view the timeline and export evidence. Viewers and admins can read; writes such as exclusion rules and sealing require admin.</p>
+
+        <h3 class="doc-subsection" id="audit-grouping">Grouped query/batch view and full SQL</h3>
+        <p>SQL Server writes one audit row per audited action/object access and, when batch auditing is enabled, one <code>BATCH_COMPLETED</code> or <code>RPC_COMPLETED</code> row per batch or RPC. It does <strong>not</strong> emit one row per subquery: subqueries live inside one statement, and a statement longer than one audit record is split into several rows sharing <code>sequence_group_id</code> with increasing <code>sequence_number</code>.</p>
+        <p>The web and desktop audit views request <code>GET /api/events?grouped=1</code>. The grouped list collapses split statement runs into one logical row with the joined full SQL (and an incomplete warning when parts are missing). Access events confidently linked to a batch collapse under one parent row for that query/batch with expandable child statements and their counts. Standalone events stay single rows; <code>ambiguous</code> or <code>missing</code> links are surfaced and never merged. A group carries a stable id, role, parent id, link state, child count and SQL; paging pages groups so a group never splits across pages. A flat-view toggle preserves the previous per-event listing.</p>
+        <p>Event detail returns <code>split_part</code>, reconstructed <code>joined_statement</code>, bounded <code>parts</code> with UTF-8 byte <code>offset</code>/<code>length</code>, missing/incomplete warnings and additive <code>group</code> context. Both consoles show the complete SQL once as the primary block in a bounded scrollable area, with <strong>Copy SQL</strong> and a truncation badge plus start/end context. Split statements show numbered parts (<code>Part 1/N</code>) with where each begins and ends without repeating the SQL. Raw JSON remains available. The grouped list uses confirmed link rules (same <code>connection_id</code> and database, batch window, smallest <code>batch_end</code>, statement tie-break); <code>session_id</code> and time alone never group rows.</p>
+        <div class="callout callout-warn">
+          <p class="callout-title">Bounded scan window</p>
+          <p>Grouped requests scan a recent window of matching events (<code>min(max(5000, (offset+limit)*4), 20000)</code>, newest first) plus bounded batch context (per instance/database, up to 24 hours of lookahead). When the window is truncated the response sets <code>scan_capped: true</code> and <code>total</code> reflects the scanned window; both consoles show a localized non-blocking notice. Older groups beyond the window may be omitted. Use filters and ranges for older data or switch to flat view. See <a href="#audit-scan-capped">Bounded grouped scan</a>.</p>
+        </div>
+
+        <h3 class="doc-subsection" id="audit-filters">Filters, search, detail and views</h3>
+        <ul>
+          <li><strong>Filters:</strong> category tabs with counts (Login, DDL, DML, Permission, Admin), free-text search <code>q</code>, statement search <code>statement_q</code>, label filter (followed label or native sensitivity label), time range, instance, database, outcome and advanced <code>include_batches=1</code> (off by default; ordinary lists hide <code>BATCH_COMPLETED</code>/<code>RPC_COMPLETED</code> rows).</li>
+          <li><strong>Search:</strong> when the embedded FTS5 index is <code>ready</code> and <code>q</code> contains only letters, digits and spaces, words are case-insensitive prefixes ANDed across the six event fields (<code>principal</code>, <code>action</code>, <code>client_host</code>, <code>object_name</code>, <code>database_name</code>, <code>application_name</code>). Queries with punctuation and searches while the index is building/unavailable use case-insensitive substring <code>LIKE</code>. <code>statement_q</code> searches statement text with the same rules.</li>
+          <li><strong>Detail:</strong> category/outcome, timestamps, principal, client, host, application, object, database, session, sequence, result, full SQL with copy, query result block (rows, milliseconds, tables touched in order) for linked batches, and raw JSON.</li>
+          <li><strong>Views:</strong> per-instance and per-database drill-down from summary tables; browser URLs keep filters and page; error and empty states explain next actions.</li>
+        </ul>
+        <p>SQLite search index state and build progress are exposed in <code>GET /api/storage</code> as <code>search_index_state</code> and <code>search_index_percent</code>; existing rows are indexed in the background in 2,000-row transactions after migration.</p>
+
+        <h3 class="doc-subsection" id="audit-timeline">Timeline</h3>
+        <p>The timeline searches one account/principal and/or client IP across instances with a 1h/24h/7d/30d/all range; at least one of account or client IP is required. Rows are chronological, grouped by day in the platform time zone, showing time, instance, database, category, action, principal, host, object and result. Rows expand into the existing event detail, and paging plus a truncated indicator are shown. Filter and page are stable URL parameters (<code>view=timeline</code>), and the event detail offers a timeline link for its account/client IP. The desktop console exposes the same timeline as <strong>Línea de tiempo</strong>.</p>
+
+        <h3 class="doc-subsection" id="audit-rowcounts">Row counts and batch linking</h3>
+        <p>Row counts and duration are opt-in per database. Enabling requires the instance to collect <code>dml</code> and adds <code>admin</code>; <code>GET /api/row-counts/script</code> returns idempotent T-SQL that verifies the server audit and creates or updates a database audit specification with <code>BATCH_COMPLETED_GROUP</code>. The DBA runs it; disabling the toggle removes the platform row but the SQL group stays until the DBA removes it.</p>
+        <p>Counts exist only on <code>BATCH_COMPLETED</code>/<code>RPC_COMPLETED</code> rows and belong to a whole batch or RPC call, not one statement or table. A split batch repeats counts in every row sharing <code>sequence_group_id</code> and counts once, never summed. Access events link by same <code>connection_id</code> and database, a window from <code>batch_end - duration_ms - 10 ms</code> to <code>batch_end</code>, and the smallest <code>batch_end</code> (with a statement tie-break if needed). Unlinked events show “No se pudo determinar a qué lote corresponde” and no numbers; tables come from linked access events. The <code>massread</code> alarm template becomes available once an instance has reported a count above zero and lists linked access events for its incidents. Row counts are expensive/noisy: each batch and RPC call in the toggled database records an event, including connect-time <code>SET</code>/<code>USE</code> and other applications, with literal statement text.</p>
+
+        <h3 class="doc-subsection" id="audit-scan-capped">Bounded grouped scan and <code>scan_capped</code></h3>
+        <p>Because grouping is computed at read time without duplicating tables, grouped reads do not walk the full event table. They scan the bounded recent window described above; when the window is truncated, <code>scan_capped</code> is true and <code>total</code> reflects the scanned window (<code>offset + len(items)</code>) so there are no fake next pages. On normal databases the total remains exact. Migration <code>0049</code> adds indexes for window order and split-part lookups; older legacy split rows without <code>sequence_group_id</code> use a conservative fallback. The desktop console uses a 20-second read timeout for the audit log and distinguishes timeouts from an unreachable control plane. The flat listing keeps its indexed pagination and remains fast; archive consult supports the same grouped contract.</p>
+
+        <h3 class="doc-subsection" id="audit-noise">Noise exclusions</h3>
+        <p>Noise exclusions are glob rules on <code>principal</code>, <code>database</code>, <code>action</code>, <code>object</code>, <code>client_host</code>, <code>host_name</code> and <code>application</code>, global or per instance. They are applied only by the agent inside its SQL query; SQL Server still writes matching events to its <code>.sqlaudit</code> files, so excluded events stay on disk and still consume space and rollover. There is no server-side filter: changing, disabling or deleting a rule stops hiding on the next config refresh (about 60 seconds, at most one minute) without re-running any SQL Server script.</p>
+        <p>The web and desktop views offer suggestions with value counts, a preview that reads the newest events for about 5 seconds and warns which alarm rules would lose events, and CRUD with confirmation. The preview prefers reporting more than the agent hides and may return partial results (<code>partial</code>, <code>covered_from</code>) on large ranges. If SQL Server rejects a query with error 191, 701, 8003, 8621, 8623, 8631 or 8632, the agent retries with half the rules repeatedly down to none (and immediately to none after a timeout); rules left out hide nothing, the agent reports <code>exclusions_degraded</code> and retries the full set after 10 minutes, doubling up to 60 minutes. The <code>server-audit</code> script never writes, replaces or removes the audit <code>WHERE</code> predicate; the API keeps <code>server_side: false</code> for compatibility.</p>
+      </section>
+
+      <section class="doc-section" id="alarms">
+        <h2>Alarms and incidents</h2>
+        <p>The alarm engine evaluates operator-defined rules over stored audit events every <code>--rules-interval</code> (default 30 s) and turns threshold breaches into incidents per rule and group. Viewers can read rules and incidents; writes require admin.</p>
+
+        <h3 class="doc-subsection" id="alarms-rules">Rules, conditions and evaluation</h3>
+        <p>A rule combines a filter, <code>group_by</code>, threshold, sliding <code>window_seconds</code> (maximum 604800 = 7 days) and notification channels. Optional conditions extend the filter: <code>after_failures</code> (successful login after N failures in a window), <code>outside_schedule</code> (weekly wall-clock schedule in the platform time zone), <code>first_seen</code> (new principal/client-host pair after a learning period, stored in the database, up to 100,000 pairs per rule), <code>rows_over</code> (affected or response rows above a threshold, max 1,000,000,000) and <code>classified</code> (events on tables with sensitivity labels in inventory). Rules have no severity field; catalog severity is informational.</p>
+        <p>Every evaluation counts matching events per group in <code>[now - window, now)</code> and opens or updates an incident when the threshold is reached; an incident resolves after a quiet window. Events covered by a resolved incident never count again for any rule, so a new incident opens only when newly uncovered events reach the threshold. Late events are evaluable until the event's time plus the window minus one evaluation interval; events later than that do not alert (reports still show them). Operators can preview a rule against stored events (default range 24h; ranges 1h/24h/7d/30d/all) without saving; preview rejects unreadable records that real evaluation counts for certain sensitive-action rules.</p>
+
+        <h3 class="doc-subsection" id="alarms-catalog">Recommended alarm catalog</h3>
+        <p><code>GET /api/alarm-templates</code> lists ready-made templates with localized names/explanations, filter, group-by, threshold, window, categories, inputs, active rule id and coverage gaps. Normally 23 templates are listed (<code>classified</code> last); <code>massread</code> is included only after an instance reports row counts. Preview and activation are admin-only (<code>POST /api/alarm-templates/{key}/preview</code> and <code>/activate</code>). Nothing activates automatically and upgrades never change, recreate or delete rules. One template can be active in at most one rule; activating an already active template returns <code>409 alarm template already active</code>. Active templates can be edited, disabled or deleted like any rule.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Recommended alarm templates">
+          <table>
+            <caption>Template keys and focus</caption>
+            <thead><tr><th scope="col">Key</th><th scope="col">Detects</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>brute</code>, <code>spray</code>, <code>bfok</code>, <code>denied</code></th><td>Failed logins per principal or client host, success after failures, denied operations.</td></tr>
+              <tr><th scope="row"><code>sa</code>, <code>login</code>, <code>ssms</code>, <code>newhost</code>, <code>offhours</code></th><td>SA logins, login create/alter, SSMS logins for chosen accounts, first-seen hosts, outside-hours permission changes.</td></tr>
+              <tr><th scope="row"><code>sysadmin</code>, <code>serverrole</code>, <code>ownership</code></th><td>Role membership changes, server role changes, ownership changes.</td></tr>
+              <tr><th scope="row"><code>xp</code>, <code>clr</code>, <code>trustworthy</code>, <code>linked</code></th><td>xp_cmdshell, CLR assembly attempts, TRUSTWORTHY changes, linked servers.</td></tr>
+              <tr><th scope="row"><code>audit</code>, <code>config</code>, <code>restore</code>, <code>drop</code>, <code>ddl</code></th><td>Audit changes, server configuration changes with rollback hints, backup/restore by non-listed accounts, drops and DDL volume.</td></tr>
+              <tr><th scope="row"><code>baseline</code></th><td>Differences between baseline snapshots (server config, permissions, roles, logins, databases); rollback hints when derivable.</td></tr>
+              <tr><th scope="row"><code>classified</code>, <code>massread</code></th><td>DML on inventory-classified tables; bulk access over a row-count threshold (offered only when row counts exist).</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Coverage gaps compare each instance's configured categories (and, for <code>massread</code>/<code>baseline</code>, available row counts or baseline data) with what the template needs; they do not inspect actual SQL Server specifications — drift health covers that. Some templates match statement text or audit caveats (for example failed statements can be audited with <code>success=true</code>); see the <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/features/alert-catalog/README.md">catalog docs</a> for exact conditions and limits.</p>
+
+        <h3 class="doc-subsection" id="alarms-maintenance">Maintenance windows</h3>
+        <p>Alarms → Maintenance windows (web and desktop, viewer read-only, admin write) manages <code>GET/POST/PUT/DELETE /api/maintenance-windows</code>. Each window has an optional instance (empty means all), <code>starts_at</code> and <code>ends_at</code> edited in local time in the platform time zone and sent as RFC3339 UTC, and an optional note; <code>ends_at</code> must be after <code>starts_at</code>. The list marks each window active, upcoming or past on the half-open interval <code>[starts_at, ends_at)</code>.</p>
+        <p>While a window is active, the rules engine still opens, updates and covers incidents but does not send the opening notification and logs the suppression. A window matches when it is global, when the rule filter's instance equals the window instance, or when the rule groups by instance with that value; an unscoped rule matches only a global window. Audit-health notices are unaffected, and <code>silence_minutes</code> behaviour is unchanged.</p>
+
+        <h3 class="doc-subsection" id="alarms-incidents">Incident lifecycle and drill-down</h3>
+        <p>Incidents carry status, rule/group context, related events, breakdown, CSV export, team notes (up to 2,000 characters, admin only), activity (who acknowledged/resolved and when; session display name, <code>token de administrador</code> or <code>sistema</code> for auto-resolve) and a signed evidence ZIP download. Resolved incidents are never continued or escalated; there is no “still happening” reminder or 24-hour escalation. Incidents opened by a sensitive-action rule include matching <code>UNREADABLE_RECORD</code> events of the same rule form in detail, related events, breakdown and evidence; batch rows stay hidden from ordinary incident views, and a <code>rows_over</code> incident lists linked access events and follows that count.</p>
+        <p>The web and desktop consoles expose the incident detail, acknowledgement/resolve actions, notes, baseline/config change blocks with rollback copy when available, and direct evidence download. See the <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/features/alarms/README.md">alarms feature docs</a>.</p>
+      </section>
+
+      <section class="doc-section" id="notifications">
+        <h2>Notifications</h2>
+        <p>Alarm notifications, audit-health notices and scheduled reports route through reusable notification channels. Channels and delivery history are admin-only because recipients are personal data and channel URLs hold secret tokens.</p>
+
+        <h3 class="doc-subsection" id="notification-channels">Channels: email, webhook, Slack and Teams</h3>
+        <p>Channel types are <code>email</code>, <code>webhook</code>, <code>slack</code> and <code>teams</code>. Email channels use the global SMTP settings (Settings → SMTP, seeded on first run by <code>--smtp-*</code>/<code>CONTROLD_SMTP_*</code>) and store up to 50 recipients. URL channels store an http/https URL up to 2,048 characters sealed with AES-256-GCM under the master key; the API returns only <code>url_host</code> and <code>url_set</code>. The URL is never returned, logged or placed in delivery errors. A channel in use by an alarm rule or audit health cannot be deleted (<code>409</code> with <code>used_by</code>); deleting a rule removes its links and keeps delivery history without the channel.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Notification channel types">
+          <table>
+            <caption>Channel payloads</caption>
+            <thead><tr><th scope="col">Type</th><th scope="col">What is sent</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>email</code></th><td>Multipart/alternative email: plain text fallback plus an HTML card with severity stripe/badge, facts table, health reasons and optional “Open in console” button. Subjects name severity and include incident id; CR/LF stripped and values HTML-escaped.</td></tr>
+              <tr><th scope="row"><code>webhook</code></th><td>JSON with <code>rule</code>, <code>group_key</code>, <code>event_count</code>, <code>opened_at</code> (UTC), <code>incident_id</code> and <code>incident_url</code> only when <code>--public-url</code> is set; health payloads add <code>subject</code> and <code>lines</code>.</td></tr>
+              <tr><th scope="row"><code>slack</code></th><td><code>{"text": ...}</code> summary, with incident URL appended when <code>--public-url</code> is configured.</td></tr>
+              <tr><th scope="row"><code>teams</code></th><td>Adaptive Card message (Rule, Status, Group, Events, Time facts; custom notifications turn key/value lines into facts); Open in SQL Audit action only with a public URL. Success is HTTP 200 or 202.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Message times use the platform time zone and name it (for example <code>2026-03-01 06:00:00 America/Tegucigalpa (UTC-06:00)</code>); the webhook <code>opened_at</code> stays UTC RFC3339. <code>--public-url</code> makes incident messages link to <code>&lt;url&gt;/?view=alarms&amp;incident=&lt;id&gt;</code> and health messages to <code>&lt;url&gt;/?view=agents</code>; without it no link is emitted. Each channel has a test action (<code>POST /api/notification-channels/{id}/test</code>) that sends through the real delivery path even when disabled and records a <code>test</code> delivery. SMTP TLS mode is <code>starttls</code>, <code>tls</code> or <code>none</code>.</p>
+
+        <h3 class="doc-subsection" id="notification-deliveries">Delivery history and retries</h3>
+        <p><code>GET /api/notification-deliveries</code> lists delivery attempts newest first with channel, source (<code>alarm</code>, <code>health</code>, <code>test</code>, <code>report</code>), status (<code>sent</code>, <code>failed</code>, <code>suppressed</code> for a disabled channel), result category, bounded safe message (at most 500 characters; never URLs, tokens or SMTP server replies), attempts and timestamp. Filters: <code>status</code>, <code>source</code>, <code>channel_id</code>, <code>limit</code> (1–500), <code>offset</code>. Rows older than 30 days are purged by the retention job even when <code>retention_days</code> is 0.</p>
+        <p>Delivery retries up to 3 attempts with 300 ms then 1 s backoff for transient errors only: network errors, timeouts, HTTP 5xx and 429 (Slack/Teams), temporary SMTP replies (4xx) and connection failures. Permanent errors (other 4xx, SMTP 5xx, authentication, TLS, configuration) fail on the first attempt. Time budgets are 5 s for webhook/Slack/Teams and 25 s for email (each SMTP attempt capped at 10 s); channels are served sequentially, so several slow channels delay alarm evaluation by the sum of budgets. Result categories: <code>ok</code>, <code>configuration</code>, <code>network</code>, <code>timeout</code>, <code>http_4xx</code>, <code>http_5xx</code>, <code>rate_limited</code>, <code>smtp_connection</code>, <code>smtp_tls</code>, <code>smtp_auth</code>, <code>smtp_temporary</code>, <code>smtp_rejected</code>, <code>error</code>. An incident counts as notified when at least one channel accepted it.</p>
+        <p>Legacy free-text targets from older versions are migrated once at startup into channels and their plaintext URL copies cleared; email targets stay visible. After cleanup, downgrading below 0.1.33 loses legacy URL targets because older versions read the legacy column.</p>
+
+        <h3 class="doc-subsection" id="notification-health">Audit-health notifications</h3>
+        <p>The health monitor evaluates every non-revoked agent every 60 seconds and notifies configured channels on a change to <code>warn</code>/<code>critical</code>, on a new kind of reason under the same status, and on recovery to <code>ok</code>. It does not repeat unchanged notices across restarts. A first <code>ok</code> report is only a baseline; <code>unknown</code> never notifies; an agent offline 2–5 minutes is skipped and keeps state; past 5 minutes it becomes critical once. Configure up to 50 channels with <code>PUT /api/settings/health</code> (<code>{"channel_ids":[...]}</code>). With no channels the state is still updated but nothing is sent. A change is retried on the next check only when every channel failed; suppressed disabled channels do not trigger a retry. Every send is recorded with source <code>health</code>.</p>
+      </section>
+
+      <section class="doc-section" id="reports-evidence">
+        <h2>Reports, integrity and evidence</h2>
+        <p>Reports turn the audit trail into management views; integrity seals and signed packages prove the stored history was not altered. Both are available in the web and desktop consoles and through the API.</p>
+
+        <h3 class="doc-subsection" id="reports">Management reports and risk presets</h3>
+        <p><code>GET /api/reports/principal</code>, <code>/api/reports/instance</code>, <code>/api/reports/risk</code> and <code>/api/reports/export</code> read <code>audit_events</code> and <code>inventory_columns</code>. Ranges are <code>today</code>, <code>7d</code>, <code>30d</code> or <code>from</code>/<code>to</code> (RFC3339 or <code>YYYY-MM-DD</code>, at most 366 days); a <code>timezone</code> (IANA name, default the platform time zone) drives day/hour buckets, off-hours and exported dates. Report summaries compare with the previous period. A principal can be exact or a noise glob.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Risk report presets">
+          <table>
+            <caption>Risk presets</caption>
+            <thead><tr><th scope="col">Preset</th><th scope="col">Match</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>brute_force_success</code></th><td>Successful login with failed logins for the same principal and client host in the previous 5 minutes since their last success.</td></tr>
+              <tr><th scope="row"><code>off_hours_permission_change</code></th><td>Permission/admin event outside Mon–Fri 08:00–18:00 in the report zone.</td></tr>
+              <tr><th scope="row"><code>ddl_by_non_dba</code></th><td>DDL by a principal outside the optional DBA allowlist.</td></tr>
+              <tr><th scope="row"><code>first_access_sensitive</code></th><td>First event of a principal on a table with an inventory sensitivity label.</td></tr>
+              <tr><th scope="row"><code>xp_cmdshell_use</code></th><td>Action or statement mentioning <code>xp_cmdshell</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Risk rows are capped at 500 while <code>total</code> counts all matches. Admins save decisions on a subject (<code>scope</code> <code>principal</code>/<code>instance</code>/<code>risk</code>, <code>status</code> <code>revisado</code> / <code>justificado</code> / <code>requiere_accion</code>, optional comment up to 2,000 characters, optional report window); the latest decision is embedded in the matching report. <code>GET /api/reports/decisions</code> filters by scope, subject, status and <code>pending=true</code> (latest decision still <code>requiere_accion</code>). <code>DELETE /api/reports/decisions/{id}</code> removes one.</p>
+        <p><code>GET /api/reports/export?kind=principal|instance|risk|trends&amp;format=csv|pdf</code> exports the same data the screen shows. CSV is UTF-8 with CRLF records, RFC 4180 quoting, section headers and formula-injection protection; PDF is generated server-side (A4, Helvetica, wrapped cells, page numbers, localized labels). The console opens a save dialog before requesting the report, with filename <code>&lt;kind&gt;-&lt;from&gt;-&lt;to&gt;.&lt;ext&gt;</code>.</p>
+
+        <h3 class="doc-subsection" id="reports-scheduled">Scheduled reports</h3>
+        <p><code>GET/POST /api/report-schedules</code>, <code>PUT/DELETE /api/report-schedules/{id}</code> and <code>GET /api/report-schedules/{id}/latest</code> (viewer) manage schedules. A schedule stores <code>name</code>, <code>kind</code> (<code>principal</code>|<code>instance</code>|<code>risk</code>), optional <code>instance_id</code>, <code>range</code> (<code>24h</code>|<code>7d</code>|<code>30d</code>|<code>all</code>), <code>cadence</code> (<code>daily</code>|<code>weekly</code>), weekday for weekly, <code>time_of_day</code> (<code>HH:MM</code> in the platform time zone), <code>format</code> (<code>csv</code>|<code>pdf</code>), <code>channel_ids</code>, <code>enabled</code> and optional <code>principal</code>/<code>preset</code> selectors. Channels and instance must exist.</p>
+        <p><code>controld</code> runs a minute ticker in the platform time zone and claims due runs atomically so concurrent ticks cannot double-run. A spring-forward gap runs after the time passes; a repeated fall-back hour runs once; a missed period runs once later the same local date. Generated files live under <code>&lt;data-dir&gt;/report-runs/&lt;schedule-id&gt;/&lt;UTC timestamp&gt;.&lt;ext&gt;</code> and only the newest 5 per schedule are kept. A successful run notifies configured channels with source <code>report</code> and subject <code>Informe programado: &lt;name&gt;</code> (English <code>Scheduled report: &lt;name&gt;</code>); failures are recorded in <code>last_status</code>/<code>last_run_at</code> and retried next period without stopping other schedules. Manage them in web Reports and desktop Reports → Programados.</p>
+
+        <h3 class="doc-subsection" id="evidence-packages">Signed evidence packages</h3>
+        <p><code>GET /api/evidence</code> (viewer or admin) returns an <code>application/zip</code> attachment with a self-verifying signed package. Choose one mode: <code>?incident_id=&lt;id&gt;</code> exports the incident's related events as the detail shows them (hidden batch rows excluded; <code>rows_over</code> incidents list linked access events) plus <code>incident.json</code> with metadata, rule snapshot, group, range, activity, notes, <code>event_ids</code> and <code>changes</code>; or <code>from</code>/<code>to</code> (RFC3339, required, <code>to &gt; from</code>) plus optional <code>instance_id</code>/<code>instance</code>, <code>principal</code>, <code>client_host</code>, <code>category</code>, <code>action</code>, <code>object</code>, <code>database</code> and <code>include_batches=1</code>.</p>
+        <p>The ZIP contains <code>events.jsonl</code> (canonical JSON lines with all stored columns and parsed <code>raw</code>, ordered by <code>occurred_at</code> then <code>sequence_no</code>), optional <code>incident.json</code>, <code>manifest.json</code> (<code>format: "sqlaudit-evidence-v1"</code>, <code>kind</code>, <code>generated_at</code>, <code>event_count</code>, <code>first_event_id</code>, <code>last_event_id</code>, <code>events_sha256</code>, <code>incident_id</code> or <code>filters</code>, <code>key_id</code>, <code>controld_version</code>) and <code>manifest.sig</code> (raw Ed25519 signature over the exact manifest bytes). It reuses the archive signing key (<code>&lt;data-dir&gt;/archive-signing.key.enc</code>, sealed under the master key); the endpoint returns <code>503</code> if the key cannot be opened. Export the public key from <code>GET /api/settings/archive/public-key</code> (PKIX Ed25519 PEM) and keep it together with the package. Packages are stored where the operator saves them, not in the database. Both consoles offer evidence download from the audit log (with current filters) and incident detail.</p>
+
+        <h3 class="doc-subsection" id="integrity-seals">Integrity seals, verification and reconciliation</h3>
+        <p>A seal covers one closed UTC hour <code>[period_start, period_end)</code> of one instance's stored events, ordered by <code>sequence_no</code>. The canonical event hash is SHA-256 over length-prefixed <code>id</code>, <code>sequence_no</code>, <code>received_at</code>, <code>occurred_at</code>, <code>instance</code>, <code>database</code> (nullable), <code>category</code>, <code>action</code>, <code>principal</code>, <code>success</code> and <code>raw</code>. The seal hash is <code>SHA-256(prev_hash || concatenated event hashes)</code>; <code>prev_hash</code> chains from the previous seal for the instance (32 zero bytes for the first). Empty hours are skipped; the open current hour is never sealed; seals are append-only and missing hours before the latest seal are not backfilled.</p>
+        <p>A background job seals missing completed hours every ~15 minutes, bounded to 24 hours per instance per run. Admins can seal a closed range with <code>POST /api/integrity/seal</code> (optional <code>instance_id</code>, <code>from</code>, <code>to</code>; exact UTC hours; idempotent). Viewers can list and export seals with <code>GET /api/integrity/seals?instance_id=&amp;from=&amp;to=&amp;format=json</code> and verify with <code>GET /api/integrity/verify</code>, which recomputes each sealed hour from stored events and reports <code>{valid, checked, mismatches}</code> with reasons <code>event_count_mismatch</code> (events added/removed), <code>hash_mismatch</code> (event content changed) and <code>prev_hash_mismatch</code> (chain break). <code>checked: 0, valid: true</code> means no seals in range, not that events are intact.</p>
+        <div class="callout callout-warn">
+          <p class="callout-title">Anchor seals off-site</p>
+          <p>Seals live in the same SQLite database as the events. Export the seal JSON periodically and store it outside the control-plane host (a write-once or offline location) so altering both events and seals remains detectable. Retention deletion, rebuilding the database or restoring an older archive normally breaks verification of old seals against exported copies; that is evidence of a changed history, not a reason to rewrite the chain. If verification fails, preserve evidence and compare against off-site exports before resealing.</p>
+        </div>
+        <p><code>GET /api/integrity/reconciliation?instance_id=&lt;id&gt;</code> (viewer) compares the last heartbeat's delivered rows per audit file (<code>rows_delivered</code>, at most 200 files per instance, reset when the agent restarts) with stored events whose <code>raw.file_name</code> matches and whose <code>received_at</code> is at or after the newest stored agent start; it returns per-file delivered/stored/difference and a summary <code>ok</code>. Negative differences are normal while events are buffered; positive differences can come from restarts, events before the reported start, duplicates/replays or the file cap. Both consoles have an <strong>Integrity</strong> view with seals, missing hours, reconciliation, verify, JSON export and admin-only “Seal now”.</p>
+
+        <h3 class="doc-subsection" id="evidence-verify">Verify evidence and archive offline</h3>
+        <p>On any host with the <code>controld</code> binary (no database or data directory needed):</p>
+        <pre tabindex="0"><code>controld verify-evidence evidence.zip --public-key archive-public.pem
+# success output shape:
+# evidence ok: N events first=&lt;id&gt; last=&lt;id&gt; sha256=&lt;hex&gt; key=&lt;key_id&gt;
+
+controld verify-archive /path/to/archive-copy --public-key archive-public.pem</code></pre>
+        <p><code>verify-evidence</code> checks ZIP entries (rejecting unexpected, duplicate or misplaced entries such as <code>incident.json</code> in a range package), manifest format, detached Ed25519 signature, <code>key_id</code>, <code>events.jsonl</code> SHA-256, event count and first/last event ids. On success it prints <code>evidence ok: N events first=... last=... sha256=... key=...</code> and exits 0; any tampering, wrong key or missing entry prints <code>FAIL: &lt;reason&gt;</code> and exits non-zero. <code>verify-archive</code> verifies every manifest, signature, key id, hash and row count (and late segments) under a copy of the archive, prints <code>OK</code>/<code>FAIL</code> per file set and a summary, and exits 1 on any failure or orphan file. See the <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/operations/evidence-package.md">evidence runbook</a> and <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/operations/runbooks/archive.md">archive runbook</a>.</p>
+      </section>
+
+      <section class="doc-section" id="backups">
+        <h2>Backups and archive</h2>
+        <p>A control-plane backup is one passphrase-encrypted <code>.sqlbackup</code> archive of the data directory: consistent SQLite snapshot, internal CA certificate and encrypted CA key, optional archive signing key, master key when stored in the data directory, and a manifest. Backups can be downloaded on demand or taken automatically into a destination directory. Cold archive is a separate feature that moves older complete days out of SQLite into signed gzip files.</p>
+
+        <h3 class="doc-subsection" id="backup-manual">Manual encrypted backup</h3>
+        <p>Use <code>POST /api/backup</code> (admin; JSON body <code>{"passphrase":"..."}</code>, unknown fields rejected, 64 KiB cap) with a passphrase of 12 to 1024 characters. The response is the archive itself as <code>application/octet-stream</code>, attachment <code>sqlaudit-backup-&lt;UTC yyyyMMdd-HHmmss&gt;.sqlbackup</code>, <code>Cache-Control: no-store</code>.</p>
+        <pre tabindex="0"><code>curl -sS -OJ -X POST "http://127.0.0.1:8080/api/backup" \
+  -H "Authorization: Bearer $SQLAUDIT_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"passphrase": "correct horse battery staple"}'</code></pre>
+        <p>The consistent snapshot and plaintext ZIP are built in a private <code>backup-staging-*</code> directory inside the data directory (directory <code>0700</code>, files <code>0600</code>, never <code>%TEMP%</code>); the snapshot is deleted once the ZIP is complete and the staging directory is removed after the response and on every error path. Stale staging directories older than one hour are removed before each backup. The archive is encrypted with AES-256-GCM under an Argon2id key (<code>t=3</code>, <code>m=64 MiB</code>, <code>p=4</code>) using streaming format version 2: fixed 1 MiB chunks, each with a unique nonce and AAD binding header, chunk index and final flag, plus a final empty authenticated chunk, so truncation, reordering, replay, trailing bytes, corruption and a wrong passphrase all fail with <code>wrong passphrase or corrupted backup</code>. Legacy version 1 backups still decrypt; version 2 needs <code>controld</code> 0.1.65 or newer.</p>
+        <p>Backup creation has no in-memory size cap: limits are disk space and the filesystem. The archive deliberately excludes the admin token and the server certificate (the server certificate is reissued on start when missing; a new admin token is generated after restore when the file is absent). The master key is included only when it is stored in the data directory; if <code>CONTROLD_MASTER_KEY</code> supplies it, keep that value for restore. The passphrase is not stored anywhere; a lost passphrase makes the archive unrecoverable.</p>
+
+        <h3 class="doc-subsection" id="backup-scheduled">Scheduled backups and retention</h3>
+        <p>Configure automatic backups in web Settings → Backups or desktop Settings → Copia de seguridad, or with admin-only <code>GET/PUT /api/backup-schedule</code>, <code>GET /api/backups</code> and <code>POST /api/backups/run</code>. The schedule stores <code>enabled</code>, <code>cadence</code> (<code>daily</code>|<code>weekly</code>), <code>weekday</code> (<code>0</code>=Sunday..<code>6</code>=Saturday for weekly, <code>null</code> for daily), <code>time_of_day</code> (<code>HH:MM</code>), <code>destination</code> (absolute path of an existing writable directory, local or UNC) and <code>retention_count</code> (1–50, default 7). Times use the platform time zone.</p>
+        <p>The passphrase comes only from the <code>CONTROLD_BACKUP_PASSPHRASE</code> environment variable of the <code>controld</code> service (12 to 1024 characters). It is never stored, returned by the API or logged; <code>GET /api/backup-schedule</code> reports only <code>passphrase_configured</code>. A missing or blank value blocks manual run-now with <code>400 backup passphrase is not configured</code> and a scheduled run records the same error without writing a file.</p>
+        <p>A minute scheduler runs due backups using the same local wall-clock rules as scheduled reports (DST gap/fall-back safe; missed period runs once later that local date). Each successful run writes <code>sqlaudit-backup-YYYYMMDD-HHMMSS.sqlbackup</code> (UTC name) atomically via a <code>0600</code> temp file, fsync and rename, then prunes only regular files matching <code>^sqlaudit-backup-\\d{8}-\\d{6}\\.sqlbackup$</code> so the newest <code>retention_count</code> remain; other files and folders are never touched. Retention is count-based only; there is no age-based policy or automatic off-host copy. <code>GET /api/backup-schedule</code> reports <code>last_run_at</code>, <code>last_status</code>, <code>last_error</code> (up to 500 characters) and <code>last_file</code> (kept on failure). A manual and scheduled run share one process-wide lock; a concurrent run returns <code>409 a backup is already running</code>. <code>POST /api/backup</code> downloads the archive and writes nothing to the destination.</p>
+        <p>On Linux, the systemd unit runs with <code>ProtectSystem=strict</code> and <code>ReadWritePaths</code> limited to the data directory; a destination elsewhere needs a systemd drop-in adding it to <code>ReadWritePaths</code> and ownership for <code>sqlaudit</code>. The save probe only checks that the directory exists and is writable at that moment. On Windows, write access for the service account is required (for a UNC share, the account the service runs as).</p>
+
+        <h3 class="doc-subsection" id="backup-restore">Restore and rollback</h3>
+        <p>Stop the <code>controld</code> service before restoring; the command renames the whole data directory while the daemon may hold the database open.</p>
+        <pre tabindex="0"><code>sudo systemctl stop sql-audit-platform
+sudo -u sqlaudit controld restore-backup /path/to/sqlaudit-backup-20260101-020000.sqlbackup \
+  --data-dir /var/lib/sql-audit-platform/platform --force --passphrase-file /root/backup.pass
+sudo systemctl start sql-audit-platform
+sudo controld status</code></pre>
+        <p>Passphrase resolution: <code>--passphrase-file</code>, then <code>CONTROLD_BACKUP_PASSPHRASE</code>, then a no-echo prompt on a terminal; otherwise it fails with <code>backup is encrypted: provide --passphrase-file, CONTROLD_BACKUP_PASSPHRASE, or run interactively</code>. <code>--data-dir</code> defaults to <code>CONTROLD_DATA_DIR</code> or <code>controld-data</code> (not the service data directory), so pass it explicitly for a service install. <code>--force</code> is required when <code>controld.db</code> already exists.</p>
+        <p>Encrypted files (v1 or v2) are stream-decrypted to a private <code>0600</code> system-temp file removed on exit; the ZIP entries (allow-listed to <code>controld.db</code>, <code>ca.crt</code>, <code>ca.key.enc</code>, optional <code>archive-signing.key.enc</code>, <code>master.key</code>, <code>manifest.json</code>; traversal names rejected) and manifest SHA-256 are verified before anything is written. Entries are staged in a private directory next to the data directory and fsynced; the restored <code>master.key</code> is re-protected for the machine (DPAPI on Windows, bound to the final path). The existing data directory is renamed to <code>&lt;data-dir&gt;.pre-restore-&lt;UTC yyyyMMdd-HHmmss&gt;</code> (printed), then the staging directory is renamed into place; a failure removes staging and leaves the original intact. Decryption streams, but verification reads each extracted ZIP entry into memory, so restoring a very large archive needs memory proportional to its contents. Plain legacy <code>.zip</code> backups still restore with a warning that they contain unencrypted keys; passing a passphrase for one is an error.</p>
+        <p>After starting, check <code>controld status</code>, log in and verify instances/certificates (<code>GET /api/instances</code>, <code>GET /api/instances/{id}/certificates</code>). If the CA or master key does not match the database, <code>controld</code> refuses to start with <code>cannot decrypt CA key: wrong master key or corrupted key file</code>; restore the matching archive or supply the original <code>CONTROLD_MASTER_KEY</code>. Keep the archive, passphrase and <code>.pre-restore-*</code> directory until verification passes. To undo a completed restore, stop the service, move the restored directory aside and rename <code>.pre-restore-*</code> back. Restoring an older archive also restores its older agent revocation state, because revocations live in the database. See the <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/operations/runbooks/backup-and-restore.md">backup and restore runbook</a>.</p>
+
+        <h3 class="doc-subsection" id="backup-archive">Cold archive</h3>
+        <p>Instead of deleting days that leave the hot window, <code>controld</code> can write them to a signed archive. Settings <code>archive.enabled</code> and <code>archive.destination</code> (local absolute folder or UNC share) are set with admin-only <code>GET/PUT /api/settings/archive</code>; the public key is <code>GET /api/settings/archive/public-key</code>. <code>retention_days</code> is the number of hot days in SQLite (<code>PATCH /api/storage</code>, integer 0–3650, default 90; <code>0</code> keeps everything). With archiving enabled, only whole UTC days that end at or before the start of the cutoff day are archived and then removed; an unarchived event is never deleted.</p>
+        <p>Each day writes <code>&lt;dest&gt;/&lt;YYYY&gt;/&lt;YYYY-MM-DD&gt;.jsonl.gz</code> (gzip, one JSON object per event, fixed field order, absent values <code>null</code>), <code>&lt;day&gt;.manifest.json</code> (<code>day</code>, <code>row_count</code>, <code>first_event_id</code>, <code>last_event_id</code>, <code>sha256</code>, <code>created_at</code>, <code>controld_version</code>, <code>key_id</code>) and <code>&lt;day&gt;.manifest.sig</code> (detached Ed25519 signature over the exact manifest bytes). The job streams the day from SQLite into temporary files, re-reads and verifies the gzip hash and row count, renames files into place (signature last), verifies again, records the day and only then deletes events by id within that UTC day in batches of 5,000. A day already <code>verified</code>/<code>archived</code> is never exported again; a day whose files are missing or invalid is marked <code>failed</code> with a reason (up to 500 bytes), nothing is deleted and the next run retries. Late events for an archived day are written to supplemental <code>&lt;day&gt;.late-&lt;n&gt;.jsonl.gz</code> segments with their own manifests/signatures; the original day file is never rewritten; <code>GET /api/storage</code> reports <code>archive_late_rows</code>.</p>
+        <p>The Ed25519 signing key is generated once at first start in <code>&lt;data-dir&gt;/archive-signing.key.enc</code> (seed sealed with the master key, file mode <code>0600</code>, written atomically, never overwritten) and included in backups when present. An unreadable key does not stop <code>controld</code>, but enabling archiving fails and retention deletes nothing. Offline verification is <code>controld verify-archive &lt;dir&gt; --public-key archive-public.pem</code>. Admin endpoints list days (<code>GET /api/archive/days</code>), re-verify a day (<code>POST /api/archive/days/{day}/verify</code>), and load up to 31 verified days into a temporary SQLite consult session (<code>POST /api/archive/consult</code>; at most 3 sessions, 1,000,000 events, 30-minute idle timeout; <code>GET /api/archive/consult/{session}/events</code> supports filters and <code>grouped=1</code> with <code>X-Archived-Data: true</code>). Archive files are plain gzip with integrity (hash + signature), not encryption: protect the folder with share/NTFS permissions. On a Windows service running as LocalSystem, network-share access authenticates as the computer account <code>DOMAIN\HOST$</code>; mapped drive letters are not visible to a service, so use a UNC path.</p>
+      </section>
+
+      <section class="doc-section" id="security">
+        <h2>Security and access</h2>
+        <p>Two trust domains meet in <code>controld</code>: operators authenticating to the HTTP API with an admin token, a scoped API token or a directory session, and agents authenticating to gRPC with a mutual-TLS certificate issued by the internal CA. This page summarizes the controls; the <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/security/auth.md">authentication reference</a>, <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/security/data-classification.md">data classification</a> and <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/security/threat-model.md">threat model</a> are authoritative.</p>
+
+        <h3 class="doc-subsection" id="security-auth">Authentication, roles and route policy</h3>
+        <p>Every <code>/api</code> request except <code>POST /api/auth/login</code> must carry <code>Authorization: Bearer &lt;token&gt;</code>. Credentials are checked in order: admin token, scoped API token, directory session. Non-API paths (the static web UI) are public so the login screen can render. The resulting role is <code>admin</code> or <code>viewer</code>; every route is registered with an access policy (<code>accessPublic</code>, <code>accessAdmin</code>, <code>accessReadOnly</code>, <code>accessAnyRole</code>, <code>accessAgentSub</code>, <code>accessInstances</code>). Admin always passes. Viewer passes read-only GETs; admin-only zones include settings, backups, tokens, sessions, audit trail, archive configuration/consult, notification channels/deliveries, certificate listings/revocation, agent bundles/installers, generated script contents and any non-GET request. The script catalogue list and instance metadata are viewer-readable.</p>
+        <p>A viewer can read every instance, database and stored event; there is no per-instance or per-database authorization. Missing/invalid credentials return <code>401 {"error":"unauthorized"}</code> with <code>WWW-Authenticate: Bearer</code>; insufficient role returns <code>403 {"error":"forbidden"}</code>; unknown patterns fail closed as admin-only. Host header validation rejects unknown hosts with <code>403 host not allowed</code>.</p>
+
+        <h3 class="doc-subsection" id="security-admin-token">Break-glass admin token</h3>
+        <p>The admin token is resolved in this order: <code>CONTROLD_ADMIN_TOKEN</code> (at least 32 characters), the token file at <code>--admin-token-file</code>/<code>CONTROLD_ADMIN_TOKEN_FILE</code> (default <code>&lt;data-dir&gt;/admin.token</code>), or a newly generated 32-byte random base64url token written to that path with mode <code>0600</code> and create-exclusive semantics. The path is logged; the token value is never logged. It is compared as SHA-256 in constant time and yields an <code>admin</code> principal with method <code>admin_token</code> and no expiry, so it keeps working when the directory is down or unconfigured. It never requires or manages MFA; MFA endpoints answer it <code>403 mfa requires a directory session</code>. This is a deliberate recovery decision and a residual risk. The token is not stored in the database or in backups; after restore a new token file is generated when absent. Rotate it by setting a new <code>CONTROLD_ADMIN_TOKEN</code> or replacing the file and restarting <code>controld</code>. Treat it as a secret: never commit it, paste it into issues/chat or embed it in scripts shared with others.</p>
+
+        <h3 class="doc-subsection" id="security-api-tokens">Scoped API tokens</h3>
+        <p>Admins manage tokens with <code>GET/POST /api/auth/tokens</code>, <code>POST /api/auth/tokens/{id}/rotate</code> and <code>DELETE /api/auth/tokens/{id}</code>. A secret has the form <code>sqlaudit_pat_</code> + 32 random base64url bytes and a 16-hex id. Only its SHA-256 hash is stored; the clear secret is returned once by create (<code>201</code>) or rotate (<code>200</code>) and is never listed or logged. <code>scope</code> is <code>read</code> (role <code>viewer</code>) or <code>admin</code> (role <code>admin</code>); <code>expires_at</code> is optional and must be a future RFC3339 time; <code>name</code> is trimmed 1–100 characters. <code>last_used_at</code> is written at most once per minute. Rotation replaces the hash immediately (old secret stops working) and clears <code>last_used_at</code>; revoking is idempotent and the token is rejected with <code>401</code>. API tokens bypass MFA and cannot call MFA endpoints; expiry is optional, so issue short expiries and rotate/revoke deliberately.</p>
+        <pre tabindex="0"><code>curl -sS -X POST "http://127.0.0.1:8080/api/auth/tokens" \
+  -H "Authorization: Bearer $SQLAUDIT_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"ci-reader","scope":"read","expires_at":"2027-01-01T00:00:00Z"}'</code></pre>
+
+        <h3 class="doc-subsection" id="security-ldap">AD/LDAP directory login</h3>
+        <p>Admins configure the directory at <code>GET/PUT /api/settings/ldap</code>, test an account at <code>POST /api/settings/ldap/test</code> and search groups at <code>GET /api/settings/ldap/groups?q=</code>. Settings include <code>enabled</code>, <code>url</code>, <code>start_tls</code>, <code>insecure_skip_verify</code>, <code>ca_pem</code>, <code>bind_dn</code>, write-only bind password, <code>base_dn</code>, <code>user_filter</code> (must contain <code>{username}</code>), <code>admin_group_dn</code>, <code>viewer_group_dn</code> and <code>session_hours</code> (1–720, default 8). When enabled, <code>base_dn</code> and at least one group DN are required. Changing <code>url</code> or <code>bind_dn</code> requires resending the bind password. The bind password is sealed with the master key and never returned (<code>bind_password_set</code> only).</p>
+        <p>Only <code>ldaps://</code> or <code>ldap://</code> with StartTLS is accepted (error: <code>plain ldap:// requires start_tls; credentials would travel in clear</code>); TLS 1.2 minimum. <code>insecure_skip_verify</code> is an explicit operator opt-in; <code>ca_pem</code> adds a trusted CA. Login flow: optional service bind, escaped user search (size limit 2), user bind, service re-bind, transitive group membership; admin group is tested before viewer. Dial, bind and search time out after 10 seconds. Responses: <code>503 directory login is not configured</code>, <code>401 invalid username or password</code>, <code>403 user is not in an allowed group</code>, <code>502 directory unavailable</code>, <code>401 mfa_required</code>/<code>mfa_invalid</code> when MFA applies, <code>429 too many failed login attempts; try again later</code> with <code>Retry-After</code>.</p>
+        <p>Failed logins are throttled per normalized username (lock after 5 failures) and per client IP (lock after 20 failures; the TCP peer address is used, <code>X-Forwarded-For</code> is not trusted), lockouts start at 5 minutes and double up to 30 minutes, history is forgotten after 30 quiet minutes, and failed logins are padded to a 750 ms floor. There is no SSO/OIDC integration and no password policy: the directory owns the password.</p>
+
+        <h3 class="doc-subsection" id="security-mfa">TOTP MFA and recovery codes</h3>
+        <p>MFA is optional TOTP for directory (LDAP) sessions only. Any directory role can manage its own enrollment with <code>GET /api/auth/mfa</code>, <code>POST /api/auth/mfa/enroll</code> (returns secret, <code>otpauth://totp/...</code> URI and 10 recovery codes once), <code>POST /api/auth/mfa/confirm</code> and <code>POST /api/auth/mfa/disable</code>. Codes are 6 digits, HMAC-SHA1, 30-second period, verified over ±1 step with constant-time comparison; a matched step must be greater than stored <code>last_step</code> so codes cannot be replayed. The TOTP secret is sealed with the master key (AAD bound to username); the 10 single-use recovery codes are 10 uppercase hex characters and only their SHA-256 hashes are stored, consumed on first successful login.</p>
+        <p>Login accepts an optional <code>code</code>. For a confirmed enrollment, a missing or empty code returns <code>401 {"error":"mfa_required"}</code> without creating a session (padded, not counted by throttle); an invalid, expired, replayed or consumed code returns <code>401 {"error":"mfa_invalid"}</code> without a session and counts as a failed login. Pending or absent enrollments ignore <code>code</code>, so unenrolled accounts log in with password only. The web and desktop consoles show the second step when <code>mfa_required</code> is returned, and Settings → Security shows the MFA subsection for directory sessions only. Admin tokens and API tokens cannot manage or use MFA (<code>403 mfa requires a directory session</code>). There is no policy forcing enrollment for every directory user.</p>
+        <div class="callout callout-warn">
+          <p class="callout-title">Lost authenticator device</p>
+          <p>If a directory user lost the device and has no unused recovery code, run the local reset on the control-plane host against the daemon database. It needs no master key, does not create a missing database, and is idempotent:</p>
+          <pre tabindex="0"><code>controld mfa-reset --username &lt;user&gt; --data-dir /var/lib/sql-audit-platform/platform</code></pre>
+          <p>It prints <code>MFA reset for &lt;normalized&gt;</code> or <code>MFA reset for &lt;normalized&gt; (no enrollment found)</code>. The next login is password-only again; the user can re-enroll from Settings → Security → MFA. The admin token remains the break-glass credential.</p>
+        </div>
+
+        <h3 class="doc-subsection" id="security-sessions">Directory sessions</h3>
+        <p>A successful directory login mints a 32-byte random base64url token; only its SHA-256 is stored in <code>auth_sessions</code>. Expiry is <code>session_hours</code> after login (default 8, API allows 1–720); expired sessions are deleted on access and purged every 10 minutes. <code>last_seen_at</code> is updated at most once per minute. Admins list sessions with <code>GET /api/auth/sessions</code> (derived 16-hex id, username, display name, role, created/expires/last-seen, <code>current</code> true only for the requesting directory session) and revoke one with <code>DELETE /api/auth/sessions/{id}</code> (next request gets <code>401</code>; unknown id <code>404</code>). The admin token and API tokens are not sessions and cannot be listed or revoked through this endpoint. The web UI stores the session token in <code>sessionStorage</code> under <code>sqlaudit.token</code> and clears it on <code>401</code>; the desktop console keeps it in memory only. <code>POST /api/auth/logout</code> deletes the session. There is no session rotation or idle timeout beyond expiry.</p>
+
+        <h3 class="doc-subsection" id="security-agent-mtls">Agent mTLS and internal CA</h3>
+        <p>The gRPC listener requires and verifies a client certificate against the CA in <code>--tls-ca</code> and requires TLS 1.3. The agent identity comes from the verified leaf certificate: subject CN must equal the URI SAN <code>sqlaudit://agent/&lt;identity&gt;</code>. The certificate serial is looked up in the registry before every RPC and again before every <code>ReportEvents</code> batch; a revoked serial is rejected with <code>PermissionDenied client certificate revoked</code>, an unknown never-revoked serial is accepted and logged once as <code>unregistered certificate</code>. Every RPC naming an instance requires the claimed <code>instance_id</code> to equal the certificate identity, otherwise <code>PermissionDenied instance id does not match client certificate identity</code>; <code>ReportEvents</code> rejects mismatched events individually and counts them in <code>ReportSummary.rejected</code>. The agent refuses a non-<code>https://</code> control-plane endpoint. <code>--insecure</code> is development-only plaintext gRPC without agent authentication; it does not give the agent a plaintext mode. Internal CA: P-256 root valid 10 years, client certs 90 days, server cert 1 year auto-renewed; keys encrypted at rest; renewal requires a local key and CSR with matching identity, at most once per 24 hours.</p>
+
+        <h3 class="doc-subsection" id="security-secrets">Secrets, encryption and privacy</h3>
+        <p>The master key is the root of trust for the CA key, SQL passwords, LDAP/SMTP passwords, TOTP secrets, notification channel URLs and the archive signing key. It comes from <code>CONTROLD_MASTER_KEY</code> (base64 32 bytes) or is generated into the data directory: DPAPI-protected as <code>master.key.dpapi</code> on Windows, or a <code>0600</code> <code>master.key</code> elsewhere. Secrets are sealed with AES-256-GCM under the master key with context-specific AADs; secrets are never logged. The embedded SQLite database file is <strong>not encrypted as a whole</strong>: protect the data directory with OS permissions and host disk encryption. Backups include <code>master.key</code> when it is stored there, so the backup passphrase is the only barrier for such archives. Agent-side SQL passwords are stored as <code>SQL_PASSWORD_ENC</code> using <code>agent.key.secret</code> (0600 on Linux, restricted ACL on Windows); the password and key are never logged; delete original config files containing a plain password after install.</p>
+        <p>There is no product telemetry. The control plane contacts GitHub Releases at startup and hourly to fetch the signed update descriptor, and downloads an installer only when an admin applies an update. Other outbound connections go only to the SMTP, LDAP and notification/webhook endpoints you configure. Agents connect only to SQL Server and to the control plane.</p>
+        <div class="callout callout-danger">
+          <p class="callout-title">Privacy and safe reporting</p>
+          <p>Never paste admin tokens, API tokens, backup passphrases, SQL passwords, private keys, connection strings, SQL statement text or personal data into public issues, forum posts, chat messages or screenshots. Audit statements can embed literal values and personal data. Report security vulnerabilities privately following <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/SECURITY.md">SECURITY.md</a>; do not open public issues for them. Keep downloaded agent bundles and backup archives on protected storage, and redact logs and configuration before sharing.</p>
+        </div>
+
+        <h3 class="doc-subsection" id="security-transport">HTTPS, DNS, reverse proxy and transport security</h3>
+        <p>The HTTP API binds to <code>127.0.0.1:8080</code> by default. A non-loopback bind requires <code>--http-tls-cert</code> and <code>--http-tls-key</code>; the configuration refuses plaintext on a non-loopback address. HTTP TLS is 1.2+; HSTS is added over TLS (<code>max-age=31536000</code>). The API validates the <code>Host</code> header against loopback and <code>--http-hosts</code> to defend against DNS rebinding. Put a reverse proxy (for example nginx) in front for public names and pass <code>Host</code> through plus list the name in <code>--http-hosts</code>; keep <code>controld</code> on loopback HTTP behind the proxy. gRPC agent traffic is TLS 1.3 mTLS on port 9443 and must not be TLS-terminated by an HTTP proxy. LDAP and SMTP require TLS 1.2+; <code>insecure_skip_verify</code> (LDAP), SMTP TLS <code>none</code> and <code>SQL_TRUST_CERT</code> are explicit opt-outs that weaken transport security. <code>--http-tls-self-signed</code> is for testing/internal use. No Content-Security-Policy, X-Frame-Options or X-Content-Type-Options headers are currently set (see <a href="#limits-security">Limits</a>).</p>
+
+        <h3 class="doc-subsection" id="security-data">Data classification and admin audit trail</h3>
+        <p>Audit events (<code>statement</code>, reconstructed SQL, <code>raw</code>, principal, client host, object, database, application) are sensitive and may contain restricted literals. Statement text travels from the SQL Server audit file to the agent buffer (<code>audit-buffer.dat</code>, plaintext up to the configured cap, default 64 MiB), over mTLS to <code>audit_events</code>, to authenticated API/console sessions, and into backups. There is no field-level redaction or masking on this path. Retention defaults to 90 days (<code>retention_days</code>, <code>0</code> keeps forever); notification deliveries are kept 30 days; admin audit entries are kept 90 days and newest 10,000; archived days are kept until the operator removes them.</p>
+        <p>Admin-role <code>POST</code>/<code>PUT</code>/<code>PATCH</code>/<code>DELETE</code> requests under <code>/api/</code> are recorded in <code>admin_audit</code> with <code>at</code>, <code>actor</code> (<code>token de administrador</code>, session display name/username, or admin API token name), <code>method</code>, URL <code>path</code> only and final <code>status</code>; query strings, headers, bodies and secrets are never recorded. Inserts are fail-open (logged warning only) and the trail is a local SQLite table with no external tamper-evident sink; <code>GET /api/auth/audit?limit=&amp;before_id=</code> is admin-only. TOTP secrets and recovery-code hashes, session/token hashes, notification channel URLs and other secrets have concrete storage rules in <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/security/data-classification.md">data classification</a>.</p>
+      </section>
+
+      <section class="doc-section" id="operations">
+        <h2>Operations and troubleshooting</h2>
+        <p>This section covers configuration, upgrades, the desktop and terminal clients, the agent console and common failure modes. The repository <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/operations/config.md">configuration reference</a>, <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/operations/errors.md">error surfaces</a>, <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/operations/deploy-and-rollback.md">deploy and rollback</a> and runbooks are the full reference.</p>
+
+        <h3 class="doc-subsection" id="operations-config">Configuration: flags, environment and files</h3>
+        <p>Precedence: <code>controld</code> flags win over <code>CONTROLD_*</code> environment (flags win); <code>agent-bin</code> uses flags &gt; <code>SQLAUDIT_*</code> environment &gt; <code>agent.conf</code> &gt; defaults; the desktop console uses <code>--api</code> &gt; <code>SQLAUDIT_API</code> &gt; default; <code>sqlaudit-tui</code> uses flags &gt; environment &gt; saved profile.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="controld configuration">
+          <table>
+            <caption>Key <code>controld</code> flags and environment variables</caption>
+            <thead><tr><th scope="col">Flag / environment</th><th scope="col">Default</th><th scope="col">Meaning</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>--grpc-addr</code> / <code>CONTROLD_GRPC_ADDR</code></th><td><code>127.0.0.1:9443</code> (service install default <code>0.0.0.0:9443</code>)</td><td>Agent mTLS gRPC listen address.</td></tr>
+              <tr><th scope="row"><code>--http-addr</code> / <code>CONTROLD_HTTP_ADDR</code></th><td><code>127.0.0.1:8080</code></td><td>JSON API and web UI; non-loopback requires TLS.</td></tr>
+              <tr><th scope="row"><code>--http-tls-cert</code>, <code>--http-tls-key</code> / <code>CONTROLD_HTTP_TLS_*</code></th><td>unset</td><td>PEM certificate/key for HTTPS on the HTTP API; both required together. <code>install-service</code> also accepts <code>--http-tls-self-signed</code>.</td></tr>
+              <tr><th scope="row"><code>--http-hosts</code> / <code>CONTROLD_HTTP_HOSTS</code></th><td>unset</td><td>Comma-separated extra allowed <code>Host</code> header values; loopback always allowed.</td></tr>
+              <tr><th scope="row"><code>--db-path</code> / <code>CONTROLD_DB_PATH</code></th><td><code>controld.db</code>; service: <code>&lt;data-dir&gt;/controld.db</code></td><td>Embedded SQLite database file.</td></tr>
+              <tr><th scope="row"><code>--data-dir</code> / <code>CONTROLD_DATA_DIR</code></th><td><code>controld-data</code>; service: platform data dir</td><td>CA, server certificate/key, master key, admin token, backup staging, archive key/consult, report runs.</td></tr>
+              <tr><th scope="row"><code>--tls-cert</code>, <code>--tls-key</code>, <code>--tls-ca</code></th><td><code>&lt;data-dir&gt;/server.crt</code>, <code>server.key</code>, <code>ca.crt</code></td><td>gRPC server certificate/key and CA bundle agents must chain to.</td></tr>
+              <tr><th scope="row"><code>--agent-binary-dir</code> / <code>CONTROLD_AGENT_BINARY_DIR</code></th><td><code>&lt;data-dir&gt;/agent-bin</code></td><td>Agent binaries (<code>agent-bin</code>, <code>agent-bin.exe</code>) and Windows setup stub.</td></tr>
+              <tr><th scope="row"><code>--advertise-addr</code> / <code>CONTROLD_ADVERTISE_ADDR</code></th><td>derived from <code>--grpc-addr</code></td><td><code>https://host:port</code> endpoint agents dial.</td></tr>
+              <tr><th scope="row"><code>--admin-token-file</code> / <code>CONTROLD_ADMIN_TOKEN_FILE</code></th><td><code>&lt;data-dir&gt;/admin.token</code></td><td>Admin bearer token file; <code>CONTROLD_ADMIN_TOKEN</code> overrides it.</td></tr>
+              <tr><th scope="row"><code>--rules-interval</code> / <code>CONTROLD_RULES_INTERVAL</code></th><td><code>30s</code></td><td>Alarm rule evaluation interval.</td></tr>
+              <tr><th scope="row"><code>--retention-days</code> / <code>CONTROLD_RETENTION_DAYS</code></th><td><code>90</code></td><td>Hot audit events older than this are deleted; <code>0</code> keeps forever.</td></tr>
+              <tr><th scope="row"><code>--retention-interval</code> / <code>CONTROLD_RETENTION_INTERVAL</code></th><td><code>1h</code></td><td>How often retention/archive runs.</td></tr>
+              <tr><th scope="row"><code>--smtp-host</code>, <code>--smtp-port</code>, <code>--smtp-user</code>, <code>--smtp-password</code>, <code>--smtp-from</code>, <code>--smtp-tls</code> / <code>CONTROLD_SMTP_*</code></th><td>unset; port becomes 587 when SMTP is provided, TLS <code>starttls</code></td><td>Seed stored SMTP settings on first run; afterwards edit in Settings → SMTP. Password is never logged.</td></tr>
+              <tr><th scope="row"><code>--public-url</code> / <code>CONTROLD_PUBLIC_URL</code></th><td>unset</td><td>Console base URL added to notification links (incidents and health).</td></tr>
+              <tr><th scope="row"><code>--insecure</code></th><td><code>false</code></td><td>DEVELOPMENT ONLY: plaintext gRPC without mTLS or agent auth. No environment counterpart.</td></tr>
+              <tr><th scope="row"><code>CONTROLD_MASTER_KEY</code></th><td>unset; generated in data dir</td><td>Base64 32-byte master key protecting CA key and stored secrets (DPAPI on Windows by default).</td></tr>
+              <tr><th scope="row"><code>CONTROLD_ADMIN_TOKEN</code></th><td>unset</td><td>Admin bearer token, at least 32 characters; overrides the token file.</td></tr>
+              <tr><th scope="row"><code>CONTROLD_BACKUP_PASSPHRASE</code></th><td>unset</td><td>Passphrase (12–1024 chars) for scheduled and run-now backups; environment only, never stored/returned/logged.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Configuration is validated at startup: empty addresses, one-sided TLS flags, plaintext non-loopback HTTP, unparsable hosts, non-positive intervals, negative retention, invalid SMTP port/TLS, invalid public URL or advertise address reject the start. <code>controld install-service</code> has its own flags (<code>--install-dir</code>, <code>--data-dir</code>, <code>--http-addr</code>, <code>--http-tls-cert/key</code>, <code>--http-hosts</code>, <code>--grpc-addr</code>, <code>--agent-binary-dir</code>, <code>--advertise-addr</code>). The scheduled backup settings are stored in <code>backup.schedule</code>/<code>backup.state</code>; the platform time zone defaults to <code>America/Tegucigalpa</code>.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Agent configuration">
+          <table>
+            <caption>Key <code>agent.conf</code> settings (<code>SQLAUDIT_&lt;KEY&gt;</code> environment overrides; relative paths resolve against the config file directory)</caption>
+            <thead><tr><th scope="col">Key</th><th scope="col">Default</th><th scope="col">Meaning</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>CONTROLD_ADDR</code></th><td><code>https://127.0.0.1:50051</code></td><td>Control-plane gRPC endpoint; must start with <code>https://</code> (mTLS mandatory).</td></tr>
+              <tr><th scope="row"><code>INSTANCE_ID</code></th><td><code>mock-instance</code></td><td>Instance identity reported to controld; must match the certificate identity.</td></tr>
+              <tr><th scope="row"><code>TLS_CERT</code>, <code>TLS_KEY</code>, <code>TLS_CA</code></th><td><code>client.crt</code>, <code>client.key</code>, <code>ca.crt</code></td><td>Agent certificate, private key and CA bundle issued by the control plane.</td></tr>
+              <tr><th scope="row"><code>TLS_DOMAIN</code></th><td>unset</td><td>Server certificate SAN name to check; server host when unset.</td></tr>
+              <tr><th scope="row"><code>BUFFER_PATH</code>, <code>BUFFER_MAX_MB</code> / <code>--buffer-max-bytes</code></th><td><code>audit-buffer.dat</code>, 64 MiB</td><td>Durable FIFO buffer of unreported events; flag/env byte cap wins over MiB key.</td></tr>
+              <tr><th scope="row"><code>SOURCE</code></th><td><code>mock</code></td><td><code>mock</code> or <code>sqlserver</code>.</td></tr>
+              <tr><th scope="row"><code>SQL_HOST</code>, <code>SQL_PORT</code>, <code>SQL_AUTH</code>, <code>SQL_USER</code>, <code>SQL_PASSWORD</code>/<code>SQL_PASSWORD_ENC</code>, <code>SQL_TRUST_CERT</code></th><td><code>localhost</code>, <code>1433</code>, <code>windows</code>, unset, unset, <code>false</code></td><td>SQL Server connection; named instance requires explicit port; <code>windows</code> auth is Windows-only; <code>--sql-conn</code>/<code>SQLAUDIT_SQL_CONN</code> overrides direct settings; <code>SQL_PASSWORD_ENC</code> wins over plain password.</td></tr>
+              <tr><th scope="row"><code>AUDIT_PATH</code></th><td>unset</td><td><code>fn_get_audit_file</code> pattern, required for <code>SOURCE=sqlserver</code> (Windows or POSIX path as SQL Server sees it).</td></tr>
+              <tr><th scope="row"><code>POLL_SECONDS</code>, <code>START_FROM</code>, <code>CATEGORIES</code></th><td><code>5</code>, <code>now</code>, empty (all)</td><td>Poll interval; <code>now</code> or <code>beginning</code>; comma-separated <code>login,ddl,dml,permission,admin</code> (empty flag clears file value).</td></tr>
+              <tr><th scope="row"><code>LANGUAGE</code></th><td>Spanish default</td><td>Agent console/service messages <code>es</code>/<code>en</code> (also <code>--lang</code> and <code>SQLAUDIT_LANG</code>).</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Invocation-only agent flags: <code>--config &lt;file&gt;</code>/<code>SQLAUDIT_CONFIG</code>, <code>--check</code>, <code>--peek &lt;n&gt;</code>, <code>--version</code>, <code>-h</code>, and subcommands <code>service</code>, <code>install</code>, <code>uninstall</code>, <code>status</code>, <code>console</code>, <code>check</code>, <code>discover</code>, <code>config show|set|set-password</code>. See the <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/operations/config.md">configuration reference</a> for every row and default.</p>
+
+        <h3 class="doc-subsection" id="operations-upgrades">Upgrades, rollback and startup migrations</h3>
+        <p>Before upgrading, take an encrypted backup (<a href="#backups">Backups</a>) and keep it off-host. Update the server and both consoles together; the Windows platform installer replaces its bundled consoles, while the web console is embedded in <code>controld</code>. On Linux, apply a staged host tarball with the same <code>install-service</code> flags (or download and verify the release tarball) and verify with <code>sudo controld status</code> and <code>GET /api/update</code>. <code>POST /api/update/apply</code> (admin) stages and verifies the installer/tarball against the signed <code>latest.json</code>; on Windows it launches the installer quietly, on other hosts it returns <code>staged_path</code> and never replaces its own binary. The staging directory keeps the verified installer for manual rollback.</p>
+        <p>Migrations run before the server listens and have no down path: an interrupted migration rolls back and restarts on next start. The first start after an upgrade can build large indexes (for example <code>0027</code> over all events) and delay API readiness while the service appears running; agents buffer on disk up to their cap (64 MiB default). Do not kill the process; ensure free disk space. Backup first because a rollback to an older binary may not read a migrated database; restoring the pre-upgrade backup is the supported recovery. Recent versions: 0.1.69 made grouped reads use a bounded recent window (up to 20,000 events per page) with <code>scan_capped</code>, migration <code>0049</code> indexes, and 20-second desktop audit-log timeout; 0.1.68 removed duplicated SQL in event detail. The Spanish <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/CHANGELOG.md">CHANGELOG</a> documents every release.</p>
+
+        <h3 class="doc-subsection" id="operations-desktop">Desktop console</h3>
+        <p><code>sql-audit-desktop</code> is the native GPUI console over the same HTTP API, installed by the Windows platform installer. It has feature parity across views (Panel, Audit log, Instances, Databases, Agents, Agent logs, Alarms, Noise/Exclusions, Settings, Reports, Timeline, Integrity), the Ctrl/Cmd+K command palette, keyboard navigation and a theme toggle (<kbd>F2</kbd>). The Spanish labels used in this documentation (for example <code>Integridad</code>, <code>Copia de seguridad</code>, <code>Ajustes</code>) are the desktop UI labels.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Desktop console flags">
+          <table>
+            <caption>Desktop connection settings</caption>
+            <thead><tr><th scope="col">Setting</th><th scope="col">Default / precedence</th><th scope="col">Meaning</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>--api &lt;url&gt;</code> / <code>--api=&lt;url&gt;</code> or <code>SQLAUDIT_API</code></th><td><code>http://127.0.0.1:8080</code></td><td>Control-plane API base URL; trailing slash trimmed; flag wins over env.</td></tr>
+              <tr><th scope="row"><code>--token</code> / <code>SQLAUDIT_TOKEN</code></th><td>unset</td><td>Bearer token directly.</td></tr>
+              <tr><th scope="row"><code>--token-file</code> / <code>SQLAUDIT_TOKEN_FILE</code></th><td><code>controld-data/admin.token</code>, then platform install paths</td><td>File holding the admin token; resolution order: <code>--token</code> &gt; <code>SQLAUDIT_TOKEN</code> &gt; <code>--token-file</code> &gt; <code>SQLAUDIT_TOKEN_FILE</code> &gt; default paths.</td></tr>
+              <tr><th scope="row"><code>--ca-cert</code> / <code>SQLAUDIT_CA_CERT</code></th><td>unset</td><td>Extra CA bundle for an HTTPS API certificate not trusted by the system.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <pre tabindex="0"><code>.\sql-audit-desktop.exe --api https://audit.example.com:8443 --token-file "C:\ProgramData\SQL Audit Platform\platform\admin.token" --ca-cert "C:\ProgramData\SQL Audit Platform\platform\http-ca.pem"</code></pre>
+        <p>Directory session tokens are kept in memory only (never written to disk). Keys: <kbd>1</kbd>–<kbd>9</kbd> switch to the first nine views in sidebar order (Panel, Audit log, Instances, Databases, Agents, Agent logs, Alarms, Noise/Exclusions, Settings); Reports, Timeline and Integrity open from the sidebar. <kbd>j</kbd>/<kbd>k</kbd> or arrows move selection, <kbd>Enter</kbd> toggles event details or drills into the audit log from Instances/Databases, <kbd>Esc</kbd> clears filters, <kbd>r</kbd> refreshes, <kbd>q</kbd> quits. In Integrity: <kbd>i</kbd> instance, <kbd>s</kbd> seal, <kbd>e</kbd> export, <kbd>v</kbd> verify, <kbd>r</kbd> refresh, <kbd>j</kbd>/<kbd>k</kbd> rows, <kbd>F2</kbd> theme. There is no Linux desktop package yet; build the crate from source with <code>make desktop-build</code>/<code>make desktop-run</code> if needed.</p>
+
+        <h3 class="doc-subsection" id="operations-tui">Terminal UI (<code>sqlaudit-tui</code>)</h3>
+        <p><code>sqlaudit-tui</code> is a keyboard-only, full-screen, read-only terminal client for servers reached over SSH or Windows Server Core. Screens: Panel, Audit log, Alarmas, Agentes and agent logs opened from Agentes; ES/EN; minimum 80×24; <code>NO_COLOR</code> disables colors. On Windows it ships with the platform installer (next to <code>sql-audit-desktop.exe</code>), adds a Start Menu entry and installs into <code>%ProgramFiles%\SQL Audit Platform\bin</code> (appended to machine <code>Path</code>); on Linux build it from source: <code>cd desktop &amp;&amp; cargo build --release --bin sqlaudit-tui</code>.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="TUI flags">
+          <table>
+            <caption><code>sqlaudit-tui</code> connection flags</caption>
+            <thead><tr><th scope="col">Flag / environment</th><th scope="col">Meaning</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>--url &lt;URL&gt;</code> / <code>SQLAUDIT_URL</code></th><td>Control-plane API base URL, for example <code>https://cp:8443</code>.</td></tr>
+              <tr><th scope="row"><code>--token-file &lt;path&gt;</code> / <code>SQLAUDIT_TOKEN_FILE</code></th><td>File holding the administrator token.</td></tr>
+              <tr><th scope="row"><code>--insecure</code></th><td>Accept an invalid TLS certificate (tests only; never the production answer).</td></tr>
+              <tr><th scope="row"><code>--view &lt;view&gt;</code> / <code>--incident &lt;id&gt;</code></th><td>First screen (<code>panel</code>, <code>audit</code>, <code>alarms</code>, <code>agents</code>) / open audit log on an incident.</td></tr>
+              <tr><th scope="row"><code>--lang es|en</code> / <code>SQLAUDIT_LANG</code></th><td>Interface language: <code>es</code> default or <code>en</code>; invalid falls back to <code>es</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <pre tabindex="0"><code>sqlaudit-tui --url https://cp:8443 --token-file /run/secrets/admin.token --lang en
+sqlaudit-tui --check-config --url https://cp:8443 --token-file /run/secrets/admin.token
+sqlaudit-tui --print-config</code></pre>
+        <p>Precedence is flags &gt; environment &gt; saved profile. The profile is <code>~/.config/sql-audit/tui.conf</code> (Linux/macOS, owner-only) or <code>%APPDATA%\SQL Audit Platform\tui.conf</code> (Windows), <code>key=value</code> lines for <code>url</code>, <code>token</code> and <code>lang</code>; it holds the token in clear text, so protect it. Automation flags never open the terminal: <code>--help</code>, <code>--version</code>, <code>--print-config</code>, <code>--check-config</code> (prints <code>ok: plano de control &lt;version&gt;</code> or <code>error: &lt;message&gt;</code>; exit 0/1). Global keys: <kbd>1</kbd>–<kbd>4</kbd> screens, <kbd>Tab</kbd>/<kbd>Shift+Tab</kbd> focus, <kbd>j</kbd>/<kbd>k</kbd> or arrows, <kbd>Enter</kbd> detail, <kbd>/</kbd> filter, <kbd>Esc</kbd> close, <kbd>r</kbd> refresh, <kbd>L</kbd> switch ES/EN, <kbd>?</kbd> help, <kbd>q</kbd> quit. In the audit log <kbd>c</kbd> copies JSON with OSC52, <kbd>o</kbd> opens the filtered view in a browser, <kbd>n</kbd>/<kbd>p</kbd> page. Stage 1 is read-only: alarm actions are disabled until a later stage. Common fixes: wrong/expired admin token → update token file/profile; connection error → check URL, service and firewall; TLS error → install the control-plane CA (use <code>--insecure</code> only for tests); small terminal → resize to 80×24; garbled colors → <code>NO_COLOR=1</code> and UTF-8. See the <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/operations/tui-panel.md">TUI panel docs</a>.</p>
+
+        <h3 class="doc-subsection" id="operations-agent-console">Agent console and automation subcommands</h3>
+        <p><code>sqlaudit-agent console</code> (or <code>agent-bin console</code>) is a full-screen keyboard UI to manage the agent on Linux and Windows, including Server Core. It needs administrator/root for writes; read-only screens work with file/log read access. With several instances on a host, name one with <code>sqlaudit-agent --instance &lt;id&gt; console</code>; otherwise it lists them. Wrapper commands on Windows: <code>%ProgramFiles%\SQL Audit Platform\bin\sqlaudit-agent.exe</code> (elevated, Start Menu entry “SQL Audit - Consola del agente”); on Linux: <code>/usr/bin/sqlaudit-agent</code> run with <code>sudo</code>. On Linux never run <code>sudo &lt;instance dir&gt;/agent-bin</code>; the wrapper works on verified copies and refuses to run the service pipeline directly.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Agent console screens">
+          <table>
+            <caption>Agent console screens</caption>
+            <thead><tr><th scope="col">Screen</th><th scope="col">What it does</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Estado</th><td>Service state, agent version, last heartbeat and local checks (config valid, TLS files, password key, source, service running) with no network.</td></tr>
+              <tr><th scope="row">Configuración</th><td>Edits <code>agent.conf</code> fields validated with agent rules; <code>INSTANCE_ID</code> read-only; password hidden and stored as <code>SQL_PASSWORD_ENC</code> with host key; <kbd>s</kbd> saves, preserving comments and order, <kbd>r</kbd> reloads.</td></tr>
+              <tr><th scope="row">Conexión</th><td>Runs the <code>--check</code> diagnostics (SQL login, audit path, control-plane mTLS) and streams results.</td></tr>
+              <tr><th scope="row">Rutas de auditoría</th><td>Discovers SQL Server audits, lets you tick file audits and writes <code>AUDIT_PATH</code>.</td></tr>
+              <tr><th scope="row">Instalar/Desinstalar</th><td>Install, update, uninstall, or uninstall keeping buffer/cursor, with confirmation and streamed output.</td></tr>
+              <tr><th scope="row">Logs</th><td>Tails <code>journalctl -u &lt;unit&gt;</code> (Linux) or <code>&lt;install dir&gt;\logs\agent.log</code> (Windows) with case-insensitive filter.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Non-interactive subcommands: <code>agent-bin status [--instance &lt;id&gt;]</code>; <code>agent-bin check</code>; <code>agent-bin discover</code> (JSON audits); <code>agent-bin config show</code> (masks secrets); <code>agent-bin config set KEY=VALUE</code> (validates, refuses <code>INSTANCE_ID</code> and password keys, needs root/admin); <code>agent-bin config set-password</code> (no echo or one stdin line, stores <code>SQL_PASSWORD_ENC</code>); <code>agent-bin install --answers &lt;file&gt; [--install-dir &lt;dir&gt;] [--skip-check]</code>; <code>agent-bin install|uninstall|status</code>. Language precedence: <code>--lang</code> &gt; <code>SQLAUDIT_LANG</code> &gt; <code>LANGUAGE</code> in <code>agent.conf</code> &gt; Spanish. Restart the service after config changes (<code>sudo systemctl restart sqlaudit-agent-&lt;suffix&gt;</code> or Windows <code>Restart-Service 'SqlAuditAgent$&lt;suffix&gt;'</code>). Delete answers files after install if they contain a plain password. See the <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/operations/agent-console.md">agent console docs</a>.</p>
+
+        <h3 class="doc-subsection" id="operations-troubleshooting">Troubleshooting</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Troubleshooting">
+          <table>
+            <caption>Common symptoms, causes and fixes</caption>
+            <thead><tr><th scope="col">Symptom</th><th scope="col">Cause / fix</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>401 unauthorized</code>; desktop shows “No autorizado…”</th><td>Missing, wrong or expired token; API token revoked/expired; session expired. Pass <code>--token-file</code>/<code>--token</code> or place <code>admin.token</code> where the desktop looks; check <code>admin.token</code> or <code>CONTROLD_ADMIN_TOKEN</code>.</td></tr>
+              <tr><th scope="row"><code>403 forbidden</code></th><td>Role policy (viewer writing or reading admin-only endpoints such as bundles/installers/backups/tokens/settings). Use an admin session/token.</td></tr>
+              <tr><th scope="row"><code>503 directory login is not configured</code> / <code>502 directory unavailable</code></th><td>Enable and save LDAP settings; check URL/TLS/certificate (use <code>POST /api/settings/ldap/test</code>), bind account and network/DNS. <code>ldap://</code> without StartTLS is rejected.</td></tr>
+              <tr><th scope="row"><code>429 too many failed login attempts</code></th><td>Username or client IP locked after 5/20 failures; wait for <code>Retry-After</code> (lockouts start at 5 minutes, double to 30).</td></tr>
+              <tr><th scope="row"><code>mfa_required</code> / <code>mfa_invalid</code></th><td>Enter the 6-digit TOTP or an unused recovery code. A lost device with no codes needs local <code>controld mfa-reset --username &lt;user&gt;</code>. Admin/API tokens cannot use MFA endpoints.</td></tr>
+              <tr><th scope="row">No connection / “No se pudo conectar” / TUI error</th><td>Check service is running, URL/port and firewall; run <code>sqlaudit-tui --check-config</code> or <code>agent-bin --check</code>; verify TLS certificate (install the CA; do not use <code>--insecure</code> in production); remember <code>--http-hosts</code> for non-loopback names.</td></tr>
+              <tr><th scope="row"><code>controld address must start with https://</code></th><td><code>CONTROLD_ADDR</code> in agent config must be <code>https://</code>; plaintext is not allowed for agents.</td></tr>
+              <tr><th scope="row"><code>refusing to serve the admin API in plaintext on a non-loopback address</code></th><td>Provide <code>--http-tls-cert</code>/<code>--http-tls-key</code>, use <code>--http-tls-self-signed</code> for testing, or bind loopback behind a reverse proxy.</td></tr>
+              <tr><th scope="row"><code>403 host not allowed</code></th><td>Add the public host name/IP to <code>--http-hosts</code> (loopback is always allowed).</td></tr>
+              <tr><th scope="row">Agent offline / service not starting</th><td>Check service state/logs (<code>journalctl -u sqlaudit-agent-&lt;suffix&gt;</code>, Windows <code>&lt;install dir&gt;\logs\agent.log</code>). Install/scripts require the service to stay active ~4 s; a failed config check leaves the old install untouched. On Linux only one agent runs per data dir. For a service installed by an old script without <code>service</code> subcommand, run a fresh bundle's <code>install-windows.ps1</code>.</td></tr>
+              <tr><th scope="row">Audit disabled/stopped/read error, drift, coverage warnings</th><td>Check SQL Server audit state and audit files; <code>agent-permissions</code>/<code>server-spec</code> scripts; log visibility (<code>VIEW DEFINITION</code>); SQL permissions; disk space. Re-apply <code>server-spec</code> if <code>audit_script_outdated</code> reports missing password/permission groups. Coverage warnings mean the agent lag is consuming the estimated file-retention window.</td></tr>
+              <tr><th scope="row"><code>exclusions_degraded</code></th><td>SQL Server rejected some exclusion rules; agent retries with fewer rules and reports the cause and retry time. Simplify/problematic patterns; full set retries after 10→60 minutes or immediately after rule change/restart.</td></tr>
+              <tr><th scope="row">Grouped list shows a “recent window” notice (<code>scan_capped</code>)</th><td>The grouped request hit the bounded 5,000–20,000 event scan window. Narrow filters/time range or use flat view; older groups outside the window may be omitted. Not an error; total reflects the scanned window.</td></tr>
+              <tr><th scope="row">Backup errors: <code>backup passphrase is not configured</code>, <code>a backup is already running</code>, <code>failed to create backup</code></th><td>Set <code>CONTROLD_BACKUP_PASSPHRASE</code> on the service environment and restart; wait for the running backup; check disk space, destination permissions, CA/master key files and <code>last_error</code> in <code>GET /api/backup-schedule</code>. On Linux add the destination to <code>ReadWritePaths</code>.</td></tr>
+              <tr><th scope="row"><code>wrong passphrase or corrupted backup</code> / <code>backup entry … sha256 mismatch</code></th><td>Wrong passphrase or modified/truncated archive. Use the original passphrase (unrecoverable if lost); take a new backup. Restore needs <code>--force</code> if <code>controld.db</code> exists; stop the service first.</td></tr>
+              <tr><th scope="row"><code>cannot decrypt CA key: wrong master key or corrupted key file</code></th><td>Restored database/CA does not match the available master key; restore the matching archive or supply the original <code>CONTROLD_MASTER_KEY</code>.</td></tr>
+              <tr><th scope="row">Agent update does not run / <code>update_blocked</code></th><td>Agent could not verify its service manager will restart it (<code>not_a_service</code>, <code>recovery_not_configured</code>, <code>recovery_unverified</code>). Run the agent as a service with restart recovery; a self-update rolls back after three failed starts or 10 minutes without a heartbeat. See <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/operations/update-troubleshooting.md">update troubleshooting</a>.</td></tr>
+              <tr><th scope="row">Archive day failed / notifications failed</th><td>Archive: restore the day’s <code>.jsonl.gz</code>, <code>.manifest.json</code>, <code>.manifest.sig</code> to the same folder and run <code>POST /api/archive/days/{day}/verify</code>; nothing is deleted while failed. Notifications: filter delivery history by status/source to see the safe category (configuration, network, timeout, http_4xx/5xx, smtp_*); check SMTP/channel config and test the channel.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Full error text, exit codes and HTTP messages are catalogued in the <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/operations/errors.md">error surfaces reference</a>.</p>
+      </section>
+
+      <section class="doc-section" id="api">
+        <h2>HTTP and gRPC API</h2>
+        <p>The control plane exposes a JSON HTTP API under <code>/api/</code> and serves the embedded web UI at <code>/</code>. Agents use the mTLS gRPC <code>audit.v1.AuditService</code>. The full route tables and field contracts are in <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/api/http.md">docs/api/http.md</a> and <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/api/grpc-audit.md">docs/api/grpc-audit.md</a>.</p>
+
+        <h3 class="doc-subsection" id="api-http">HTTP API summary</h3>
+        <p>Authentication is <code>Authorization: Bearer &lt;token&gt;</code> (admin token, scoped API token or directory session). Errors are always <code>{"error":"&lt;message&gt;"}</code> with JSON content type; wrong methods return <code>405</code> with <code>Allow</code>; wrong content type <code>415</code>; malformed/invalid bodies <code>400</code> (unknown JSON fields rejected, 64 KiB body cap); conflicts <code>409</code>; auth <code>401</code>; policy <code>403</code>. Host validation rejects unknown Host with <code>403 host not allowed</code>; HSTS is sent over TLS. Static UI assets under <code>/</code> skip authentication; unknown <code>/api</code> paths return 404 after authentication. Admin mutations are recorded in the admin audit trail (path only).</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="HTTP API route areas">
+          <table>
+            <caption>Route areas (see docs/api/http.md for every method and parameter)</caption>
+            <thead><tr><th scope="col">Area</th><th scope="col">Representative routes</th><th scope="col">Access</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Auth and session</th><td><code>POST /api/auth/login</code>, <code>GET /api/auth/me</code>, <code>POST /api/auth/logout</code>, <code>/api/auth/mfa*</code>, <code>/api/auth/tokens*</code>, <code>/api/auth/sessions*</code>, <code>/api/auth/audit</code></td><td>Login public; MFA any directory session; tokens/sessions/audit admin.</td></tr>
+              <tr><th scope="row">Events and timeline</th><td><code>GET /api/events</code>, <code>GET /api/events/{id}</code>, <code>GET /api/timeline</code>, <code>GET /api/databases</code>, <code>GET /api/exclusions*</code>, <code>GET/PUT /api/row-counts</code>, <code>GET /api/row-counts/script</code></td><td>Read-only GET for reader; writes admin.</td></tr>
+              <tr><th scope="row">Evidence and logs</th><td><code>GET /api/evidence</code>, <code>GET /api/logs</code></td><td>Read-only (viewer allowed).</td></tr>
+              <tr><th scope="row">Overview and dashboard</th><td><code>GET /api/overview</code>, <code>GET /api/dashboard</code>, <code>GET /api/session</code></td><td>Read-only.</td></tr>
+              <tr><th scope="row">Alarms and incidents</th><td><code>/api/alarm-rules*</code>, <code>/api/alarm-rules/preview</code>, <code>/api/incidents*</code>, <code>/api/alarm-templates*</code>, <code>/api/maintenance-windows*</code></td><td>GET viewer; POST/PUT/PATCH/DELETE admin; notes admin.</td></tr>
+              <tr><th scope="row">Instances, agents, update</th><td><code>/api/instances*</code> (scripts, agent-bundle, agent-installer, certificates, revoke), <code>/api/agents*</code> (orders, update), <code>/api/update*</code> (check, installer, apply)</td><td>Reads per policy; bundles/installers/revoke/update admin; scripts list viewer, generated script admin.</td></tr>
+              <tr><th scope="row">Inventory and baseline</th><td><code>/api/inventories/databases</code>, <code>/api/inventories/tables</code>, <code>/api/followed-tables*</code>, <code>/api/baseline*</code></td><td>GET viewer; writes admin.</td></tr>
+              <tr><th scope="row">Settings and archive</th><td><code>/api/settings/timezone</code>, <code>/api/timezones</code>, <code>/api/settings/archive*</code>, <code>/api/settings/smtp*</code>, <code>/api/settings/health</code>, <code>/api/settings/ldap*</code>, <code>/api/archive/*</code></td><td>Admin (timezone GET/timezones viewer).</td></tr>
+              <tr><th scope="row">Notifications</th><td><code>/api/notification-channels*</code>, <code>/api/notification-deliveries</code></td><td>Admin.</td></tr>
+              <tr><th scope="row">Storage and backup</th><td><code>GET/PATCH /api/storage</code>, <code>POST /api/backup</code>, <code>/api/backup-schedule</code>, <code>GET /api/backups</code>, <code>POST /api/backups/run</code></td><td>Storage GET viewer/PATCH admin; backup admin.</td></tr>
+              <tr><th scope="row">Integrity</th><td><code>/api/integrity/reconciliation</code>, <code>/api/integrity/seals</code>, <code>/api/integrity/verify</code>, <code>POST /api/integrity/seal</code></td><td>GET viewer; seal admin.</td></tr>
+              <tr><th scope="row">Reports</th><td><code>/api/reports/principal|instance|risk|export</code>, <code>/api/reports/decisions*</code>, <code>/api/report-schedules*</code></td><td>GET viewer; decisions/schedules admin; latest file viewer.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Common conventions: lists use <code>limit</code>/<code>offset</code> as documented per route (events default 50, max 500); timestamps are UTC RFC3339 unless a display time zone is named; <code>GET /api/events</code> filters include <code>q</code>, <code>statement_q</code>, <code>label</code>, <code>category</code>, <code>action</code>, <code>instance</code>, <code>database</code>, <code>principal</code>, <code>client_host</code>, <code>object</code>, <code>outcome</code>, <code>from</code>, <code>to</code>, <code>include_batches</code>, <code>grouped=1</code>.</p>
+
+        <h3 class="doc-subsection" id="api-grouped">Grouped audit list contract</h3>
+        <p><code>GET /api/events?grouped=1</code> returns logical groups newest matched occurrence first, with the same filter parameters as the flat listing. Each item carries a stable group id, role (<code>parent</code>/<code>standalone</code>), parent id when relevant, link state, child count and parent/child SQL summaries; paging pages groups, never splitting a group. Split statement runs collapse into one row with joined SQL and incomplete warnings; linked access events appear as expandable children under a <code>BATCH_COMPLETED</code>/<code>RPC_COMPLETED</code> parent; <code>ambiguous</code>/<code>missing</code> links remain standalone. The response includes <code>scan_capped</code> and, when capped, <code>total</code> reflects the scanned window. <code>GET /api/events/{id}</code> adds <code>split_part</code>, <code>joined_statement</code>, bounded <code>parts</code> with UTF-8 byte offsets/lengths, missing/incomplete warnings and <code>group</code> context. The plain listing without <code>grouped=1</code> remains the flat event contract. Archive consult supports the same grouped contract over verified archived days.</p>
+
+        <h3 class="doc-subsection" id="api-grpc">gRPC audit API</h3>
+        <p>The contract is <code>proto/audit/v1/audit.proto</code> (<code>audit.v1.AuditService</code>), served with mutual TLS and TLS 1.3 on <code>--grpc-addr</code>. Messages are limited to 4 MiB; the agent keeps batches under that budget (up to 100 events per <code>ReportEvents</code> stream). Every request carries the client certificate identity; RPCs naming an instance require the claimed <code>instance_id</code> to equal it.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="gRPC methods">
+          <table>
+            <caption>gRPC methods</caption>
+            <thead><tr><th scope="col">RPC</th><th scope="col">Direction</th><th scope="col">Purpose</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>ReportEvents</code></th><td>client-streaming</td><td>Stream normalized audit events; returns accepted/duplicate/rejected summary and acknowledges the batch.</td></tr>
+              <tr><th scope="row"><code>ReportInventory</code></th><td>client-streaming</td><td>Stream a database/table/column/classification snapshot; replaces stored snapshot only when the final batch is complete.</td></tr>
+              <tr><th scope="row"><code>ReportBaseline</code></th><td>client-streaming</td><td>Stream the baseline snapshot sections; replaces baseline and records diffs only on a complete valid stream.</td></tr>
+              <tr><th scope="row"><code>FetchConfig</code></th><td>unary</td><td>Fetch exclusion rules and config refresh interval for the agent.</td></tr>
+              <tr><th scope="row"><code>Heartbeat</code></th><td>unary</td><td>Liveness, agent version, audit health, coverage facts, delivered file counts, spec state and baseline/update signals; returns pending orders/update target.</td></tr>
+              <tr><th scope="row"><code>RenewCertificate</code></th><td>unary</td><td>Renew the agent client certificate from a locally generated key and CSR.</td></tr>
+              <tr><th scope="row"><code>GetAgentUpdateInfo</code> / <code>DownloadAgentUpdate</code></th><td>unary / server-streaming</td><td>Discover a servable agent binary and download its verified update.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Shared gRPC errors: <code>Unauthenticated client certificate required</code>, <code>Unauthenticated invalid client certificate identity</code>, <code>PermissionDenied client certificate revoked</code>, <code>Internal certificate status check failed</code>, <code>PermissionDenied instance id does not match client certificate identity</code>. Certificate issuance is recorded in the registry; renewals are limited to once per identity per 24 hours and never clear a revocation. The proto module uses <code>buf</code> lint/breaking checks.</p>
+
+        <h3 class="doc-subsection" id="api-cli">CLI reference</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="CLI commands">
+          <table>
+            <caption><code>controld</code> and <code>agent-bin</code> commands</caption>
+            <thead><tr><th scope="col">Command</th><th scope="col">Purpose</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>controld install-service [flags]</code></th><td>Install or upgrade the Windows service / Linux hardened systemd unit and wait for the API to answer 401/200.</td></tr>
+              <tr><th scope="row"><code>controld status</code></th><td>Print service state, probe <code>GET /api/session</code> and print the admin token file path (not the token); non-zero if neither runs nor answers.</td></tr>
+              <tr><th scope="row"><code>controld uninstall-service [--keep-data]</code></th><td>Stop and delete the owned service/unit and firewall rule; remove data dir unless <code>--keep-data</code>.</td></tr>
+              <tr><th scope="row"><code>controld service</code></th><td>Service-manager entry point (Windows SCM; foreground under systemd).</td></tr>
+              <tr><th scope="row"><code>controld mfa-reset --username &lt;user&gt; [--data-dir &lt;dir&gt;] [--db-path &lt;file&gt;]</code></th><td>Delete a directory user's MFA enrollment locally, idempotently, without the master key; never creates a missing database.</td></tr>
+              <tr><th scope="row"><code>controld restore-backup &lt;file&gt; --data-dir &lt;dir&gt; [--force] [--passphrase-file &lt;file&gt;]</code></th><td>Decrypt/verify and restore a v1/v2 <code>.sqlbackup</code> or legacy ZIP; moves the previous data dir aside; prints next steps.</td></tr>
+              <tr><th scope="row"><code>controld verify-evidence &lt;zip&gt; --public-key &lt;pem&gt;</code></th><td>Offline verification of a signed evidence package; prints <code>evidence ok: …</code> or <code>FAIL: …</code>; exit 0/non-zero.</td></tr>
+              <tr><th scope="row"><code>controld verify-archive &lt;dir&gt; --public-key &lt;pem&gt;</code></th><td>Offline verification of every cold-archive day/late segment manifest, signature, hash and row count.</td></tr>
+              <tr><th scope="row"><code>controld issue-agent --instance-id &lt;id&gt; --out &lt;dir&gt;</code></th><td>Write an agent bundle for an existing instance (alternative to the API download).</td></tr>
+              <tr><th scope="row"><code>agent-bin --config &lt;file&gt; --check</code> / <code>--peek &lt;n&gt;</code></th><td>Diagnose SQL Server, audit path and control-plane mTLS; print next mapped events read-only.</td></tr>
+              <tr><th scope="row"><code>agent-bin install --config &lt;file&gt; [--skip-check]</code>, <code>status</code>, <code>uninstall</code></th><td>Install/update/status/uninstall the per-instance agent service (admin/root required for writes).</td></tr>
+              <tr><th scope="row"><code>sqlaudit-tui</code> / <code>sqlaudit-agent console</code></th><td>Read-only console panel and agent management UI (see <a href="#operations-tui">TUI</a> and <a href="#operations-agent-console">agent console</a>).</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <pre tabindex="0"><code>controld verify-evidence evidence.zip --public-key archive-public.pem
+controld verify-archive /mnt/archive-copy --public-key archive-public.pem
+controld restore-backup sqlaudit-backup-20260101-020000.sqlbackup --data-dir /var/lib/sql-audit-platform/platform --force --passphrase-file /root/backup.pass</code></pre>
+      </section>
+
+      <section class="doc-section" id="limits">
+        <h2>Limits and honest boundaries</h2>
+        <p>These are current, documented constraints and residual risks; they are not bugs to hide. The repository <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/security/threat-model.md">threat model</a> and feature docs carry the per-item evidence.</p>
+
+        <h3 class="doc-subsection" id="limits-audit">Audit, grouping and reporting limits</h3>
+        <ul>
+          <li><strong>SQL Server only in v1.</strong> The agent reads SQL Server Audit files; other database engines are not supported. SQL Server Audit must be enabled and the generated scripts target SQL Server 2016+.</li>
+          <li><strong>Grouping heuristics.</strong> SQL Server emits one row per audited action and per batch/RPC when batch auditing is enabled, not per subquery. Grouping is computed at read time from <code>connection_id</code>, database, batch window and statement tie-break; <code>session_id</code> and time alone never group rows. Ambiguous or missing links stay standalone and never merge. Legacy split rows without <code>sequence_group_id</code> use a conservative fallback.</li>
+          <li><strong>Bounded scan window.</strong> Grouped reads scan a recent window of 5,000–20,000 matching events (newest first) plus bounded batch context (per instance/database, up to 24 h lookahead). When capped, <code>scan_capped</code> is true and older groups beyond the window may be omitted; <code>total</code> reflects the scanned window and there are no fake next pages. Use filters/ranges or flat view for older data.</li>
+          <li><strong>SQL reconstruction bound.</strong> Stored <code>statement</code> is capped (12,000 UTF-8 bytes on normalization) with full raw values retained; detail reconstructs at most 64 parts / 256 KiB. Long SQL is shown in bounded scroll areas; copy SQL is available.</li>
+          <li><strong>Row counts are opt-in and noisy.</strong> They require <code>BATCH_COMPLETED_GROUP</code> per database and <code>dml</code> plus <code>admin</code> categories; the DBA must run the generated script and disabling does not remove the SQL group. Counts belong to a batch/RPC, not one statement/table; <code>massread</code> appears only after counts are observed.</li>
+          <li><strong>Alarm timing and coverage.</strong> Rules evaluate every 30 s by default; events arriving later than event time + window − evaluation interval do not alert (reports still count them). Resolved incidents cover their events so those never re-alert; no escalation/reminder exists. Catalog coverage compares configured categories, not actual SQL Server specs (drift health covers actual specs). Some templates have audit caveats (failed statements may be audited <code>success=true</code>; statement matching is heuristic).</li>
+          <li><strong>Baseline/first-seen bounds.</strong> Baseline history keeps latest 5,000 changes per instance and up to 90 days; first-seen keeps at most 100,000 pairs per rule and learning scans in 5,000-event steps; SQL Server / Windows / version coverage has documented gaps. TUI is read-only stage 1.</li>
+          <li><strong>Cold archive.</strong> Archive files are plain gzip with signatures, not encrypted; consult sessions are limited to 31 days, 3 concurrent sessions, 1,000,000 events, 30-minute idle; archive days remain until operator cleanup.</li>
+        </ul>
+
+        <h3 class="doc-subsection" id="limits-security">Security and access limits</h3>
+        <ul>
+          <li><strong>SQLite is not encrypted as a whole.</strong> Individual secrets are sealed with the master key, but the database file, <code>-wal</code>/<code>-shm</code> and logs rely on OS/data-directory permissions and disk encryption. Agent buffers are plaintext up to 64 MiB.</li>
+          <li><strong>No OIDC/SSO and no password policy.</strong> The directory owns passwords; roles are only <code>admin</code> and <code>viewer</code>. There is no per-instance or per-database authorization: both roles read all stored data.</li>
+          <li><strong>MFA is optional and directory-only.</strong> The break-glass admin token and scoped API tokens bypass MFA and cannot manage/enroll MFA; there is no policy forcing enrollment. MFA reset requires local data-directory access. Recovery codes are single-use and hashes only.</li>
+          <li><strong>Admin token lifetime.</strong> The admin token has no expiry or rotation procedure in code; rotate it operationally by changing the environment/file and restarting. Scoped API tokens have optional expiry and only two scopes; manual rotation/revocation is required.</li>
+          <li><strong>Sessions.</strong> No idle timeout or session rotation; a session is valid until <code>expires_at</code> unless logged out or revoked by an admin. Session listing/revocation is manual.</li>
+          <li><strong>Rate limiting and headers.</strong> Only login is throttled (in-memory per process, not shared across nodes); there is no API rate limiting or per-agent quota. No CSP, X-Frame-Options or X-Content-Type-Options headers are set; the web token lives in <code>sessionStorage</code>, so XSS risk remains without CSP.</li>
+          <li><strong>Admin audit trail.</strong> Local SQLite table, fail-open, only admin-role mutations (no GET, public login or failed viewer attempts), no external tamper-evident sink; entries pruned to 90 days and 10,000 rows.</li>
+          <li><strong>Backups and crypto.</strong> Backups contain the encrypted CA key and <code>master.key</code> when stored in the data dir; the passphrase is the only barrier and is unrecoverable if lost, with no enforced strength beyond 12 characters. No HSM, no CA/key rotation procedure, no backup age policy. LDAP <code>insecure_skip_verify</code>, SMTP TLS <code>none</code> and <code>SQL_TRUST_CERT</code> are explicit weaker opt-ins. Cold archive is integrity-only.</li>
+          <li><strong>No Linux desktop package</strong> yet; the desktop console installs on Windows, while Linux uses the web console or a source-built TUI/desktop crate. There is no product telemetry, but the control plane checks GitHub Releases at startup/hourly as described in <a href="#security-secrets">Secrets</a>.</li>
+        </ul>
+
+        <h3 class="doc-subsection" id="limits-ops">Operational limits</h3>
+        <ul>
+          <li><strong>Restore memory</strong> scales with the archive contents because extracted ZIP entries are read into memory for manifest verification; backup creation streams and has no in-memory cap, limited by disk/filesystem.</li>
+          <li><strong>Notification delivery</strong> is synchronous and sequential per notification; a rule with several slow channels delays evaluation by the sum of budgets (5 s webhook/Slack/Teams, 25 s email). Delivery history keeps 30 days; disabled channels are recorded suppressed.</li>
+          <li><strong>Scheduled files:</strong> report runs keep only the newest 5 files per schedule under <code>&lt;data-dir&gt;/report-runs</code>; scheduled backup retention is count-based <code>retention_count</code> 1–50 only (no age policy, no off-host copy).</li>
+          <li><strong>Agent defaults:</strong> buffer 64 MiB, heartbeat 30 s, fetch config 60 s, inventory/baseline every 6 h, online window 2 min, offline critical after 5 min; health thresholds are fixed in code. Remote orders expire after 10 minutes, one pending per agent, one restart per 5 minutes. Auto-update rolls back after three failed starts or 10 minutes without a heartbeat.</li>
+          <li><strong>Startup migrations</strong> can block API readiness on large databases (index builds); migrations have no down path. First start after an upgrade can take minutes to hours depending on data, disk and CPU; agents buffer meanwhile.</li>
+          <li><strong>No cloud, no external database.</strong> Everything runs on your hosts; SQLite WAL and backup staging need free disk; archive consult temporary SQLite databases count toward disk use while open.</li>
+        </ul>
+      </section>
+
+      <section class="doc-section" id="development">
+        <h2>Development</h2>
+        <p>SQL Audit Platform is MIT-licensed open source. The repository layout, build targets, release procedure and contribution guidelines are in the repository; this is a quick reference.</p>
+
+        <h3 class="doc-subsection" id="development-layout">Repository layout</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Repository layout">
+          <table>
+            <caption>Top-level repository structure</caption>
+            <thead><tr><th scope="col">Path</th><th scope="col">Contents</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>agent/</code></th><td>Rust Cargo workspace: <code>agent-core</code> library and <code>agent-bin</code> binary.</td></tr>
+              <tr><th scope="row"><code>control-plane/</code></th><td>Go module <code>github.com/sqlaudit/control-plane</code>: <code>cmd/controld</code>, <code>internal/</code> ingest, store, rules, factory, api, backup, integrity, archive, reports, update.</td></tr>
+              <tr><th scope="row"><code>proto/</code></th><td><code>buf</code> module with the gRPC/event contract <code>audit/v1</code>.</td></tr>
+              <tr><th scope="row"><code>web/</code></th><td>Svelte 5 + Vite web UI source; build output goes to <code>control-plane/internal/api/static</code> and is embedded.</td></tr>
+              <tr><th scope="row"><code>desktop/</code></th><td>Native GPUI desktop console, <code>sqlaudit-tui</code>, setup stubs and TUI source.</td></tr>
+              <tr><th scope="row"><code>docs/</code></th><td>Architecture, ADRs, security, operations, API and feature documentation (English).</td></tr>
+              <tr><th scope="row"><code>odd/</code>, <code>skills/</code>, <code>brand/</code></th><td>Task/spec documents, agent skills, brand sources and generated icons; <code>Makefile</code> at root.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 class="doc-subsection" id="development-build">Build, test and local run</h3>
+        <p>Prerequisites: Go pinned by <code>control-plane/go.mod</code> (1.26.0), Rust with Cargo (edition 2021, no pinned toolchain), Node.js with npm (no pinned engines) for the web UI, and <code>buf</code> for <code>make lint</code>/<code>make fmt</code>.</p>
+        <pre tabindex="0"><code>make web-install     # cd web &amp;&amp; npm install
+make build           # web-build + go build + cargo build
+make test            # go test ./... + cargo test --workspace
+make lint            # buf lint + go vet + cargo clippy -D warnings
+make fmt             # gofmt + cargo fmt + buf format
+make desktop-build   # build the GPUI desktop console
+make desktop-run     # run the desktop console
+make host-installer  # build the Windows host installer into dist/</code></pre>
+        <p>Web development: <code>cd web &amp;&amp; npm install &amp;&amp; npm run dev</code>; Vite proxies <code>/api</code> to <code>http://127.0.0.1:8080</code>. Run the control plane foreground with <code>cd control-plane &amp;&amp; go run ./cmd/controld --data-dir ../controld-data --db-path ../controld-data/controld.db --http-addr 127.0.0.1:8080 --grpc-addr 127.0.0.1:9443</code>; the first start creates the CA, server certificate, master key and admin token in the data directory. Keep the data directory out of commits. Desktop: <code>cd desktop &amp;&amp; cargo run -- --api http://127.0.0.1:9000</code>. Host installer output goes to <code>dist/</code> with <code>.sha256</code> and <code>.manifest.json</code>; inspect with <code>SQLAUDIT_SETUP_NO_ELEVATE=1 ./dist/sqlaudit-platform-setup-&lt;version&gt;.exe /extract=&lt;dir&gt;</code>. See <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/operations/local-setup.md">local setup</a>.</p>
+
+        <h3 class="doc-subsection" id="development-release">Release and CI</h3>
+        <p>Releases are tag-driven and publish Windows host installer, Linux <code>controld</code> and agent tarballs, their <code>.sha256</code> files and the signed <code>latest.json</code>/<code>latest.json.sig</code> update descriptor. The version comes from <code>VERSION</code> in the <code>Makefile</code>; a version bump adds its section to <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/CHANGELOG.md">CHANGELOG.md</a> (Spanish, written for administrators) and copies it to <code>control-plane/internal/update/CHANGELOG.md</code>. CI workflows: <code>ci-linux</code> runs on every push to <code>main</code> and pull request; <code>agent-service</code> and the release dry run are opt-in on pull requests via the <code>ci-completo</code> label or manual dispatch (<code>gh workflow run ...</code>). Do not push a <code>v*</code> tag until checks are green on the commit being released. The host update flow verifies the signed descriptor and the asset SHA-256; see the <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/operations/release.md">release procedure</a>.</p>
+
+        <h3 class="doc-subsection" id="development-contributing">Contributing, license and security reports</h3>
+        <p>Contributions are welcome under the <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a> guidelines and <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/CODE_OF_CONDUCT.md">Code of Conduct</a>. Follow <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/docs/engineering-standards.md">engineering standards</a> (layout boundaries, mTLS always, no secrets in logs/config/DB/git, test-first behavior tests, conventional commits, feature branches, changelog on version bumps). The repository docs are English. The web UI has no external CDN or font dependencies and works offline; keep it that way. Report security vulnerabilities privately per <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/SECURITY.md">SECURITY.md</a>, never in public issues, and never include tokens, passphrases, secrets, SQL statement data or personal data in reports or posts. Licensed under the <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/LICENSE">MIT License</a>.</p>
+      </section>
+
+      <section class="doc-section" id="faq">
+        <h2>FAQ</h2>
+        <details open>
+          <summary>What gets audited?</summary>
+          <div>
+            <p>The agent reads SQL Server Audit events written by SQL Server Audit — logins, DDL, DML, permission and admin activity according to the categories you configure — and ships them to the control plane. Events are grouped per query or batch with child statements, full SQL and split-statement reconstruction.</p>
+          </div>
+        </details>
+        <details>
+          <summary>Is it cloud-hosted? Does it send data anywhere?</summary>
+          <div>
+            <p>No. It is self-hosted: you run <code>controld</code> on your own host with embedded SQLite, and agents connect only to that server over mTLS gRPC. There is no cloud service and no product telemetry. The only outbound connections are the signed GitHub Releases update check at startup and hourly, and the SMTP, LDAP and notification/webhook endpoints you configure. Agents connect only to SQL Server and the control plane.</p>
+          </div>
+        </details>
+        <details>
+          <summary>Which database engines and SQL Server versions are supported?</summary>
+          <div>
+            <p>v1 targets Microsoft SQL Server only; other engines are not supported. SQL Server Audit must be enabled on monitored instances so the agent can read audit files read-only via <code>fn_get_audit_file</code>. The generated T-SQL scripts state SQL Server 2016 or later; some features have version-specific observations documented in the feature docs.</p>
+          </div>
+        </details>
+        <details>
+          <summary>Which platforms and consoles are available?</summary>
+          <div>
+            <p>Windows and Linux for the control plane and agents. The Windows platform installer bundles <code>controld</code>, the GPUI desktop console, <code>sqlaudit-tui</code> and agent setup. Linux has <code>controld</code> and agent tarballs, the embedded web console and a source-buildable TUI; there is no Linux desktop installer package yet. The agent can audit SQL Server on Linux from a Windows or Linux agent host.</p>
+          </div>
+        </details>
+        <details>
+          <summary>What license does it use? Is it free?</summary>
+          <div>
+            <p>MIT. It is free and open source; you can build, inspect and modify it under the terms of the <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/LICENSE">MIT License</a>.</p>
+          </div>
+        </details>
+        <details>
+          <summary>Which languages are available?</summary>
+          <div>
+            <p>The web console and TUI ship in English and Spanish (ES/EN). This site has English and Spanish documentation; the repository has <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/README.md">README (EN)</a>, <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/README.es.md">README (ES)</a> and English technical docs with Spanish administrator changelog notes.</p>
+          </div>
+        </details>
+        <details>
+          <summary>I lost my authenticator device and have no recovery code. Can I still sign in?</summary>
+          <div>
+            <p>An operator with local access to the control-plane database can run <code>controld mfa-reset --username &lt;user&gt;</code> on the control-plane host. It deletes the TOTP enrollment without the master key; the next login is password-only and the user can re-enroll. The break-glass admin token remains available and never requires MFA.</p>
+          </div>
+        </details>
+        <details>
+          <summary>I forgot the backup passphrase. Can it be recovered?</summary>
+          <div>
+            <p>No. The passphrase is never stored, returned by the API or logged. A lost passphrase makes the archive unrecoverable. Backups are encrypted with AES-256-GCM under an Argon2id key; store the passphrase safely (and separately from the archive).</p>
+          </div>
+        </details>
+        <details>
+          <summary>Does restoring an older backup restore older agent revocations?</summary>
+          <div>
+            <p>Yes. Revocation lives in the database, and the archive carries the certificate registry, so restoring an older archive also restores its older revocation state. Do not use restore to “resync” an agent; re-issue credentials/revoke as needed after restore.</p>
+          </div>
+        </details>
+        <details>
+          <summary>Why does the grouped audit log show a “recent window” warning?</summary>
+          <div>
+            <p>Grouped reads scan a bounded recent window (5,000–20,000 matching events) instead of the whole table. When truncated, <code>scan_capped</code> is true and the console shows a non-blocking notice; <code>total</code> reflects the scanned window and older groups outside it may be omitted. Narrow the time range or filters, or switch to flat view.</p>
+          </div>
+        </details>
+        <details>
+          <summary>Do noise exclusions delete events or change SQL Server?</summary>
+          <div>
+            <p>No. SQL Server still writes matching events to its <code>.sqlaudit</code> files; the agent applies exclusion predicates inside its read query, so excluded events are not read into the platform but still consume disk and rollover. Changing, disabling or deleting a rule stops hiding on the next config refresh (~60 seconds) without re-running any SQL Server script; <code>server-audit</code> never rewrites the audit <code>WHERE</code> predicate.</p>
+          </div>
+        </details>
+        <details>
+          <summary>Can the admin token or an API token use MFA?</summary>
+          <div>
+            <p>No. MFA (TOTP) covers only directory (LDAP) login sessions. The admin token is the break-glass credential and scoped API tokens bypass MFA by design; both receive <code>403 mfa requires a directory session</code> on MFA endpoints. There is no OIDC/SSO or password policy; the directory owns the password.</p>
+          </div>
+        </details>
+        <details>
+          <summary>How do I reach the console from another machine?</summary>
+          <div>
+            <p>Bind a non-loopback address with TLS (<code>--http-tls-cert</code>/<code>--http-tls-key</code> or <code>--http-tls-self-signed</code> for testing) and list the host name in <code>--http-hosts</code>, or keep <code>controld</code> on loopback behind a TLS-terminating reverse proxy and list the public name in <code>--http-hosts</code>. Open only the needed ports; agents connect directly to gRPC 9443 mTLS and must not pass through an HTTP proxy.</p>
+          </div>
+        </details>
+        <details>
+          <summary>Where are the data, tokens and logs?</summary>
+          <div>
+            <p>Data/CA/keys/admin token/backup staging live in the data directory: default <code>controld-data</code> for a foreground run, <code>C:\ProgramData\SQL Audit Platform\platform</code> on Windows service, <code>/var/lib/sql-audit-platform/platform</code> on Linux service. The admin token file is <code>&lt;data-dir&gt;/admin.token</code> unless overridden. Linux logs go to <code>journalctl -u sql-audit-platform</code> and <code>journalctl -u sqlaudit-agent-&lt;suffix&gt;</code>; the Windows service writes no log file, while installer/agent logs go to <code>%TEMP%</code> and <code>&lt;data-dir&gt;\logs</code>/<code>&lt;install dir&gt;\logs</code>. Keep the data directory out of git and restrict file permissions.</p>
+          </div>
+        </details>
+        <details>
+          <summary>How do I verify an evidence package or archive offline?</summary>
+          <div>
+            <p>Export the archive signing public key from Settings/API (<code>GET /api/settings/archive/public-key</code>) and run <code>controld verify-evidence &lt;package.zip&gt; --public-key archive-public.pem</code> or <code>controld verify-archive &lt;archive-copy&gt; --public-key archive-public.pem</code> on any host with the <code>controld</code> binary and no database. Both print success/failure and exit non-zero on failure.</p>
+          </div>
+        </details>
+        <details>
+          <summary>How do I report a security issue?</summary>
+          <div>
+            <p>Report vulnerabilities privately following <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/SECURITY.md">SECURITY.md</a>; do not open public issues. Never include admin/API tokens, backup passphrases, SQL passwords, private keys, connection strings, SQL statement text or personal data in public issues, chat or screenshots.</p>
+          </div>
+        </details>
+      </section>
+    </main>
+  </div>
+
+  <footer class="docs-footer">
+    <div class="docs-footer-inner">
+      <div>
+        <p>SQL Audit Platform — self-hosted SQL Server auditing. MIT License. <a href="https://github.com/Luisgarmendia/sql-audit">GitHub</a> · <a href="https://github.com/Luisgarmendia/sql-audit/releases">Releases</a> · <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/SECURITY.md">Security</a></p>
+      </div>
+      <div class="docs-footer-links">
+        <a href="../">Home</a>
+        <a href="../es/docs/" hreflang="es" lang="es">Documentación en español</a>
+        <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/README.md">README (EN)</a>
+        <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/README.es.md">README (ES)</a>
+        <a href="https://github.com/Luisgarmendia/sql-audit/tree/main/docs">Full docs</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="../assets/search-index.js"></script>
+  <script src="../assets/search-core.js"></script>
+  <script src="../assets/docs-search.js"></script>
+</body>
+</html>
