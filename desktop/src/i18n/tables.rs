@@ -30,6 +30,7 @@ pub mod maintenance;
 pub mod notes_view;
 pub mod noise;
 pub mod noise_view;
+pub mod palette;
 pub mod platform_plan;
 pub mod platform_setup;
 pub mod recommended_view;
@@ -62,6 +63,11 @@ pub static TABLES: &[Table] = &[
         name: "app",
         es: app::ES,
         en: app::EN,
+    },
+    Table {
+        name: "palette",
+        es: palette::ES,
+        en: palette::EN,
     },
     Table {
         name: "maintenance",

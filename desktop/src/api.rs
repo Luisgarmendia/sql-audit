@@ -43,15 +43,17 @@ pub enum RangePreset {
     Last1h,
     Last24h,
     Last7d,
+    Last30d,
 }
 
 impl RangePreset {
-    pub const ALL: [RangePreset; 5] = [
+    pub const ALL: [RangePreset; 6] = [
         RangePreset::All,
         RangePreset::Last15m,
         RangePreset::Last1h,
         RangePreset::Last24h,
         RangePreset::Last7d,
+        RangePreset::Last30d,
     ];
 
     pub fn label(self) -> &'static str {
@@ -61,6 +63,7 @@ impl RangePreset {
             RangePreset::Last1h => i18n::t("api.range_last_1h"),
             RangePreset::Last24h => i18n::t("api.range_last_24h"),
             RangePreset::Last7d => i18n::t("api.range_last_7d"),
+            RangePreset::Last30d => i18n::t("palette.range_last_30d"),
         }
     }
 
@@ -71,6 +74,7 @@ impl RangePreset {
             RangePreset::Last1h => "1h",
             RangePreset::Last24h => "24h",
             RangePreset::Last7d => "7d",
+            RangePreset::Last30d => "30d",
         }
     }
 
@@ -82,6 +86,7 @@ impl RangePreset {
             RangePreset::Last1h => 60 * 60,
             RangePreset::Last24h => 24 * 60 * 60,
             RangePreset::Last7d => 7 * 24 * 60 * 60,
+            RangePreset::Last30d => 30 * 24 * 60 * 60,
         };
         Some((now - ChronoDuration::seconds(seconds)).to_rfc3339_opts(SecondsFormat::Secs, true))
     }
@@ -6732,6 +6737,10 @@ mod tests {
         assert_eq!(
             RangePreset::Last7d.lower_bound_rfc3339(now).as_deref(),
             Some("2024-02-26T05:06:07Z")
+        );
+        assert_eq!(
+            RangePreset::Last30d.lower_bound_rfc3339(now).as_deref(),
+            Some("2024-02-03T05:06:07Z")
         );
         let mut filters = Filters::default();
         filters.range = RangePreset::Last15m;

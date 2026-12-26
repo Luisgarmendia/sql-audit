@@ -66,6 +66,8 @@ pub enum FieldId {
     Maintenance(usize),
     /// Audit signed-evidence dialog: from or to datetime-local bound.
     Evidence(usize),
+    /// Command palette filter input.
+    Palette,
 }
 
 /// What [`TextField`] needs to draw a field. Offsets are into `shown`, which

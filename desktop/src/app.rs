@@ -53,6 +53,8 @@ mod maintenance_model;
 mod maintenance_view;
 mod noise_view;
 mod notes_view;
+mod palette_model;
+mod palette_view;
 mod recommended_view;
 mod remote_view;
 mod report_schedules_model;
@@ -2264,6 +2266,11 @@ pub struct ControlPlane {
     update_apply: UpdateApplyState,
     /// Open "Ver novedades" panel.
     notes_panel: Option<notes_view::NotesPanel>,
+    /// Command palette overlay and its list scroll position.
+    palette: palette_model::PaletteState,
+    palette_scroll: ScrollHandle,
+    /// Whether the 15-second auto-refresh timer reloads data.
+    auto_refresh: bool,
     installer_save: InstallerSaveState,
     agent_updates: HashMap<String, AgentUpdateState>,
     selected: [usize; 13],
@@ -2393,6 +2400,9 @@ impl ControlPlane {
             update_generation: 0,
             update_apply: UpdateApplyState::default(),
             notes_panel: None,
+            palette: palette_model::PaletteState::default(),
+            palette_scroll: ScrollHandle::new(),
+            auto_refresh: true,
             installer_save: InstallerSaveState::default(),
             agent_updates: HashMap::new(),
             selected: [0; 13],
@@ -2513,7 +2523,7 @@ impl ControlPlane {
             // Once unauthorized, only a manual `r` retries.
             if this
                 .update(cx, |this, cx| {
-                    if !this.unauthorized {
+                    if !this.unauthorized && this.auto_refresh {
                         this.refresh(cx)
                     }
                 })
@@ -4794,6 +4804,19 @@ impl ControlPlane {
         // The notes panel takes every other key: nothing behind it reacts.
         if self.notes_panel.is_some() {
             self.notes_key(event, cx);
+            return;
+        }
+        // The command palette takes every key while open; Ctrl/Cmd+K opens it
+        // from the console (never from the login screen).
+        if self.palette.is_open() {
+            self.palette_key(event, cx);
+            return;
+        }
+        if !self.needs_login()
+            && self.startup_error.is_none()
+            && palette_model::palette_shortcut(pressed, event.is_held, primary, alt)
+        {
+            self.open_palette(cx);
             return;
         }
         if sidebar::is_toggle_key(pressed, primary, alt) && !event.is_held {
@@ -9867,9 +9890,12 @@ impl Render for ControlPlane {
                     .child(self.render_status_bar(system_now, cx)),
             );
         if self.needs_login() {
+            self.palette.close();
             content = self.render_login_screen(cx);
         } else {
-            content = content.children(self.render_notes(cx));
+            content = content
+                .children(self.render_notes(cx))
+                .children(self.render_palette(cx));
         }
         let mut body = div()
             .id("root")
@@ -17067,6 +17093,7 @@ mod tests {
                 "Última hora",
                 "Últimas 24 horas",
                 "Últimos 7 días",
+                "Últimos 30 días",
             ]
         );
         let values: Vec<PickerValue> = windows.iter().map(|option| option.value.clone()).collect();

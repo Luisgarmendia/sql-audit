@@ -41,6 +41,11 @@ fn form_field_opts(field: &FormField) -> EditOpts {
 macro_rules! field_slot {
     ($this:ident, $id:expr, $as:ident, $get:ident, $mini:ident $(, $m:tt)?) => {
         match $id {
+            FieldId::Palette => Some((
+                &$($m)? $this.palette.query,
+                &$($m)? $this.palette.query_edit,
+                EditOpts::default(),
+            )),
             FieldId::Search => Some((
                 &$($m)? $this.search_draft,
                 &$($m)? $this.search_edit,
@@ -312,6 +317,9 @@ impl ControlPlane {
     /// `None` when that part has no text field active (choices, busy forms,
     /// an open dropdown...).
     pub(super) fn focused_field(&self) -> Option<FieldId> {
+        if self.palette.is_open() {
+            return self.palette.input_focused().then_some(FieldId::Palette);
+        }
         if self.dropdown.is_open() || self.notes_panel.is_some() {
             return None;
         }
@@ -622,6 +630,7 @@ impl ControlPlane {
     /// What each owner does when one of its fields changed.
     fn after_edit(&mut self, id: FieldId, cx: &mut Context<Self>) {
         match id {
+            FieldId::Palette => self.palette.edited(),
             FieldId::Search
             | FieldId::LogSearch
             | FieldId::Retention
