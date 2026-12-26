@@ -174,3 +174,17 @@ test("partsInfo numbers parts and uses UTF-8 byte offsets when a part has no sto
     [3, 3, "p3", false, 38, 0, 38, "", true],
   ]);
 });
+
+test("sameSqlText and partTextVisible hide part bodies already in the primary SQL", async () => {
+  const { sameSqlText, partTextVisible } = await import(new URL("../src/lib/statement.js", import.meta.url));
+  assert.equal(sameSqlText(" SELECT 1\n FROM t ", "SELECT 1 FROM t"), true);
+  assert.equal(sameSqlText("SELECT 1", "SELECT 2"), false);
+  assert.equal(sameSqlText("", ""), false);
+
+  assert.equal(partTextVisible("SELECT 1", { text: "SELECT 1; SELECT 2", fromJoined: false }), false);
+  assert.equal(partTextVisible("SELECT 1\nFROM t", { text: "SELECT 1 FROM t WHERE x = 1", fromJoined: false }), false);
+  assert.equal(partTextVisible("SELECT 3", { text: "SELECT 1 [truncated]", fromJoined: false }), true);
+  assert.equal(partTextVisible("SELECT 2", { text: "SELECT 1; SELECT 2", fromJoined: true }), false);
+  assert.equal(partTextVisible("", { text: "SELECT 1", fromJoined: true }), false);
+  assert.equal(partTextVisible("SELECT 1", null), true);
+});

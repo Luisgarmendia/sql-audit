@@ -4392,6 +4392,8 @@ tr.child-notice td {
 
 .group-child-stmt {
   margin: 4px 0 0;
+  max-height: 120px;
+  overflow: auto;
   color: var(--muted);
   font-family: var(--mono);
   font-size: 10.5px;

@@ -585,6 +585,45 @@ test("event detail shows complete SQL by default with copy, truncation and incom
   has(truncated, "truncada", "SELECT 1 [truncated]");
 });
 
+test("event detail renders reconstructed SQL once and omits duplicated part bodies", async () => {
+  const event = {
+    id: "s1", occurred_at: "2026-05-01T10:00:00Z", category: "dml", action: "SELECT",
+    principal: "ana", success: true,
+    statement: "SELECT * FROM dbo.T [truncated]", split_part: true,
+    statement_incomplete: true, missing_parts: [{ from: 3, to: 3 }],
+    joined_statement: "SELECT * FROM dbo.T WHERE id = 1",
+    parts: [
+      { id: "s1", sequence_no: 1, statement: "SELECT * FROM dbo.T ", is_this: true, offset: 0, length: 20 },
+      { id: "s2", sequence_no: 2, statement: "WHERE id = 1", is_this: false, offset: 20, length: 12 },
+    ],
+  };
+  const html = await renderView("EventDrawer.svelte", {}, { event, now: testNow });
+  assert.equal(html.split("SELECT * FROM dbo.T WHERE id = 1").length - 1, 1);
+  assert.equal(html.split("WHERE id = 1").length - 1, 1);
+  assert.equal(html.split("SELECT * FROM dbo.T ").length - 1, 1);
+  lacks(html, 'class="statement part-statement"');
+  has(html, "Partes de la sentencia (2)", "Parte 1/2", "Parte 2/2",
+    "bytes 0–20 del SQL completo", "bytes 20–32 del SQL completo", "este evento",
+    "SQL de la parte 1 de 2", "SQL de la parte 2 de 2",
+    "Faltan partes de esta sentencia (3)");
+
+  const stored = await renderView("EventDrawer.svelte", {}, {
+    event: {
+      id: "s2", occurred_at: "2026-05-01T10:00:00Z", category: "dml", action: "SELECT",
+      principal: "ana", success: true, statement: "SELECT 1; SELECT 2", split_part: true,
+      parts: [
+        { id: "s2", sequence_no: 1, statement: "SELECT 1", is_this: true, offset: 0, length: 8 },
+        { id: "s3", sequence_no: 2, statement: "SELECT 3", is_this: false, offset: 10, length: 8 },
+      ],
+    },
+    now: testNow,
+  });
+  assert.equal(stored.split("SELECT 1").length - 1, 1);
+  assert.equal(stored.split("SELECT 3").length - 1, 1);
+  has(stored, 'class="statement part-statement"', ">SELECT 3</pre>");
+  lacks(stored, ">SELECT 1</pre>");
+});
+
 test("event detail copies the complete SQL and reports success or failure", async () => {
   const event = {
     id: "s1", occurred_at: "2026-05-01T10:00:00Z", category: "dml", action: "SELECT", principal: "ana", success: true,
@@ -658,6 +697,71 @@ test("event detail shows the group base SQL and numbered linked children", async
     now: testNow,
   });
   lacks(standalone, "Grupo de auditoría", "Consulta/lote base");
+});
+
+test("event detail does not repeat parent base SQL and keeps distinct child base SQL", async () => {
+  const baseSql = "SELECT * FROM dbo.A; SELECT * FROM dbo.B";
+  const children = [
+    { id: "a1", occurred_at: "2026-05-01T09:59:00Z", category: "dml", action: "SELECT", principal: "ana", success: true, statement: "SELECT * FROM dbo.A", split_part: false },
+    { id: "a2", occurred_at: "2026-05-01T09:59:30Z", category: "dml", action: "SELECT", principal: "luis", success: false, statement: "SELECT * FROM dbo.B", split_part: true },
+  ];
+  const group = {
+    group_id: "b1", group_role: "parent", group_link: "linked", group_count: 2,
+    statement: baseSql, joined_statement: baseSql, children, children_total: 2, children_truncated: false,
+  };
+  const parent = await renderView("EventDrawer.svelte", {}, {
+    event: {
+      id: "b1", occurred_at: "2026-05-01T10:00:00Z", category: "admin", action: "BATCH_COMPLETED",
+      principal: "ana", success: true, statement: baseSql, joined_statement: baseSql, group,
+    },
+    now: testNow,
+  });
+  assert.equal(parent.split(baseSql).length - 1, 1);
+  lacks(parent, "SQL de la consulta/lote base");
+  has(parent, "Consulta/lote base", "2 sentencias hijas", "Sentencias hijas",
+    "SELECT * FROM dbo.A", "SELECT * FROM dbo.B", 'class="statement group-child-stmt"');
+
+  const child = await renderView("EventDrawer.svelte", {}, {
+    event: {
+      id: "a1", occurred_at: "2026-05-01T09:59:00Z", category: "dml", action: "SELECT",
+      principal: "ana", success: true, statement: "SELECT * FROM dbo.A",
+      group: { ...group, group_role: "child" },
+    },
+    now: testNow,
+  });
+  assert.equal(child.split(baseSql).length - 1, 1);
+  has(child, "Dentro de la consulta/lote", "SQL de la consulta/lote base", "1.", "2.", "este evento");
+  lacks(child, ">SELECT * FROM dbo.A</p>");
+
+  const same = await renderView("EventDrawer.svelte", {}, {
+    event: {
+      id: "a1", occurred_at: "2026-05-01T09:59:00Z", category: "dml", action: "SELECT",
+      principal: "ana", success: true, statement: "SELECT * FROM dbo.A",
+      group: {
+        ...group, group_role: "child", statement: "SELECT * FROM dbo.A\n", joined_statement: "SELECT * FROM dbo.A\n",
+      },
+    },
+    now: testNow,
+  });
+  assert.equal(same.split("SELECT * FROM dbo.A").length - 1, 1);
+  lacks(same, "SQL de la consulta/lote base");
+});
+
+test("SQL fields stay bounded and scrollable like the raw payload", () => {
+  const css = readFileSync(new URL("../src/app.css", import.meta.url), "utf8");
+  const block = (selector) => {
+    const index = css.indexOf(selector + " {");
+    assert.ok(index >= 0, "missing CSS block: " + selector);
+    return css.slice(index, css.indexOf("}", index));
+  };
+  for (const selector of [".raw", ".statement"]) {
+    const rule = block(selector);
+    assert.match(rule, /max-height:\s*\d+px/);
+    assert.match(rule, /overflow:\s*auto/);
+  }
+  const child = block(".group-child-stmt");
+  assert.match(child, /max-height:\s*\d+px/);
+  assert.match(child, /overflow:\s*auto/);
 });
 
 test("event detail and child SQL are escaped, never rendered as HTML", async () => {

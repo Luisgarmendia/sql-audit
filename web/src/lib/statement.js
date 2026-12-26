@@ -11,6 +11,31 @@ export function statementInfo(value) {
   return { text: value, truncated: value.endsWith(STATEMENT_TRUNCATION_MARKER) };
 }
 
+// normalizeSqlText flattens whitespace for duplicate comparison only; the
+// displayed text is never rewritten.
+export function normalizeSqlText(text) {
+  return typeof text === "string" ? text.replace(/\s+/g, " ").trim() : "";
+}
+
+// sameSqlText reports whether two SQL strings show the same text once
+// whitespace differences are ignored.
+export function sameSqlText(a, b) {
+  const left = normalizeSqlText(a);
+  return left !== "" && left === normalizeSqlText(b);
+}
+
+// partTextVisible reports whether a part's stored text may be rendered as its
+// own block. The primary SQL is already shown, so a part body is hidden when it
+// was reconstructed into the joined SQL or already appears in the primary text.
+export function partTextVisible(partText, fullSql) {
+  if (typeof partText !== "string" || partText === "") return false;
+  if (!fullSql || typeof fullSql.text !== "string" || fullSql.text === "") return true;
+  if (fullSql.fromJoined) return false;
+  const part = normalizeSqlText(partText);
+  if (part === "") return false;
+  return !normalizeSqlText(fullSql.text).includes(part);
+}
+
 // fullSqlInfo is the primary SQL block of an event detail: joined_statement
 // when the API reconstructed it (even if parts are missing, with the warning
 // kept), otherwise the stored statement. Truncation is flagged from the marker

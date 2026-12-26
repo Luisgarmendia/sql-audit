@@ -7,7 +7,7 @@
   import { t } from "./i18n.svelte.js";
   import { rawFacts } from "./rawFacts.js";
   import { queryResultRowsView, queryResultView } from "./rowCounts.js";
-  import { fullSqlInfo, partsInfo } from "./statement.js";
+  import { fullSqlInfo, normalizeSqlText, partTextVisible, partsInfo, sameSqlText } from "./statement.js";
   import { missingPartsNotice } from "./statementParts.js";
   import { groupDetailInfo } from "./auditGroups.js";
 
@@ -41,8 +41,26 @@
   let splitParts = $derived(
     parts && (parts.items.length > 1 || (event?.split_part === true && parts.items.length > 0)) ? parts : null
   );
+  let splitPartItems = $derived.by(() => {
+    if (!splitParts) return [];
+    const seen = new Set();
+    return splitParts.items.map((part) => {
+      const key = normalizeSqlText(part.text);
+      const duplicate = key !== "" && seen.has(key);
+      if (key !== "") seen.add(key);
+      return { ...part, showText: partTextVisible(part.text, fullSql) && !duplicate };
+    });
+  });
   let missing = $derived(missingPartsNotice(event));
   let group = $derived(groupDetailInfo(event));
+  let showGroupSql = $derived(
+    Boolean(
+      group &&
+        group.statement &&
+        group.role !== "parent" &&
+        !sameSqlText(group.statement, fullSql?.text)
+    )
+  );
   let groupMissing = $derived(
     group
       ? missingPartsNotice({
@@ -371,9 +389,13 @@
             <h3 id={"parts-title-" + event.id}>{t("event.splitPartsTitle", { n: splitParts.count })}</h3>
           </div>
           <ol class="parts-list">
-            {#each splitParts.items as part (part.number)}
+            {#each splitPartItems as part (part.number)}
               <li class="part-item" class:this-part={part.isThis}>
-                <div class="part-head">
+                <div
+                  class="part-head"
+                  role={part.showText ? undefined : "group"}
+                  aria-label={part.showText ? undefined : t("event.partStatementAria", { n: part.number, total: part.total })}
+                >
                   <h4>{t("event.partLabel", { n: part.number, total: part.total })}</h4>
                   {#if part.offset !== null}
                     <span class="part-span">
@@ -387,7 +409,7 @@
                   {#if part.isThis}<span class="statement-badge">{t("event.partThis")}</span>{/if}
                   {#if part.empty}<span class="statement-badge warn">{t("event.partEmpty")}</span>{/if}
                 </div>
-                {#if part.text}
+                {#if part.showText}
                   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
                   <pre
                     class="statement part-statement"
@@ -432,7 +454,7 @@
                 {t("event.partsMissingAlsoEnd")}{/if}
             </p>
           {/if}
-          {#if group.statement}
+          {#if showGroupSql}
             <div class="group-parent-sql">
               <div class="raw-head">
                 <h4>{t("event.group.parentSql")}</h4>
@@ -483,8 +505,9 @@
                       <span class="statement-badge">{t("event.group.thisEvent")}</span>
                     {/if}
                   </div>
-                  {#if child.preview}
-                    <p class="group-child-stmt" title={child.event?.statement || undefined}>{child.preview}</p>
+                  {#if child.event?.id !== event.id && child.preview}
+                    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                    <p class="statement group-child-stmt" tabindex="0" title={child.event?.statement || undefined}>{child.preview}</p>
                   {/if}
                 </li>
               {/each}
