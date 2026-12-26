@@ -12,6 +12,7 @@ sources:
   - control-plane/internal/api/integrity.go
   - control-plane/internal/integrity/integrity.go
   - control-plane/internal/store/migrations/0040_audit_resilience.sql
+  - control-plane/internal/store/migrations/0043_audit_reading_mode.sql
   - control-plane/internal/health/drift.go
   - control-plane/internal/store/migrations/0039_baseline.sql
   - web/src/lib/IntegrityPanel.svelte
@@ -35,8 +36,11 @@ audit coverage work (`odd/tasks/audit-health-stage2.md`, S3/S4).
    transaction (`store.ReplaceAgentAuditHealth`): paths no longer reported are
    deleted, an empty report clears them. At most 64 paths per heartbeat are kept.
    Coverage fields (`audit_files`, `oldest_file_unix_ms`, `total_file_bytes`,
-   `max_file_size_bytes`, `max_rollover_files`) and `degraded_message` are stored
-   per path; `degraded_message` is kept separate and never fills `last_error_*`.
+   `max_file_size_bytes`, `max_rollover_files`), `reading_mode` and
+   `degraded_message` are stored per path; `reading_mode` is `per_file`,
+   `whole_pattern`, `full_scan_fallback` or `""` when unknown (old agents or
+   unrecognized values); `degraded_message` is kept separate and never fills
+   `last_error_*`.
    The same heartbeat replaces the instance's `agent_file_counts` from
    `file_progress` (`store.ReplaceAgentFileCounts`, cap 200 distinct files; empty
    names and zero rows are skipped; an empty report clears the instance counts).
@@ -56,7 +60,10 @@ Migration `0040_audit_resilience.sql` adds the nullable coverage columns
 `max_rollover_files`, `degraded_message`, plus `agent_file_counts(instance_id,
 file_name, rows_delivered, updated_at)` (PK `instance_id, file_name`, cap 200 per
 instance) and `integrity_seals` (see [Integrity seals](#integrity-seals)). Legacy
-rows keep the new columns NULL.
+rows keep the new columns NULL. Migration `0043_audit_reading_mode.sql` adds the
+non-null `reading_mode` column (`TEXT`, default `''`: `per_file`,
+`whole_pattern`, `full_scan_fallback` or empty when unknown); existing rows
+keep `''`.
 
 ## Status rules (`internal/health`)
 
@@ -66,6 +73,7 @@ rows keep the new columns NULL.
 | `status_desc` not `STARTED` (and audit not already reported disabled) | `audit_stopped` | critical |
 | Last read error code or message present (e.g. 33224, missing files) | `read_error` | critical |
 | `degraded_message` non-empty (reduced exclusion rules; message = `degraded_message`) | `exclusions_degraded` | warn |
+| `reading_mode` is `whole_pattern` or `full_scan_fallback` (single-cursor / failed incremental read message) | `reading_degraded` | warn |
 | Coverage window and lag at least half the window apart (`atraso >= 50%` of window) | `coverage_at_risk` | warn |
 | Lag reaches the full coverage window (`atraso >= window`) | `coverage_exceeded` | critical |
 | Lag > 15 min, agent online | `lag` | warn |
@@ -87,6 +95,17 @@ stable `code`, a `message` in the resolved language (`Accept-Language`, then
 `SQLAUDIT_LANG`, default Spanish) and the audit `path`. A degraded message never
 suppresses another reason and never turns into `read_error`; old agents that put
 the text in `last_error_message` still show critical `read_error`.
+
+`reading_degraded` warns while the path is read as `whole_pattern` or
+`full_scan_fallback`, with the resolved-language message: for `whole_pattern`
+`"The agent reads the audit path with a single cursor instead of file by file"`
+(ES: `"El agente lee la ruta de auditoría con un solo cursor en lugar de archivo
+por archivo"`); for `full_scan_fallback` `"The agent is re-reading all audit
+files because the incremental read failed"` (ES: `"El agente está releyendo
+todos los archivos de auditoría porque falló la lectura incremental"`).
+`per_file` and empty (older agents) produce no reason. A `full_scan_fallback`
+mode is reported for that poll and resets on the next clean poll, so the warning
+clears when the next heartbeat reports a normal mode.
 
 ### Coverage risk
 
@@ -184,24 +203,39 @@ specification state (`health/drift.go`, `api/overview.go`, `docs/api/http.md`).
 
 `GET /api/agents` items gain `health` and `GET /api/overview` gains
 `agents_health` (`{warn, critical}`, scoped like `agents_online`). The health
-`audits[]` objects also expose the additive coverage fields and
-`degraded_message`; reason codes and server messages (localized by
-`Accept-Language` / `SQLAUDIT_LANG`, default Spanish) include the new codes
-above. Reconciliation, seals and verification are under `/api/integrity/*`:
+`audits[]` objects also expose the additive coverage fields,
+`degraded_message` and `reading_mode`; reason codes and server messages
+(localized by `Accept-Language` / `SQLAUDIT_LANG`, default Spanish) include the
+new codes above, including `reading_degraded`. Reconciliation, seals and
+verification are under `/api/integrity/*`:
 see `docs/api/http.md`.
 
 ## Web console
 
 The agent health views (`web/src/lib/agentHealth.js`, `AgentsTable.svelte`,
-`HealthCard.svelte`) know `exclusions_degraded` (warn), `coverage_at_risk`
+`HealthCard.svelte`) know `exclusions_degraded` (warn), `reading_degraded`
+(warn), `coverage_at_risk`
 (warn) and `coverage_exceeded` (critical). Each reason shows its localized
 title (ES/EN) followed by the server message when present (the web console's
 API client sends its active locale as `Accept-Language: es|en`, so the server
 message follows the interface language),
 which carries the hours for coverage and the rule count, cause and retry time
-for degraded exclusions; without a message the descriptor title alone is shown. Every reason
+for degraded exclusions and the reading mode detail for `reading_degraded`;
+without a message the descriptor title alone is shown. Every reason
 remains listed in the agent details and the most severe one is used by the
 dashboard card and badge, so a new reason never hides another.
+
+The reading mode is visible in both consoles: the web Agents table adds a
+localized **Modo de lectura** (`Reading mode`) column when any audit of the
+agent reports a non-empty `reading_mode` (`Por archivo`/`Per file`,
+`Patrón completo`/`Whole pattern`, `Respaldo de lectura completa`/`Full-scan
+fallback`; `per_file` is ok, the degraded modes warn, unknown non-empty values
+show as sent, an empty audit shows `—` when the column is present), and the
+desktop health detail adds a
+`modo de lectura: <label>` (`reading mode: <label>`) line per audit, omitting
+empty values and showing unknown non-empty values as sent. Its
+`reading_degraded` reason shows the server message, or the localized fallback
+title when the message is empty.
 
 In the web console, Integrity is a dedicated **Integridad** view
 (`?view=integrity`, after Reports). It has an instance selector, the selected
@@ -347,5 +381,11 @@ reply to the agent identified by its certificate. Storage: `agent_orders` (who, 
 received, done, not possible or cancelled; migrations `0033_agent_orders.sql`,
 `0034_agent_order_outcomes.sql`) and `agents.supported_actions`, `os`,
 `started_at`. The agent records the order id in `remote-order.json` beside its buffer
-before acting, so one id runs once. Operator view:
+before acting, so one id runs once. When restart is blocked, availability and
+refusal bodies carry the additive `restart_blocker` (`not_a_service`,
+`recovery_not_configured`, `recovery_unverified`); the web (`agentOrders.js`) and
+desktop (`remote_view.rs`) consoles localize that structured code first and fall
+back to the legacy English message of `restart_not_supported` for older servers
+(the web console's POST refusal still uses the legacy message because its API
+client exposes only the error text). Operator view:
 `docs/operations/remote-agent-actions.md`.

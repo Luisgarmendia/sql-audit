@@ -735,8 +735,10 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `enabled`, `status_desc`, `newest_event_at`, `lag_seconds`,
   `disk_free_bytes`, `disk_total_bytes`, `last_error` `{code, message}`,
   `audit_files`, `oldest_file_unix_ms`, `total_file_bytes`, `max_file_size_bytes`,
-  `max_rollover_files`, `degraded_message`; unmeasured
-  values are `null`) and `reported_at`. An agent that never reported (older agent)
+  `max_rollover_files`, `degraded_message`, `reading_mode`; unmeasured
+  values are `null` except `reading_mode`, which is always present and `""`
+  when unknown (including older agents), otherwise `per_file`, `whole_pattern`
+  or `full_scan_fallback`) and `reported_at`. An agent that never reported (older agent)
   is `unknown` with the single reason `no_data` ("sin datos de salud"), empty
   `audits` and `reported_at` null. Reason codes (Spanish example messages below;
   English is served when negotiated): `audit_disabled`,
@@ -744,7 +746,14 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   older than 5 minutes, "Agente sin reportar desde hace N min"), `no_data`,
   `exclusions_degraded` (warn, message = `degraded_message`: reduced exclusion rules
   retry in the background, never critical `read_error`; old agents that put the text in
-  `last_error_message` still show `read_error`), `coverage_at_risk` (warn when the agent
+  `last_error_message` still show `read_error`), `reading_degraded` (warn when
+  `reading_mode` is `whole_pattern` or `full_scan_fallback`: single-cursor reading of
+  the whole pattern, message `El agente lee la ruta de auditoría con un solo cursor en
+  lugar de archivo por archivo` / `The agent reads the audit path with a single cursor
+  instead of file by file`, or incremental read failure scanning every file, message
+  `El agente está releyendo todos los archivos de auditoría porque falló la lectura
+  incremental` / `The agent is re-reading all audit files because the incremental read
+  failed`; `per_file` and unknown produce no reason), `coverage_at_risk` (warn when the agent
   is behind by at least half of the coverage window) and `coverage_exceeded` (critical
   when behind by the full coverage window, so audit files may already be rolling over and
   losing events); both coverage messages include hours with one decimal (e.g.
@@ -789,16 +798,22 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   and `cancelled`). `state` is `requested`, `received`, `done`, `not_possible` (the agent
   stayed running), `cancelled` (a restart replaced this inventory read) or `expired` (10 minutes after the request, by the server's clock; an expired order is
   never delivered). `GET /api/agents/{id}/orders` (any role) returns
-  `{"agent_id","started_at","actions":{"restart":{"available","code","message"},"read_inventory":{...}},"manual_commands":[{"os","command"}],"orders":[...]}`,
+  `{"agent_id","started_at","actions":{"restart":{"available","code","message","restart_blocker"},"read_inventory":{...}},"manual_commands":[{"os","command"}],"orders":[...]}`,
   newest order first, at most 10. `code` and `message` are `""` when available.
+  `restart_blocker` is additive and omitted unless the action is `restart` blocked with
+  a reported blocker code: `not_a_service`, `recovery_not_configured` or
+  `recovery_unverified` (older agents omit it).
   Errors: `400 invalid_action`; `404` `agent not found`; `401` anonymous; `403` viewer
   POST. A refused order is `409` (`429` for `restart_too_soon`)
   `{"error","code","manual_commands"}` with `code` one of `agent_revoked`,
   `agent_offline`, `agent_unsupported` (update the agent first),
   `restart_not_supported` (`error` says why: not a service, recovery not configured, or
-  not verified), `inventory_not_supported`,
+  not verified; the body also carries `restart_blocker` with `not_a_service`,
+  `recovery_not_configured` or `recovery_unverified` when known, omitted otherwise),
+  `inventory_not_supported`,
   `order_pending` (a restart is not blocked by a pending inventory read: it cancels it),
-  `restart_too_soon` (one restart per 5 minutes). `GET /api/agents` items carry
+  `restart_too_soon` (one restart per 5 minutes). `code` and `error` stay unchanged for
+  legacy clients. `GET /api/agents` items carry
   `update_blocked` (`not_a_service`, `recovery_not_configured`, `recovery_unverified`)
   only while an update target is waiting for that reason.
   `manual_commands` holds the command for the agent's OS, or both when it never

@@ -42,7 +42,7 @@ right before exiting.
 | Windows | Its own service has the non-crash failure flag (`sc failureflag 1`), **every** recovery action is "Restart the service", no restart waits more than 5 minutes, and the start type is not Disabled. A third action "Take no action" does not count. |
 | Linux | The agent is the main process of a systemd unit whose loaded `Restart` is `always` or `on-failure`, and neither `RestartPreventExitStatus` nor `SuccessExitStatus` lists exit status 1. |
 
-| Reason | Meaning |
+| `restart_blocker` / `update_blocked` | Meaning |
 | --- | --- |
 | `not_a_service` | Run by hand, not by a service manager. |
 | `recovery_not_configured` | The settings were read and would not start it again. |
@@ -50,6 +50,17 @@ right before exiting.
 
 While blocked, a pending self-update waits: the agent logs why, and `GET /api/agents`
 returns the reason in `update_blocked`. It is applied once the settings are fixed.
+
+The same codes are the additive `restart_blocker` of the orders API:
+`GET /api/agents/{id}/orders` includes it in an action entry when restart is
+blocked with a known blocker, and a refused `POST` (`code: restart_not_supported`)
+includes it in the error body; it is omitted when unknown or from older agents,
+and `code`/`error` stay unchanged for legacy clients. The web and desktop
+consoles localize the structured `restart_blocker` code first (ES/EN) and fall
+back to parsing the legacy English `restart_not_supported` message for older
+servers; the web console's POST refusal still uses that legacy message because
+its API client exposes only the error text (the reloaded action list carries the
+structured code).
 
 ### Windows services installed by a script
 
