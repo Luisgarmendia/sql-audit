@@ -3543,8 +3543,12 @@ test("MFA settings show the secret, otpauth URI and recovery codes once with cop
   }
 });
 
-test("MFA settings enroll, confirm and disable with password re-auth and errors", async () => {
+const MFA_SESSION_CHANGED_ES = "La sesión se cerró porque cambió la MFA. Vuelve a iniciar sesión.";
+
+test("MFA settings confirm posts the password and signs out after changing MFA", async () => {
   auth.method = "ldap";
+  auth.token = "tok-session";
+  auth.notice = "";
   const calls = [];
   const reply = (status, body, headers = {}) => ({
     ok: status >= 200 && status < 300,
@@ -3553,7 +3557,6 @@ test("MFA settings enroll, confirm and disable with password re-auth and errors"
     json: async () => body,
   });
   let state = { enrolled: false, pending: false };
-  let disableReply = null;
   globalThis.fetch = async (path, { method = "GET", body } = {}) => {
     calls.push({ method, path, body: body && JSON.parse(body) });
     if (path === "/api/auth/mfa" && method === "GET") {
@@ -3566,11 +3569,6 @@ test("MFA settings enroll, confirm and disable with password re-auth and errors"
     if (path === "/api/auth/mfa/confirm" && method === "POST") {
       state = { enrolled: true, pending: false };
       return reply(200, { enrolled: true });
-    }
-    if (path === "/api/auth/mfa/disable" && method === "POST") {
-      if (disableReply) return disableReply;
-      state = { enrolled: false, pending: false };
-      return reply(200, { enrolled: false });
     }
     return reply(200, {});
   };
@@ -3606,14 +3604,54 @@ test("MFA settings enroll, confirm and disable with password re-auth and errors"
     });
     assert.equal(view.confirmPassword(), "", "password is cleared after sending");
     assert.equal(view.enrollment(), null);
-    assert.equal(view.notice(), "MFA activada");
-    assert.deepEqual(view.mfa(), { enrolled: true, pending: false });
+    assert.equal(auth.token, "", "session is cleared after MFA confirm");
+    assert.equal(auth.method, "");
+    assert.equal(auth.notice, MFA_SESSION_CHANGED_ES);
+    assert.equal(calls.at(-1).path, "/api/auth/mfa/confirm", "no refresh with a dead session");
+    const loginHtml = await renderView("Login.svelte", {}, {});
+    assert.ok(loginHtml.includes(MFA_SESSION_CHANGED_ES), "sign-in screen shows the MFA notice");
+  } finally {
+    auth.method = "";
+    auth.token = "";
+    auth.notice = "";
+  }
+});
+
+test("MFA settings disable re-auth keeps the session on failure and signs out on success", async () => {
+  auth.method = "ldap";
+  auth.token = "tok-session";
+  auth.notice = "";
+  const calls = [];
+  const reply = (status, body, headers = {}) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: (name) => headers[name] ?? null },
+    json: async () => body,
+  });
+  let disableReply = null;
+  globalThis.fetch = async (path, { method = "GET", body } = {}) => {
+    calls.push({ method, path, body: body && JSON.parse(body) });
+    if (path === "/api/auth/mfa" && method === "GET") {
+      return reply(200, { enrolled: true, pending: false });
+    }
+    if (path === "/api/auth/mfa/disable" && method === "POST") {
+      if (disableReply) return disableReply;
+      return reply(200, { enrolled: false });
+    }
+    return reply(200, {});
+  };
+  try {
+    await renderView("MfaSettings.svelte", {
+      loaded: true, mfa: { enrolled: true, pending: false },
+    }, {});
+    const view = globalThis.exposedByComponent["MfaSettings.svelte"];
 
     disableReply = reply(400, { error: "invalid code" });
     view.setDisableCode("000000");
     view.setDisablePassword("pw-disable");
     await view.disableMfa(click);
     assert.equal(view.actionError(), "Código de verificación incorrecto");
+    assert.equal(auth.token, "tok-session", "an invalid code keeps the session");
     assert.deepEqual(view.mfa(), { enrolled: true, pending: false });
 
     disableReply = reply(401, { error: "invalid username or password" });
@@ -3622,6 +3660,7 @@ test("MFA settings enroll, confirm and disable with password re-auth and errors"
     await view.disableMfa(click);
     assert.equal(view.actionError(), "Contraseña de la cuenta incorrecta");
     assert.equal(view.disablePassword(), "", "password is cleared after a rejected attempt");
+    assert.equal(auth.token, "tok-session", "a wrong password must not sign the session out");
     assert.equal(auth.method, "ldap", "a wrong password must not sign the session out");
     assert.deepEqual(view.mfa(), { enrolled: true, pending: false });
 
@@ -3633,6 +3672,7 @@ test("MFA settings enroll, confirm and disable with password re-auth and errors"
       view.actionError(),
       "Demasiados intentos fallidos. Inténtalo de nuevo en 1 min 30 s",
     );
+    assert.equal(auth.token, "tok-session", "a lockout keeps the session");
     assert.deepEqual(view.mfa(), { enrolled: true, pending: false });
 
     disableReply = null;
@@ -3646,9 +3686,14 @@ test("MFA settings enroll, confirm and disable with password re-auth and errors"
       body: { code: "654321", password: " pw-disable " },
     });
     assert.equal(view.disablePassword(), "", "password is cleared after success");
-    assert.equal(view.notice(), "MFA desactivada");
-    assert.deepEqual(view.mfa(), { enrolled: false, pending: false });
+    assert.equal(auth.token, "", "session is cleared after MFA disable");
+    assert.equal(auth.method, "");
+    assert.equal(auth.notice, MFA_SESSION_CHANGED_ES);
+    assert.equal(calls.at(-1).path, "/api/auth/mfa/disable", "no refresh with a dead session");
 
+    auth.method = "ldap";
+    auth.token = "tok-session";
+    auth.notice = "";
     globalThis.fetch = async (path, { method = "GET" } = {}) => {
       calls.push({ method, path });
       if (path === "/api/auth/mfa/enroll" && method === "POST") {
@@ -3671,6 +3716,8 @@ test("MFA settings enroll, confirm and disable with password re-auth and errors"
     assert.equal(conflict.actionError(), "MFA ya está activada");
   } finally {
     auth.method = "";
+    auth.token = "";
+    auth.notice = "";
   }
 });
 

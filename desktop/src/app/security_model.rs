@@ -366,6 +366,19 @@ impl MfaEnrollmentReveal {
     }
 }
 
+/// The server invalidates every session when MFA is confirmed or disabled.
+pub fn mfa_confirm_ends_session(result: &Result<api::MfaEnrolled, String>) -> bool {
+    matches!(result, Ok(reply) if reply.enrolled)
+}
+
+pub fn mfa_disable_ends_session(result: &Result<api::MfaEnrolled, String>) -> bool {
+    matches!(result, Ok(reply) if !reply.enrolled)
+}
+
+pub fn mfa_session_changed_notice() -> &'static str {
+    i18n::t("security.mfa_session_changed")
+}
+
 /// Localized error for an MFA endpoint failure; unknown details keep the
 /// generic MFA wrapper.
 pub fn map_mfa_error(error: &str) -> String {
@@ -2184,6 +2197,28 @@ mod tests {
             }),
         );
         assert!(state.mfa.reveal.is_none(), "reload outside pending drops reveal");
+    }
+
+    #[test]
+    fn mfa_change_ends_the_session_and_has_a_localized_notice() {
+        assert!(mfa_confirm_ends_session(&Ok(api::MfaEnrolled {
+            enrolled: true
+        })));
+        assert!(!mfa_confirm_ends_session(&Ok(api::MfaEnrolled {
+            enrolled: false
+        })));
+        assert!(!mfa_confirm_ends_session(&Err("boom".into())));
+        assert!(mfa_disable_ends_session(&Ok(api::MfaEnrolled {
+            enrolled: false
+        })));
+        assert!(!mfa_disable_ends_session(&Ok(api::MfaEnrolled {
+            enrolled: true
+        })));
+        assert!(!mfa_disable_ends_session(&Err("boom".into())));
+        assert_eq!(
+            mfa_session_changed_notice(),
+            "La sesión se cerró porque cambió la MFA. Vuelve a iniciar sesión."
+        );
     }
 
     #[test]

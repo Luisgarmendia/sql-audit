@@ -1,7 +1,7 @@
 <script>
   import { onMount, untrack } from "svelte";
   import { apiJSON } from "./api.js";
-  import { auth } from "./auth.svelte.js";
+  import { auth, clearToken } from "./auth.svelte.js";
   import { t } from "./i18n.svelte.js";
   import {
     mapMfaEnrollment,
@@ -146,8 +146,8 @@
       enrollment = null;
       copied = "";
       errors = {};
-      notice = t("security.mfa.enabled");
-      await loadMfa();
+      // The server invalidates every session when MFA changes.
+      clearToken(t("security.mfa.sessionChanged"));
     } catch (err) {
       if (err?.status === 403) {
         unavailable = true;
@@ -181,8 +181,8 @@
       enrollment = null;
       copied = "";
       errors = {};
-      notice = t("security.mfa.disabled");
-      await loadMfa();
+      // The server invalidates every session when MFA changes.
+      clearToken(t("security.mfa.sessionChanged"));
     } catch (err) {
       if (err?.status === 403) {
         unavailable = true;

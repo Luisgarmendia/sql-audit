@@ -393,4 +393,12 @@ test("MFA i18n dictionaries have ES/EN labels for status and actions", () => {
   assert.equal(securityEn["security.mfa.lockedOutWait"], "Too many failed attempts. Try again in {wait}");
   assert.equal(securityEs["security.err.mfaPasswordRequired"], "Introduce la contraseña de tu cuenta");
   assert.equal(securityEn["security.err.mfaPasswordRequired"], "Enter your account password");
+  assert.equal(
+    securityEs["security.mfa.sessionChanged"],
+    "La sesión se cerró porque cambió la MFA. Vuelve a iniciar sesión.",
+  );
+  assert.equal(
+    securityEn["security.mfa.sessionChanged"],
+    "Your session ended because MFA changed. Sign in again.",
+  );
 });

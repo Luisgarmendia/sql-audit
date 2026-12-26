@@ -636,6 +636,15 @@ impl ControlPlane {
             .is_some_and(|session| model::mfa_available(session.method))
     }
 
+    /// MFA changes invalidate every server session: drop the local session
+    /// and show the reason on the sign-in screen.
+    fn end_session_after_mfa_change(&mut self, cx: &mut Context<Self>) {
+        self.on_unauthorized();
+        self.login
+            .set_info(model::mfa_session_changed_notice().to_string());
+        cx.notify();
+    }
+
     fn enroll_security_mfa(&mut self, cx: &mut Context<Self>) {
         if self.deny_viewer(cx) || !self.security_gate() || !self.mfa_session_ready() {
             return;
@@ -710,6 +719,7 @@ impl ControlPlane {
                     result
                 })
                 .await;
+            let ends_session = model::mfa_confirm_ends_session(&result);
             let _ = this.update(cx, |this, cx| {
                 let unauthorized = result
                     .as_ref()
@@ -719,7 +729,11 @@ impl ControlPlane {
                     this.security.mfa.abort_action(generation);
                     this.on_unauthorized();
                 } else if this.security.mfa.finish_confirm(generation, result) {
-                    this.refresh_security_audit(cx);
+                    if ends_session {
+                        this.end_session_after_mfa_change(cx);
+                    } else {
+                        this.refresh_security_audit(cx);
+                    }
                 }
                 cx.notify();
             });
@@ -763,6 +777,7 @@ impl ControlPlane {
                     result
                 })
                 .await;
+            let ends_session = model::mfa_disable_ends_session(&result);
             let _ = this.update(cx, |this, cx| {
                 let unauthorized = result
                     .as_ref()
@@ -772,7 +787,11 @@ impl ControlPlane {
                     this.security.mfa.abort_action(generation);
                     this.on_unauthorized();
                 } else if this.security.mfa.finish_disable(generation, result) {
-                    this.refresh_security_audit(cx);
+                    if ends_session {
+                        this.end_session_after_mfa_change(cx);
+                    } else {
+                        this.refresh_security_audit(cx);
+                    }
                 }
                 cx.notify();
             });
