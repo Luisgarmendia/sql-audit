@@ -39,3 +39,29 @@ None blocks the release. From the independent verifier at 19a161c.
   field in `AuditHealth`.
 - There is no agent lock on Linux.
 - Idle CPU of 1.28 s per minute with 16 open files after a SQL Server restart on a quiet audit.
+
+## Resolution (updated for v0.1.60)
+
+Original text above is kept as written. Status of each item:
+
+| Item | Status | Release / fix |
+|---|---|---|
+| 1 Installers accept the first `Running` | DONE | v0.1.57 (`8b945da`): `agent-bin install`, `install-windows.ps1` and `install-systemd.sh` require the service to stay Running/active ~4 s and roll back on failure. |
+| 2 Update crash before startup rollback | DONE | v0.1.57 (`5410364`): verified rollback before config/logging, foreground and service. |
+| 3 CI `crashingUpdateRollsBack` guard assertion | DONE | v0.1.57 (`8b945da`): `scripts/ci/agent-service.mjs` asserts the restored guard line in the log. |
+| 4 Deliberate-empty recovery list (`actions= ""`) | DONE | v0.1.57 (`8b945da`): recovery keeps an explicit empty list when the non-crash flag is set; `recovery_tests.rs`. |
+| 5 Coverage pruning clock/position/lag | DONE | v0.1.59 (`b8185f7`): persisted prune cursor and watermark, bounded 1000-row budget, clock-safe evaluation; `coverage_state_test.go`. |
+| 6 Case-folded past-incident index | DONE | v0.1.59 (`b8185f7`): migration `0044_alarm_incident_spelling_index.sql` adds `idx_alarm_incidents_rule_lower_group`. |
+| 7 `restart_not_supported` machine reason | DONE | v0.1.58 (`6a94f4c`): additive `restart_blocker` (`not_a_service`, `recovery_not_configured`, `recovery_unverified`) localized in web/desktop with legacy message fallback. |
+| Per-audit file list and clock step back | DONE | v0.1.44 (already noted above). |
+| Backlog read cost / bounded `varbinary(n)` | DONE | v0.1.44 (already noted above; inventory uses bounded `varbinary` since v0.1.60). |
+| Regression test repeated rows at page sizes 1/2/3/50 | DONE | v0.1.44 (already noted above). |
+| Inventory invalid name / whole list stops / order stuck `received` | DONE | v0.1.60 (`4142aef`): bounded varbinary names, lenient UTF-16 decode, per-database isolation; `read_inventory` order completes `done`. |
+| `server-spec` 50005 after audit recreate | DONE | v0.1.60 (`ae28c2b`): stale `SqlAuditPlatform_DB` disabled when enabled, dropped and recreated for the current audit; `setup-sql-audit.sql` only that guarded drop; missing audit THROW 50004 unchanged. |
+| `health/monitor.go` notice and read error share `read_error` | DONE | v0.1.60 (`39b5bc6`): `AuditHealth.notice` field 19, migration `0045`, `audit_notice` warn independent from `read_error`, distinct monitor kinds notify a later read error. |
+| `store/incident_events.go` unreadable incident lists no events | DONE | v0.1.60 (`9873088`): incident detail/events/breakdown/evidence include `UNREADABLE_RECORD` forms for sensitive-action rules. |
+| Recover rows skipped before 0.1.43 without duplicates | DEFERRED | Not changed in v0.1.60. No duplicate-free recovery path exists: `.reread` deliberately re-reads every file and re-fires alarms (`docs/features/audit-ingestion/data.md`); a backfill would need a new sequence-preserving mode. Documented decision, deferred. |
+| Desktop `statement_incomplete` | DONE | v0.1.56 (`b97fe68`): desktop shows the incomplete-statement notice and missing parts. |
+| Reading mode visible in `AuditHealth` | DONE | v0.1.58 (`6a94f4c`): field 18/`reading_mode`, migration `0043`, `reading_degraded` reason and web/desktop detail. |
+| Linux agent lock | DONE | v0.1.57 (`5410364`): abstract Unix socket instance lock per canonical data directory; a second pipeline fails fast. |
+| Idle CPU 1.28 s/min with 16 open files | DONE | v0.1.59 (`a0b4776`): quiet named-file polling backs off 5 s→4 min; simulated 16-file scenario cut queries 1920→112 (~17x). |

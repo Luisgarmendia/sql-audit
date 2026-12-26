@@ -63,7 +63,11 @@ Figure — Alarms: rule evaluation over stored events, the incident lifecycle an
 - An incident exposes its related events, a breakdown and a CSV export,
   computed on demand with the engine's own conditions
   (`control-plane/internal/store/incident_events.go`; endpoints in [HTTP API](../../api/http.md)).
-  Batch/RPC_COMPLETED rows are hidden from ordinary incident views; a `rows_over`
+  When the rule selects a sensitive action by name, the detail, related-events
+  list, breakdown and signed evidence export include the matching
+  `UNREADABLE_RECORD` events of the same rule form (same filters, conditions,
+  group and range) as the engine counted them; rule preview still excludes
+  them. Batch/RPC_COMPLETED rows are hidden from ordinary incident views; a `rows_over`
   (massread) incident lists the access events linked to its batches instead of
   the batch rows and its `event_count` follows that view. The incident detail in
   both consoles also downloads its signed evidence ZIP

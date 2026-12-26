@@ -282,6 +282,10 @@ instance is 404 `instance not found`.
 missing/not visible), reuse the database audit specification bound to it or
 create `SqlAuditPlatform_DB`, switch it `WITH (STATE = OFF)`, add
 `BATCH_COMPLETED_GROUP` only when missing, and switch it `WITH (STATE = ON)`.
+If `SqlAuditPlatform_DB` exists bound to a previous audit (`audit_guid IS NULL`
+or not the current `@audit_guid`), it is switched `WITH (STATE = OFF)` when
+enabled, dropped and recreated for the current audit instead of failing with
+THROW 50005; a missing server audit still raises THROW 50001/50004.
 `download=1` adds `Content-Disposition`. Missing parameters are 400, an unknown
 instance 404, and an invalid database identifier 400.
 
@@ -322,8 +326,11 @@ match it, keeping their other filters and conditions: the templates `sa`,
 `sysadmin`, `login`, `audit`, `bfok` and `ssms`, and custom rules whose plain
 `action` is `LOGIN_SUCCEEDED`, `GRANT`, `REVOKE`, `DENY`, `ADD_MEMBER` or
 `DROP_MEMBER`. So such an alarm may be raised by a record whose real action was a
-different one of the same category. Rule preview and the incident's event list do
-not include these matches: search the events by action `UNREADABLE_RECORD`.
+different one of the same category. The incident detail, related-events list,
+breakdown and evidence export include these unreadable-record events as the
+engine counted them (same filters, conditions, group and range); rule preview
+still does not include these matches: search the events by action
+`UNREADABLE_RECORD`.
 
 ### Evidence package (signed ZIP)
 
@@ -735,14 +742,19 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `enabled`, `status_desc`, `newest_event_at`, `lag_seconds`,
   `disk_free_bytes`, `disk_total_bytes`, `last_error` `{code, message}`,
   `audit_files`, `oldest_file_unix_ms`, `total_file_bytes`, `max_file_size_bytes`,
-  `max_rollover_files`, `degraded_message`, `reading_mode`; unmeasured
+  `max_rollover_files`, `degraded_message`, `reading_mode`, `notice`; unmeasured
   values are `null` except `reading_mode`, which is always present and `""`
   when unknown (including older agents), otherwise `per_file`, `whole_pattern`
-  or `full_scan_fallback`) and `reported_at`. An agent that never reported (older agent)
+  or `full_scan_fallback`, and `notice`, always present and `""` when none
+  (informational reading notices capped at 512 UTF-8 bytes; real read errors
+  remain in `last_error`) and `reported_at`. An agent that never reported (older agent)
   is `unknown` with the single reason `no_data` ("sin datos de salud"), empty
   `audits` and `reported_at` null. Reason codes (Spanish example messages below;
   English is served when negotiated): `audit_disabled`,
-  `audit_stopped`, `read_error`, `lag`, `disk_low`, `agent_offline` (critical: last heartbeat
+  `audit_stopped`, `read_error`, `audit_notice` (warn when `notice` is non-empty:
+  message `Aviso de lectura de auditoría: <notice>` / `Audit reading notice: <notice>`,
+  independent from `read_error` so both can appear together; older agents that
+  put notice text in `last_error_message` still show `read_error`), `lag`, `disk_low`, `agent_offline` (critical: last heartbeat
   older than 5 minutes, "Agente sin reportar desde hace N min"), `no_data`,
   `exclusions_degraded` (warn, message = `degraded_message`: reduced exclusion rules
   retry in the background, never critical `read_error`; old agents that put the text in
@@ -881,7 +893,14 @@ Sub-route dispatch for `/api/alarm-rules/` (`handleAlarmRuleByID`):
   `{"error":"script not found"}`; option validation errors are 400
   (`factory.go:474-520`). The `permission` category of `server-spec` includes
   `LOGIN_CHANGE_PASSWORD_GROUP` and `SCHEMA_OBJECT_PERMISSION_CHANGE_GROUP`
-  (table GRANT/REVOKE/DENY); older scripts must be re-applied. The catalogue payload and the option names are owned
+  (table GRANT/REVOKE/DENY); older scripts must be re-applied. A database audit
+  specification named `SqlAuditPlatform_DB` bound to a previous audit (`audit_guid
+  IS NULL` or another audit) is switched `WITH (STATE = OFF)` when enabled,
+  dropped and recreated for the current audit by the master xp_cmdshell section
+  (also in the bundle `setup-sql-audit.sql`), instead of failing with THROW
+  50005; a missing server audit still raises THROW 50004. `setup-sql-audit.sql`
+  contains only that guarded `DROP DATABASE AUDIT SPECIFICATION` (it never drops
+  the server audit or its specification). The catalogue payload and the option names are owned
   by `control-plane/internal/factory`; request/response detail beyond the
   content types is TBD (owner: factory package). `server-audit` never reads the
   exclusion rules and never writes, replaces or removes the audit `WHERE`
@@ -1162,8 +1181,10 @@ session is required; viewers get 403 and anonymous callers 401.
   admin, another method is 405 with `Allow: GET, PUT`. controld notifies when an
   agent's health changes to
   `warn`/`critical`, when a kind of reason (its code) not yet seen since the
-  agent was last `ok` appears under the same status, and when it recovers to
-  `ok`, to every enabled channel; see `docs/features/agents/README.md` and
+  agent was last `ok` appears under the same status (codes accumulate while the
+  agent is not `ok`, so a real `read_error` that appears while `audit_notice` is
+  present is notified as a new problem within the notice window), and when it
+  recovers to `ok`, to every enabled channel; see `docs/features/agents/README.md` and
   `docs/features/notification-channels/README.md`.
 - **LDAP.** `GET` returns `enabled`, `url`, `start_tls`,
   `insecure_skip_verify`, `ca_pem`, `bind_dn`, `bind_password_set`, `base_dn`,

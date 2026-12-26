@@ -13,6 +13,7 @@ sources:
   - control-plane/internal/integrity/integrity.go
   - control-plane/internal/store/migrations/0040_audit_resilience.sql
   - control-plane/internal/store/migrations/0043_audit_reading_mode.sql
+  - control-plane/internal/store/migrations/0045_audit_health_notice.sql
   - control-plane/internal/health/drift.go
   - control-plane/internal/store/migrations/0039_baseline.sql
   - web/src/lib/IntegrityPanel.svelte
@@ -36,11 +37,12 @@ audit coverage work (`odd/tasks/audit-health-stage2.md`, S3/S4).
    transaction (`store.ReplaceAgentAuditHealth`): paths no longer reported are
    deleted, an empty report clears them. At most 64 paths per heartbeat are kept.
    Coverage fields (`audit_files`, `oldest_file_unix_ms`, `total_file_bytes`,
-   `max_file_size_bytes`, `max_rollover_files`), `reading_mode` and
-   `degraded_message` are stored per path; `reading_mode` is `per_file`,
-   `whole_pattern`, `full_scan_fallback` or `""` when unknown (old agents or
-   unrecognized values); `degraded_message` is kept separate and never fills
-   `last_error_*`.
+   `max_file_size_bytes`, `max_rollover_files`), `reading_mode`,
+   `degraded_message` and `notice` are stored per path; `reading_mode` is
+   `per_file`, `whole_pattern`, `full_scan_fallback` or `""` when unknown (old
+   agents or unrecognized values); `degraded_message` and `notice` (informational
+   reading notices, capped at 512 UTF-8 bytes on ingest) are kept separate from
+   `last_error_*`, which carry only real read errors.
    The same heartbeat replaces the instance's `agent_file_counts` from
    `file_progress` (`store.ReplaceAgentFileCounts`, cap 200 distinct files; empty
    names and zero rows are skipped; an empty report clears the instance counts).
@@ -63,7 +65,10 @@ instance) and `integrity_seals` (see [Integrity seals](#integrity-seals)). Legac
 rows keep the new columns NULL. Migration `0043_audit_reading_mode.sql` adds the
 non-null `reading_mode` column (`TEXT`, default `''`: `per_file`,
 `whole_pattern`, `full_scan_fallback` or empty when unknown); existing rows
-keep `''`.
+keep `''`. Migration `0045_audit_health_notice.sql` adds the non-null `notice`
+column (`TEXT`, default `''`) for informational reading notices (unreadable-record
+count, path-not-read and other non-error notices); ingest caps it at 512 UTF-8
+bytes and existing rows keep `''`.
 
 ## Status rules (`internal/health`)
 
@@ -72,6 +77,7 @@ keep `''`.
 | Audit disabled (`enabled` false) | `audit_disabled` | critical |
 | `status_desc` not `STARTED` (and audit not already reported disabled) | `audit_stopped` | critical |
 | Last read error code or message present (e.g. 33224, missing files) | `read_error` | critical |
+| `notice` non-empty (unreadable-record count, never-read path, other non-error notice) | `audit_notice` | warn |
 | `degraded_message` non-empty (reduced exclusion rules; message = `degraded_message`) | `exclusions_degraded` | warn |
 | `reading_mode` is `whole_pattern` or `full_scan_fallback` (single-cursor / failed incremental read message) | `reading_degraded` | warn |
 | Coverage window and lag at least half the window apart (`atraso >= 50%` of window) | `coverage_at_risk` | warn |
@@ -95,6 +101,11 @@ stable `code`, a `message` in the resolved language (`Accept-Language`, then
 `SQLAUDIT_LANG`, default Spanish) and the audit `path`. A degraded message never
 suppresses another reason and never turns into `read_error`; old agents that put
 the text in `last_error_message` still show critical `read_error`.
+A non-empty `notice` produces warn `audit_notice` with the localized message
+`Aviso de lectura de auditoría: <notice>` / `Audit reading notice: <notice>`,
+independent of `read_error`: a real read error can appear alongside it as
+critical `read_error`. Older agents that put notice text in `last_error_message`
+(no code) still show critical `read_error`.
 
 `reading_degraded` warns while the path is read as `whole_pattern` or
 `full_scan_fallback`, with the resolved-language message: for `whole_pattern`
@@ -204,17 +215,18 @@ specification state (`health/drift.go`, `api/overview.go`, `docs/api/http.md`).
 `GET /api/agents` items gain `health` and `GET /api/overview` gains
 `agents_health` (`{warn, critical}`, scoped like `agents_online`). The health
 `audits[]` objects also expose the additive coverage fields,
-`degraded_message` and `reading_mode`; reason codes and server messages
+`degraded_message`, `reading_mode` and `notice` (always present, `""` when none);
+reason codes and server messages
 (localized by `Accept-Language` / `SQLAUDIT_LANG`, default Spanish) include the
-new codes above, including `reading_degraded`. Reconciliation, seals and
+new codes above, including `reading_degraded` and `audit_notice`. Reconciliation, seals and
 verification are under `/api/integrity/*`:
 see `docs/api/http.md`.
 
 ## Web console
 
 The agent health views (`web/src/lib/agentHealth.js`, `AgentsTable.svelte`,
-`HealthCard.svelte`) know `exclusions_degraded` (warn), `reading_degraded`
-(warn), `coverage_at_risk`
+`HealthCard.svelte`) know `audit_notice` (warn), `exclusions_degraded` (warn),
+`reading_degraded` (warn), `coverage_at_risk`
 (warn) and `coverage_exceeded` (critical). Each reason shows its localized
 title (ES/EN) followed by the server message when present (the web console's
 API client sends its active locale as `Accept-Language: es|en`, so the server
@@ -236,6 +248,12 @@ desktop health detail adds a
 empty values and showing unknown non-empty values as sent. Its
 `reading_degraded` reason shows the server message, or the localized fallback
 title when the message is empty.
+
+Both consoles show a non-empty `notice` in the audit detail: the web Agents
+table adds an `Aviso`/`Notice` row and the desktop adds `aviso: <notice>` /
+`notice: <notice>`; an empty notice is hidden. The `audit_notice` reason uses
+the localized title `aviso de lectura de auditoría` / `audit reading notice`
+when the server message is empty.
 
 In the web console, Integrity is a dedicated **Integridad** view
 (`?view=integrity`, after Reports). It has an instance selector, the selected
@@ -387,5 +405,10 @@ refusal bodies carry the additive `restart_blocker` (`not_a_service`,
 desktop (`remote_view.rs`) consoles localize that structured code first and fall
 back to the legacy English message of `restart_not_supported` for older servers
 (the web console's POST refusal still uses the legacy message because its API
-client exposes only the error text). Operator view:
+client exposes only the error text). `read_inventory` reads database names as
+bounded `varbinary` with lenient UTF-16 decode (invalid code units become
+U+FFFD) and isolates per-database parse and read failures: a database with an
+invalid name becomes an error entry for that database only, the other databases
+are still inventoried, and the order finishes `done` instead of staying
+`received` (further orders are no longer refused with 409). Operator view:
 `docs/operations/remote-agent-actions.md`.

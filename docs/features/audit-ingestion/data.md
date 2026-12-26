@@ -191,7 +191,10 @@ At most 64 files that no audit writes are identified, and 64 read, per poll.
 A batch file that cannot be read is kept as `<cursor file>.pending.damaged-<time>` and
 reported in the path's health. A position or batch that cannot be written stops its path,
 which retries; the others go on. On Windows a second agent cannot start on the same state
-folder (`<cursor file>.lock`); Linux has no such lock: run one agent per folder.
+folder (`<cursor file>.lock`). On Linux the agent takes an abstract Unix socket instance
+lock per canonical data directory before opening the buffer, so a second pipeline
+(foreground or service) fails fast for the same data directory; management commands are
+not blocked.
 
 **Cursor files of older versions** are read: files whose name is older than the file of
 their position count as already read (one still being written is read for what is newer
@@ -283,8 +286,11 @@ A record never blocks the ones after it:
 - Connection, TLS and SQL Server errors (permissions included) are retried as before.
 
 The agent logs each unreadable record. For ten minutes after the last one, the path
-reports the count since the agent started as its error; then it clears, so that a later
-problem changes the status again.
+reports the count since the agent started as an informational notice (`AuditHealth.notice`),
+not as a read error; then it clears, so that a later problem changes the status again.
+The control plane maps a non-empty `notice` to warn `audit_notice`, separate from
+`read_error`; real read errors stay in `last_error_code`/`last_error_message`, and older
+agents that still put notices in `last_error_message` show `read_error`.
 
 ### Split records and connections
 
@@ -431,6 +437,16 @@ Rules:
 
 - Only online user databases are read: `database_id > 4 AND state = 0`
   (`USER_DATABASES_SQL`).
+- Database and object names and text labels (`sys.databases.name`, schema/table/column
+  names, `data_type`, classifications) are read as bounded `varbinary`
+  (`nvarchar(128)` → `varbinary(256)` for database names, `nvarchar(256)` →
+  `varbinary(512)` for table/column/classification text, `nvarchar(16)` →
+  `varbinary(256)` for sensitivity rank) and decoded as UTF-16 leniently, replacing
+  invalid code units with U+FFFD. A database row or a database read/parse that still
+  fails is isolated to that database (reported as `DatabaseState::Error`; an unreadable
+  database-name row reports an empty database name) while the rest of the list and the
+  other databases are processed, so `read_all_inventories` returns and the pending
+  `read_inventory` order completes `done` instead of staying `received`.
 - Classifications come from `<db>.sys.sensitivity_classifications WHERE class = 1`
   and are joined to columns by `(object_id, column_id)`
   (`classifications_sql`, `map_inventory`). A failed classification query logs
@@ -570,9 +586,10 @@ one per pattern. Each path has its own cursor, pending batch and health.
 - `AUTO` looks for audits again every 5 minutes (every minute after a failed lookup), also
   while every path is idle, on a connection it keeps. A moved folder or a new audit is
   read from then on; only a changed result is logged.
-- A path that cannot be opened shows the reason as its error in the console. So does a
-  path that has had no successful poll five minutes after the agent took it; a path that
-  is only quiet has been polled and shows no such error.
+- A path that cannot be opened shows the reason as its error in the console. A path that
+  has had no successful poll five minutes after the agent took it shows an informational
+  `notice` (`audit_notice`, not `read_error`); a path that is only quiet has been polled
+  and shows no such notice.
 - A path the lookup no longer finds (folder moved, audit disabled or dropped) is still read
   to its end, also across restarts, and then closed. Its cursor stays: if it comes back it
   continues where it was. While it cannot be read it is retried and shows its error.

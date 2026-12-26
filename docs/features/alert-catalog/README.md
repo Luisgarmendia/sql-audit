@@ -310,9 +310,12 @@ database through the console toggle (`GET/PUT /api/row-counts`, admin for PUT,
 viewer for GET); enabling requires the instance to collect `dml` (else 409/400
 naming dml) and adds `admin` to its categories. `GET /api/row-counts/script`
 returns the idempotent T-SQL the DBA runs in the target database: `USE [db]`,
-reuse the database audit specification bound to `SqlAuditPlatform` or create
-`SqlAuditPlatform_DB`, switch it `WITH (STATE = OFF)`, add
-`BATCH_COMPLETED_GROUP` only when missing and switch it `WITH (STATE = ON)`.
+verify server audit `SqlAuditPlatform` (THROW 50001/50004 when missing/not
+visible); if `SqlAuditPlatform_DB` exists bound to a NULL or previous audit,
+switch it `WITH (STATE = OFF)` when enabled and drop it; reuse the database
+audit specification bound to `SqlAuditPlatform` or create `SqlAuditPlatform_DB`,
+switch it `WITH (STATE = OFF)`, add `BATCH_COMPLETED_GROUP` only when missing
+and switch it `WITH (STATE = ON)`.
 The product agent login lacks `ALTER ANY DATABASE AUDIT` so a DBA must run it;
 disabling the toggle removes only the platform row and the SQL group stays until
 the DBA removes it.

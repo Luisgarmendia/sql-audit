@@ -236,10 +236,12 @@ It uses the same agent login and needs no permission beyond `agent-permissions`.
 
 `GET/PUT /api/row-counts` toggles row counts per database (`row_counts_databases`);
 `GET /api/row-counts/script` returns the idempotent T-SQL the DBA runs in the
-target database (`USE [db]`, reuse the specification bound to
-`SqlAuditPlatform` or create `SqlAuditPlatform_DB`, `STATE = OFF`, add
-`BATCH_COMPLETED_GROUP` only when missing, `STATE = ON`). Enabling requires the
-instance to collect `dml` (access events and `RPC_COMPLETED` need it; dml is not
+target database (`USE [db]`, verify server audit `SqlAuditPlatform` (THROW
+50001/50004 when missing/not visible); if `SqlAuditPlatform_DB` exists bound to
+a NULL or previous audit, switch it `STATE = OFF` when enabled and drop it;
+reuse the specification bound to the audit or create `SqlAuditPlatform_DB`,
+`STATE = OFF`, add `BATCH_COMPLETED_GROUP` only when missing, `STATE = ON`).
+Enabling requires the instance to collect `dml` (access events and `RPC_COMPLETED` need it; dml is not
 added automatically because it audits all DML of every database) and adds
 `admin` (needed for `BATCH_COMPLETED`). The SQL group stays if the toggle is
 disabled until the DBA removes it.

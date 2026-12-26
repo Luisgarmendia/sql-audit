@@ -359,10 +359,16 @@ audit action groups of the selected categories to the specification
   runtime and adds it through dynamic SQL, so the same script runs on every
   version and older servers print a "skipped" message.
 - The script is re-runnable over an existing specification. It never drops
-  the specification or the server audit: it adds only the missing groups,
+  the server specification or the server audit: it adds only the missing groups,
   switching the specification `OFF` for the change and back `ON` afterwards
   (also when an `ADD` fails). A cancelled batch can leave it off; see the
   [upgrade note](../../operations/release.md#password-changes-and-unlocks-login_change_password_group).
+- The master xp_cmdshell section (also in `setup-sql-audit.sql`) handles a
+  stale `SqlAuditPlatform_DB` bound to a NULL or previous audit: it is switched
+  `WITH (STATE = OFF)` when enabled, dropped and recreated for the current
+  audit, not rejected with 50005. A missing server audit still raises THROW
+  50001/50004; `setup-sql-audit.sql` contains only that guarded `DROP DATABASE
+  AUDIT SPECIFICATION`.
 - **Existing installations are not changed automatically.** After upgrading,
   the operator must regenerate the `server-spec` script (or
   `setup-sql-audit.sql`) and run it on each SQL Server to get the new groups.

@@ -423,8 +423,14 @@ do not change SQL Server by themselves. After upgrading the control plane, on
 1. Regenerate the `server-spec` script for the instance (or download a new
    agent bundle and use its `setup-sql-audit.sql`).
 2. Run it with a login that can alter server audit specifications. It is
-   re-runnable: the audit and the specification are kept, only missing groups
-   are added, and the specification state is restored.
+   re-runnable: the server audit and its specification are kept, only missing
+   groups are added, and the specification state is restored. In `master` it
+   also audits xp_cmdshell in `SqlAuditPlatform_DB`: if that named database
+   specification exists bound to a NULL or previous audit, it is switched
+   `WITH (STATE = OFF)` when enabled, dropped and recreated for the current
+   audit. The server audit is never dropped, and a missing server audit still
+   raises THROW 50001/50004 (`setup-sql-audit.sql` contains only that guarded
+   `DROP DATABASE AUDIT SPECIFICATION`).
 3. Run the `verify` script and confirm the new groups appear in section 2.
 
 `SENSITIVITY_CLASSIFICATION_CHANGE_GROUP` is added only on SQL Server 2019 or
