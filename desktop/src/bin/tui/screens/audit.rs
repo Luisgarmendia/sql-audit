@@ -224,6 +224,7 @@ impl AuditFilters {
             statement_q: self.statement_q.trim().to_string(),
             success: self.outcome.success(),
             range: self.range,
+            grouped: false,
             ..Filters::default()
         }
     }
@@ -1126,7 +1127,10 @@ mod tests {
 
     fn audit_load(offset: usize) -> ScreenEffect {
         ScreenEffect::LoadAudit {
-            filters: Filters::default(),
+            filters: Filters {
+                grouped: false,
+                ..Filters::default()
+            },
             offset,
         }
     }
@@ -1459,6 +1463,17 @@ mod tests {
         assert_eq!(value["principal"], "ana");
         assert_eq!(value["raw"]["rows_affected"], 1);
         assert_eq!(value["session_id"], "session-9");
+    }
+
+    #[test]
+    fn audit_api_query_requests_flat_events_explicitly() {
+        let mut filters = AuditFilters::default();
+        filters.q = "ana".into();
+        let api_filters = filters.to_api();
+        assert!(!api_filters.grouped);
+        let path = api::events_path(&api_filters, Utc::now(), 0);
+        assert!(path.contains("grouped=0"), "{path}");
+        assert!(!path.contains("grouped=1"), "{path}");
     }
 
     #[test]

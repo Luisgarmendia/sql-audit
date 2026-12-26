@@ -959,7 +959,10 @@ mod tests {
         assert_eq!(
             loads(&effect),
             vec![&LoadRequest::Audit {
-                filters: sql_audit_desktop::api::Filters::default(),
+                filters: sql_audit_desktop::api::Filters {
+                    grouped: false,
+                    ..sql_audit_desktop::api::Filters::default()
+                },
                 offset: 0
             }]
         );
@@ -1099,7 +1102,10 @@ mod tests {
         assert!(!state.loading);
 
         state.begin_load(&LoadRequest::Audit {
-            filters: Default::default(),
+            filters: sql_audit_desktop::api::Filters {
+                grouped: false,
+                ..sql_audit_desktop::api::Filters::default()
+            },
             offset: 0,
         });
         assert!(state.screens.audit.load.is_loading());

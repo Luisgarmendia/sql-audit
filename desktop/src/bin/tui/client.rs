@@ -123,6 +123,14 @@ fn load_incident_link(
     Ok((detail, events))
 }
 
+/// TUI audit list stays flat even when a caller built `Filters` from the
+/// grouped desktop default.
+pub(crate) fn flat_audit_filters(filters: &api::Filters) -> api::Filters {
+    let mut flat = filters.clone();
+    flat.grouped = false;
+    flat
+}
+
 /// Executes one load request against the control plane.
 pub fn load(base: &str, token: &str, tls: &TlsConfig, request: &LoadRequest) -> ScreenData {
     // The platform zone, so that a change shows with the next refresh. An
@@ -133,7 +141,8 @@ pub fn load(base: &str, token: &str, tls: &TlsConfig, request: &LoadRequest) -> 
     match request {
         LoadRequest::Panel => ScreenData::Panel(load_panel(base, token, tls)),
         LoadRequest::Audit { filters, offset } => ScreenData::Audit(
-            api::fetch_events(base, token, filters, *offset, tls).map_err(plain_error),
+            api::fetch_events(base, token, &flat_audit_filters(filters), *offset, tls)
+                .map_err(plain_error),
         ),
         LoadRequest::AuditRelated {
             incident_id,
@@ -178,6 +187,16 @@ pub fn load(base: &str, token: &str, tls: &TlsConfig, request: &LoadRequest) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flat_audit_filters_force_the_flat_event_listing() {
+        let filters = api::Filters::default();
+        assert!(filters.grouped);
+        let flat = flat_audit_filters(&filters);
+        assert!(!flat.grouped);
+        let path = api::events_path(&flat, chrono::Utc::now(), 0);
+        assert!(path.contains("grouped=0"), "{path}");
+    }
 
     #[test]
     fn errors_are_plain_spanish_and_never_echo_a_token() {
