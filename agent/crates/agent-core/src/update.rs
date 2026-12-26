@@ -64,15 +64,6 @@ fn make_executable(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Name of the in-progress download; removed on every failure.
-fn partial_file_name() -> &'static str {
-    if cfg!(windows) {
-        "agent-bin.exe.download"
-    } else {
-        "agent-bin.download"
-    }
-}
-
 /// A verified agent binary ready to be applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StagedUpdate {
@@ -297,10 +288,27 @@ impl AgentUpdater {
                 path: self.staging_dir.display().to_string(),
                 source,
             })?;
-        let partial = self.staging_dir.join(partial_file_name());
         let staged = self.staging_dir.join(staged_file_name());
+        let target = staged.clone();
+        let (partial, file) =
+            tokio::task::spawn_blocking(move || crate::safefs::create_temp_sibling(&target))
+                .await
+                .map_err(|error| UpdateError::Io {
+                    path: staged.display().to_string(),
+                    source: io::Error::other(error),
+                })?
+                .map_err(|source| UpdateError::Io {
+                    path: staged.display().to_string(),
+                    source,
+                })?;
         let result = self
-            .write_verified(info, &mut stream, &partial, &staged)
+            .write_verified(
+                info,
+                &mut stream,
+                &partial,
+                &staged,
+                tokio::fs::File::from_std(file),
+            )
             .await;
         if result.is_err() {
             remove_partial(&partial).await;
@@ -314,14 +322,12 @@ impl AgentUpdater {
         stream: &mut Streaming<DownloadAgentUpdateResponse>,
         partial: &Path,
         staged: &Path,
+        mut file: tokio::fs::File,
     ) -> Result<StagedUpdate, UpdateError> {
         let io_error = |path: &Path, source: io::Error| UpdateError::Io {
             path: path.display().to_string(),
             source,
         };
-        let mut file = tokio::fs::File::create(partial)
-            .await
-            .map_err(|source| io_error(partial, source))?;
         let mut hasher = Context::new(&SHA256);
         let mut written: u64 = 0;
         loop {

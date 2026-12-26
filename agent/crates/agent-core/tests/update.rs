@@ -278,6 +278,35 @@ async fn wait_until(mut condition: impl FnMut() -> bool) {
 }
 
 #[tokio::test]
+async fn staging_does_not_follow_a_pre_created_partial_link() {
+    bounded(async {
+        let (addr, _state, tls, _keep) = start_server(Served::new("0.2.0")).await;
+        let staging = tempfile::tempdir().unwrap();
+        let victim = staging.path().join("victim");
+        std::fs::write(&victim, b"unchanged").unwrap();
+        #[cfg(unix)]
+        let partial_name = "agent-bin.download";
+        #[cfg(windows)]
+        let partial_name = "agent-bin.exe.download";
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&victim, staging.path().join(partial_name)).unwrap();
+        #[cfg(windows)]
+        std::fs::hard_link(&victim, staging.path().join(partial_name)).unwrap();
+        let updater = make_updater(addr, tls, "0.1.0", staging.path());
+
+        let staged = updater
+            .check_and_stage()
+            .await
+            .unwrap()
+            .expect("a newer update is served");
+
+        assert_eq!(std::fs::read(&victim).unwrap(), b"unchanged");
+        assert_eq!(std::fs::read(&staged.path).unwrap(), binary());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn stages_newer_binary_and_verifies_bytes_size_and_sha() {
     bounded(async {
         let (addr, state, tls, _keep) = start_server(Served::new("0.2.0")).await;

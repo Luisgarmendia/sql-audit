@@ -405,9 +405,7 @@ fn compact_spool(path: &Path, max_bytes: u64) -> io::Result<u64> {
     if !body.is_empty() {
         body.push('\n');
     }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, body.as_bytes())?;
-    fs::rename(&tmp, path)?;
+    crate::safefs::write_atomic(path, body.as_bytes())?;
     Ok(used)
 }
 

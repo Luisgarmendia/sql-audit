@@ -147,11 +147,7 @@ impl RuleStore for FileRuleStore {
                 .collect(),
         };
         let body = serde_json::to_vec(&stored).map_err(|e| format!("encoding rules: {e}"))?;
-        let mut name = self.path.file_name().unwrap_or_default().to_os_string();
-        name.push(".tmp");
-        let tmp = self.path.with_file_name(name);
-        std::fs::write(&tmp, body)
-            .and_then(|()| std::fs::rename(&tmp, &self.path))
+        crate::safefs::write_atomic(&self.path, &body)
             .map_err(|e| format!("writing {}: {e}", self.path.display()))
     }
 }

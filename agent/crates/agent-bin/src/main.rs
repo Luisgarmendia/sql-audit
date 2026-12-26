@@ -274,6 +274,43 @@ fn is_pipeline_run(args: &[String]) -> bool {
         .any(|arg| matches!(arg.as_str(), "--check" | "--discover-audits" | "--peek"))
 }
 
+/// Fails startup when the data directory is writable by another principal.
+fn validate_data_dir(data_dir: &std::path::Path) -> Result<()> {
+    agent_core::safefs::validate_private_dir(data_dir).with_context(|| {
+        format!(
+            "agent data directory {} is not private to this account",
+            data_dir.display()
+        )
+    })?;
+    #[cfg(windows)]
+    if data_dir.exists() {
+        let findings = crate::winacl::findings(data_dir, None)
+            .context("checking the agent data directory permissions")?;
+        // The current user owns its temporary/data folders with inherited group
+        // entries; only broad built-in principals other than the account itself
+        // make the folder writable by another user here.
+        const BROAD: [&str; 5] = [
+            "S-1-1-0",
+            "S-1-5-11",
+            "S-1-5-32-545",
+            "S-1-5-32-546",
+            "S-1-5-7",
+        ];
+        let bad: Vec<_> = findings
+            .into_iter()
+            .filter(|f| BROAD.contains(&f.sid.as_str()))
+            .collect();
+        if !bad.is_empty() {
+            anyhow::bail!(
+                "agent data directory {} is writable by another principal: {}",
+                data_dir.display(),
+                crate::winacl::explain(&bad)
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Runs the agent (or `--check`) in the foreground until ctrl-c.
 pub fn run_foreground(args: Vec<String>) -> Result<ExitCode> {
     let exe_dir = std::env::current_exe()
@@ -282,6 +319,7 @@ pub fn run_foreground(args: Vec<String>) -> Result<ExitCode> {
     let pipeline = is_pipeline_run(&args);
     let data_dir = config::early_data_dir(&args, |key| std::env::var(key).ok(), exe_dir.as_deref());
     let _lock = if pipeline {
+        validate_data_dir(&data_dir)?;
         Some(platform::acquire_instance_lock(&data_dir)?)
     } else {
         None
@@ -450,6 +488,22 @@ mod tests {
         ] {
             assert!(!is_pipeline_run(&management), "{management:?}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn startup_refuses_a_data_directory_writable_by_another_principal() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let error = super::validate_data_dir(&data).unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains(&data.display().to_string()), "{text}");
+        assert!(text.contains("writable"), "{text}");
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(super::validate_data_dir(&data).is_ok());
     }
 
     #[test]

@@ -15,7 +15,7 @@
 
 use crate::pb::AuditEvent;
 use prost::Message;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -192,12 +192,10 @@ impl DiskBuffer {
             }
         }
         src.seek(SeekFrom::Start(skipped))?;
-        let tmp = self.path.with_extension("tmp");
-        let mut dst = File::create(&tmp)?;
-        io::copy(&mut src, &mut dst)?;
-        dst.sync_all()?;
-        drop(dst);
-        fs::rename(&tmp, &self.path)?;
+        crate::safefs::write_atomic_with(&self.path, |dst| {
+            io::copy(&mut src, dst)?;
+            Ok(())
+        })?;
         self.count -= n;
         self.used -= skipped;
         Ok(())
