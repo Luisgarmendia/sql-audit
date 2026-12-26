@@ -13,11 +13,12 @@ Harden console authentication and accountability: scoped API tokens with expiry/
 
 ## Tasks
 - T1 Exploration map of auth/sessions/tokens/audit/UI/tests (explorer running). (S2)
-- T2 v0.1.63 Go backend: scoped tokens store/migration 0047, auth middleware, session listing/revocation, admin action audit trail store + middleware/helpers + API endpoints + tests. (S2, S3)
-- T3 v0.1.63 web + desktop UI: tokens management, sessions view, audit trail view (Ajustes/account, ES/EN). (S2, S3)
-- T4 v0.1.63 docs + release notes + closure + publish. (S3, S4)
-- T5 v0.1.64 TOTP MFA enrollment/login/recovery/reset + UI + docs + publish. (S2, S3)
+- T2 v0.1.63 Go backend — done (4878778; migration 0047 api_tokens/admin_audit; tokens, sessions, audit; go test ./... + vet). (S2, S3)
+- T3 v0.1.63 web + desktop UI — done (a4701fc web, 2d22652 desktop, 527a043 bundle). (S2, S3)
+- T4 v0.1.63 docs + release notes + closure + publish — done (7deb4b4 notes, 12b091d bump, 9064857 docs, 4a1d7a4 token order rowid tie-break fix; ci 51962222045 green; Release 51962517067 success; gh release v0.1.63 9 assets). (S3, S4)
+- T5 v0.1.64 TOTP MFA (LDAP sessions): migration 0048 mfa_enrollments (sealed secret, pending, SHA-256 recovery code hashes, last_step); auth/totp.go (base32, HMAC-SHA1 6 digits 30s ±1, otpauth URI); endpoints GET/POST /api/auth/mfa, /enroll, /confirm, /disable; login optional code (401 mfa_required/mfa_invalid; recovery code consumed; replay step rejected); CLI controld mfa-reset -username; web Login MFA step + SecuritySettings MFA subsection; desktop auth login MFA step + security section; docs + publish v0.1.64. (S2, S3)
 
 ## Log
 - L1 User: "Dale sigue dejemls esto 100 de 10"
 - L2 Backlog table `backlog-2026-12` listed 10 items; recommendation: 1+2 (MFA/TOTP + sessions/tokens/audit trail) as next large block, 4 and 10 as quick wins.
+- L3 v0.1.63 published and verified (9 assets). v0.1.64 scope fixed: TOTP applies to LDAP (directory) login sessions; admin token remains break-glass without TOTP (cannot enroll); secrets sealed with store.SealSecret; recovery codes hashed; reset via local CLI. Migration 0048. Residual docs: docs/features/access-control/* stale (v0.1.63 fields missing); fix in docs pass later.
