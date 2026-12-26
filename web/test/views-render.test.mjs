@@ -59,6 +59,12 @@ const SEEDS = {
     instance_id: "instance_id", starts_local: "starts_local", ends_local: "ends_local", note: "note",
     errors: "errors", saveError: "saveError",
   },
+  "BackupSettings.svelte": {
+    loaded: "loaded", loadError: "loadError", forbidden: "forbidden", schedule: "schedule", form: "form",
+    errors: "errors", saving: "saving", saveError: "saveError", saveNotice: "saveNotice",
+    runBusy: "runBusy", runError: "runError", runNotice: "runNotice",
+    backups: "backups", backupsLoading: "backupsLoading", backupsError: "backupsError",
+  },
 };
 
 // A server render runs no handlers. For the flow tests the components hand
@@ -78,6 +84,7 @@ const EXPOSED = {
   "ReportScheduleForm.svelte": "submit, errors: () => errors, saveError: () => saveError, form: () => ({ name, kind, instance_id, principal, preset, range, cadence, weekday, time_of_day, format, channel_ids, enabled })",
   "MaintenanceWindows.svelte": "openNew, openEdit, closeForm, windowSaved, loadWindows, deleteWindow, windows: () => windows, actionError: () => actionError, notice: () => notice, loading: () => loading",
   "MaintenanceWindowForm.svelte": "submit, errors: () => errors, saveError: () => saveError, form: () => ({ instance_id, starts_local, ends_local, note })",
+  "BackupSettings.svelte": "loadSchedule, loadBackups, reload, save, runBackup, schedule: () => schedule, form: () => form, errors: () => errors, saveError: () => saveError, saveNotice: () => saveNotice, runError: () => runError, runNotice: () => runNotice, backups: () => backups, backupsError: () => backupsError, forbidden: () => forbidden, loadError: () => loadError",
   "Dashboard.svelte": "attention: () => attention, activateAttention, openMaintenance",
 };
 
@@ -117,6 +124,7 @@ async function moduleURL(file) {
 
 const { auth } = await load("auth.svelte.js");
 const { setLocale, dictionaries } = await load("i18n.svelte.js");
+const backupHelpers = await load("backup.js");
 
 async function renderView(name, seed, props = {}, role = "admin", contentLocale = "es") {
   const { render } = await import("svelte/server");
@@ -2274,4 +2282,181 @@ test("dashboard attention routes items to existing views and ignores baseline/un
   const nullView = globalThis.exposedByComponent["Dashboard.svelte"];
   nullView.activateAttention(nullView.attention().items[0]);
   assert.deepEqual(nullInstanceCalls, [""]);
+});
+
+const backupScheduleFixture = {
+  enabled: true, cadence: "weekly", weekday: 3, time_of_day: "02:30",
+  destination: "D:\\SqlAuditBackups", retention_count: 7,
+  passphrase_configured: true, timezone: "America/Tegucigalpa",
+  last_run_at: "2026-05-01T08:30:00Z", last_status: "ok", last_error: "",
+  last_file: "sqlaudit-backup-20260501-023000.sqlbackup",
+};
+const backupListFixture = {
+  directory: "D:\\SqlAuditBackups",
+  backups: [
+    { name: "sqlaudit-backup-20260501-023000.sqlbackup", size_bytes: 1572864, created_at: "2026-05-01T08:30:00Z" },
+    { name: "sqlaudit-backup-20260430-023000.sqlbackup", size_bytes: 512, created_at: "2026-04-30T08:30:00Z" },
+  ],
+};
+const backupSeed = (extra = {}) => ({
+  loaded: true,
+  schedule: backupScheduleFixture,
+  form: backupHelpers.backupFormFrom(backupScheduleFixture),
+  backups: backupListFixture,
+  ...extra,
+});
+
+test("backup settings show schedule form, passphrase status, timezone and backups for admins", async () => {
+  const html = await renderView("BackupSettings.svelte", backupSeed(), {});
+  has(html, "Copias de seguridad", "Habilitar copias de seguridad programadas", "Frecuencia",
+    "semanal", "Día de la semana", "miércoles", "Hora (HH:MM)", "Carpeta de destino", "D:\\SqlAuditBackups",
+    "Retención (copias)", "Guardar configuración de copias",
+    "Frase de contraseña configurada en el servidor; las copias se cifran.",
+    "Zona horaria de la plataforma: America/Tegucigalpa",
+    "Última ejecución", "correcta", "sqlaudit-backup-20260501-023000.sqlbackup",
+    "1,5 MB", "512 B", "actualizar", "Crear copia ahora",
+    "Copias disponibles", "Carpeta: D:\\SqlAuditBackups", "archivo", "tamaño", "creada");
+  assert.match(html, /type="time"/);
+  assert.match(html, /value="02:30"/);
+  has(html, "01/05/2026, 02:30:00", "30/04/2026, 02:30:00");
+});
+
+test("backup settings are read-only for viewers with an admin hint", async () => {
+  const html = await renderView("BackupSettings.svelte", backupSeed(), {}, "viewer");
+  has(html, "Copias de seguridad", "Requiere rol Administrador");
+  lacks(html, "Crear copia ahora", "Guardar configuración de copias", "Habilitar copias de seguridad programadas");
+});
+
+test("backup settings hide a forbidden GET behind the admin hint", async () => {
+  globalThis.fetch = async () => ({ ok: false, status: 403, json: async () => ({ error: "forbidden" }) });
+  await renderView("BackupSettings.svelte", { loaded: false }, {});
+  const view = globalThis.exposedByComponent["BackupSettings.svelte"];
+  await view.loadSchedule();
+  await view.loadBackups();
+  assert.equal(view.forbidden(), true);
+  assert.equal(view.loadError(), "");
+  assert.equal(view.backupsError(), "");
+  const blocked = await renderView("BackupSettings.svelte", { loaded: false, forbidden: true }, {});
+  has(blocked, "Requiere rol Administrador");
+  lacks(blocked, "error-banner");
+});
+
+test("backup settings validate, PUT the payload and surface server errors", async () => {
+  const calls = [];
+  globalThis.fetch = async (path, { method = "GET", body } = {}) => {
+    calls.push({ method, path, body: body && JSON.parse(body) });
+    return { ok: true, status: 200, json: async () => ({ ...backupScheduleFixture, retention_count: 5 }) };
+  };
+  await renderView("BackupSettings.svelte", backupSeed(), {});
+  const view = globalThis.exposedByComponent["BackupSettings.svelte"];
+  await view.save(click);
+  assert.deepEqual(calls, [{
+    method: "PUT", path: "/api/backup-schedule",
+    body: {
+      enabled: true, cadence: "weekly", weekday: 3, time_of_day: "02:30",
+      destination: "D:\\SqlAuditBackups", retention_count: 7,
+    },
+  }]);
+  assert.match(view.saveNotice(), /Configuración de copias guardada/);
+  assert.equal(view.form().retention_count, 5);
+
+  calls.length = 0;
+  await renderView("BackupSettings.svelte", backupSeed({
+    form: { enabled: true, cadence: "weekly", weekday: "", time_of_day: "25:00", destination: "relative", retention_count: 0 },
+  }), {});
+  const invalid = globalThis.exposedByComponent["BackupSettings.svelte"];
+  await invalid.save(click);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(invalid.errors(), {
+    destination: "backup.err.destinationAbsolute",
+    weekday: "backup.err.weekdayRequired",
+    time_of_day: "backup.err.time",
+    retention_count: "backup.err.retention",
+  });
+
+  globalThis.fetch = async () => ({ ok: false, status: 400, json: async () => ({ error: "destination does not exist" }) });
+  await renderView("BackupSettings.svelte", backupSeed(), {});
+  const failing = globalThis.exposedByComponent["BackupSettings.svelte"];
+  await failing.save(click);
+  assert.match(failing.saveError(), /destination does not exist/);
+});
+
+test("backing up now posts, reloads the list and surfaces conflicts", async () => {
+  const calls = [];
+  globalThis.fetch = async (path, { method = "GET" } = {}) => {
+    calls.push({ method, path });
+    if (path === "/api/backups/run" && method === "POST") {
+      return { ok: true, status: 200, json: async () => ({ name: "sqlaudit-backup-20260501-030000.sqlbackup", size_bytes: 2048, created_at: "2026-05-01T09:00:00Z" }) };
+    }
+    if (path === "/api/backups") return { ok: true, status: 200, json: async () => backupListFixture };
+    if (path === "/api/backup-schedule") {
+      return { ok: true, status: 200, json: async () => ({ ...backupScheduleFixture, last_run_at: "2026-05-01T09:00:00Z", last_file: "sqlaudit-backup-20260501-030000.sqlbackup" }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  await renderView("BackupSettings.svelte", backupSeed(), {});
+  const view = globalThis.exposedByComponent["BackupSettings.svelte"];
+  await view.runBackup();
+  assert.deepEqual(calls[0], { method: "POST", path: "/api/backups/run" });
+  assert.ok(calls.some((call) => call.method === "GET" && call.path === "/api/backups"));
+  assert.ok(calls.some((call) => call.method === "GET" && call.path === "/api/backup-schedule"));
+  assert.match(view.runNotice(), /Copia creada: sqlaudit-backup-20260501-030000\.sqlbackup/);
+
+  globalThis.fetch = async () => ({ ok: false, status: 409, json: async () => ({ error: "backup already running" }) });
+  await renderView("BackupSettings.svelte", backupSeed(), {});
+  const conflict = globalThis.exposedByComponent["BackupSettings.svelte"];
+  await conflict.runBackup();
+  assert.match(conflict.runError(), /Ya hay una copia en curso/);
+  assert.equal(conflict.runNotice(), "");
+});
+
+test("backup settings warn when the passphrase is missing and show the last error", async () => {
+  const html = await renderView("BackupSettings.svelte", backupSeed({
+    schedule: {
+      ...backupScheduleFixture,
+      passphrase_configured: false,
+      last_status: "error",
+      last_error: "open D:\\SqlAuditBackups: access denied",
+      last_file: "",
+    },
+    backups: { directory: "D:\\SqlAuditBackups", backups: [] },
+  }), {});
+  has(html, "CONTROLD_BACKUP_PASSPHRASE", "Frase de contraseña no configurada",
+    "open D:\\SqlAuditBackups: access denied", "Aún no hay copias.");
+  assert.match(html, /backup-status-tag error/);
+  lacks(html, "sqlaudit-backup-20260501-023000.sqlbackup");
+});
+
+test("settings view includes the backups section", async () => {
+  const html = await renderView("SettingsView.svelte", {}, {});
+  has(html, "Copias de seguridad");
+});
+
+test("backup strings exist in ES and EN with key parity", () => {
+  assert.deepEqual(Object.keys(dictionaries.en).sort(), Object.keys(dictionaries.es).sort());
+  const keys = [
+    "backup.title", "backup.intro", "backup.loadFailed", "backup.enabled", "backup.fCadence",
+    "backup.cadence.daily", "backup.cadence.weekly", "backup.fWeekday", "backup.weekday.0", "backup.weekday.6",
+    "backup.fTime", "backup.fDestination", "backup.fDestinationHelp", "backup.fRetention",
+    "backup.fRetentionHelp", "backup.save", "backup.saving", "backup.saved", "backup.saveFailed",
+    "backup.err.destinationRequired", "backup.err.destinationAbsolute", "backup.err.cadence",
+    "backup.err.weekdayRequired", "backup.err.time", "backup.err.retention", "backup.passphraseTitle",
+    "backup.passphraseOk", "backup.passphraseMissing", "backup.timezone", "backup.lastRun",
+    "backup.neverRun", "backup.status.ok", "backup.status.error", "backup.status.never", "backup.lastError",
+    "backup.lastFile", "backup.runNow", "backup.running", "backup.runDone", "backup.runFailed",
+    "backup.runConflict", "backup.listTitle", "backup.refresh", "backup.listLoadFailed", "backup.empty",
+    "backup.directory", "backup.caption", "backup.thName", "backup.thSize", "backup.thCreated",
+  ];
+  for (const locale of ["es", "en"]) {
+    for (const key of keys) {
+      assert.equal(typeof dictionaries[locale][key], "string", locale + " missing " + key);
+      assert.ok(dictionaries[locale][key].length > 0, locale + " empty " + key);
+    }
+  }
+  assert.equal(dictionaries.es["backup.title"], "Copias de seguridad");
+  assert.equal(dictionaries.en["backup.title"], "Backups");
+  assert.equal(dictionaries.es["backup.runNow"], "Crear copia ahora");
+  assert.equal(dictionaries.en["backup.runNow"], "Back up now");
+  assert.equal(dictionaries.es["backup.err.retention"], "La retención debe ser un número entero entre 1 y 50");
+  assert.ok(dictionaries.en["backup.passphraseMissing"].includes("CONTROLD_BACKUP_PASSPHRASE"));
 });

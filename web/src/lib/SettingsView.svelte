@@ -12,6 +12,7 @@
   import DeliveriesSettings from "./DeliveriesSettings.svelte";
   import HealthSettings from "./HealthSettings.svelte";
   import ArchiveSettings from "./ArchiveSettings.svelte";
+  import BackupSettings from "./BackupSettings.svelte";
   import ZoneSettings from "./ZoneSettings.svelte";
   import { indexStatus, lateRowsStatus, validateHotDays } from "./storageSettings.js";
 
@@ -388,6 +389,8 @@
   <ZoneSettings />
 
   <ArchiveSettings {refreshToken} {onConsult} />
+
+  <BackupSettings {refreshToken} />
 
   <SmtpSettings />
 
