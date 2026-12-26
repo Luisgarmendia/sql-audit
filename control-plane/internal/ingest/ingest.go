@@ -614,6 +614,7 @@ const (
 	maxStatusDescBytes      = 64
 	maxErrorMessageBytes    = 2048
 	maxDegradedMessageBytes = 512
+	maxNoticeBytes          = 512
 	maxFileProgressEntries  = 200
 )
 
@@ -686,6 +687,7 @@ func auditHealthFromProto(in []*pb.AuditHealth) []store.AuditHealth {
 			row.DegradedMessage = &v
 		}
 		row.ReadingMode = readingModeFromProto(h.GetReadingMode())
+		row.Notice = truncateUTF8(h.GetNotice(), maxNoticeBytes)
 		out = append(out, row)
 	}
 	return out

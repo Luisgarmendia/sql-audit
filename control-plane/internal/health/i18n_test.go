@@ -26,6 +26,8 @@ func TestEvaluateLangEnglish(t *testing.T) {
 			`Audit "AuditA" is not started (status STOPPED)`},
 		{"read error", []store.AuditHealth{with(func(a *store.AuditHealth) { a.LastErrorCode = ptr(int32(33224)) })}, evalNow,
 			"Error reading audit files (code 33224)"},
+		{"audit notice", []store.AuditHealth{with(func(a *store.AuditHealth) { a.Notice = "1 unreadable audit record" })}, evalNow,
+			"Audit reading notice: 1 unreadable audit record"},
 		{"lag", []store.AuditHealth{with(func(a *store.AuditHealth) { a.LagSeconds = ptr(int64(1000)) })}, evalNow,
 			"No new events for 16 min"},
 		{"disk low", []store.AuditHealth{with(func(a *store.AuditHealth) {

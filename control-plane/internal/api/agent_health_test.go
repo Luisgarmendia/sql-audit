@@ -81,6 +81,9 @@ func TestAgentsHealth(t *testing.T) {
 		!sameTime(audit["newest_event_at"], newest) || audit["disk_total_bytes"] != nil || audit["last_error"] != nil {
 		t.Fatalf("audit = %#v", audit)
 	}
+	if notice, ok := audit["notice"]; !ok || notice != "" {
+		t.Fatalf("audit notice = %#v (present %v), want empty string always present", notice, ok)
+	}
 	lag := hl("lagging")
 	r0 := lag["reasons"].([]any)[0].(map[string]any)
 	if lag["status"] != "warn" || r0["code"] != "lag" || r0["path"] != "p" || r0["message"] == "" {
@@ -123,6 +126,64 @@ func TestAgentsHealthLastError(t *testing.T) {
 	le := hl["audits"].([]any)[0].(map[string]any)["last_error"].(map[string]any)
 	if hl["status"] != "critical" || le["code"] != float64(33224) || le["message"] != "missing" {
 		t.Fatalf("health = %#v", hl)
+	}
+}
+
+func TestAgentsHealthNotice(t *testing.T) {
+	ctx := context.Background()
+	h, st := newTestHandler(t)
+	now := time.Now().UTC()
+	if err := st.UpsertAgent(ctx, "ag", "i", "1.0", now); err != nil {
+		t.Fatal(err)
+	}
+	notice := "1 registro de auditoría ilegible en el archivo"
+	code := int32(33224)
+	if err := st.ReplaceAgentAuditHealth(ctx, "ag", []store.AuditHealth{
+		{Path: "notice", Enabled: boolp(true), StatusDesc: strp("STARTED"), Notice: notice},
+		{Path: "both", Enabled: boolp(true), StatusDesc: strp("STARTED"), Notice: "aviso de lectura", LastErrorCode: &code, LastErrorMessage: strp("missing")},
+		{Path: "error", Enabled: boolp(true), StatusDesc: strp("STARTED"), LastErrorMessage: strp("boom")},
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	rows := decodeObjects(t, get(t, h, "/api/agents").Body.Bytes())
+	hl := agentByID(t, rows, "ag")["health"].(map[string]any)
+	audits := map[string]map[string]any{}
+	for _, a := range hl["audits"].([]any) {
+		m := a.(map[string]any)
+		audits[m["path"].(string)] = m
+	}
+	if got := audits["notice"]; got["notice"] != notice || got["last_error"] != nil {
+		t.Fatalf("notice audit = %#v, want notice separated from last_error", got)
+	}
+	if got := audits["both"]; got["notice"] != "aviso de lectura" || got["last_error"] == nil {
+		t.Fatalf("combined audit = %#v, want both notice and last_error", got)
+	}
+	if got := audits["error"]; got["notice"] != "" || got["last_error"] == nil {
+		t.Fatalf("error audit = %#v, want empty notice and last_error", got)
+	}
+	reasons := map[string]map[string]any{}
+	for _, r := range hl["reasons"].([]any) {
+		m := r.(map[string]any)
+		reasons[m["code"].(string)] = m
+	}
+	if hl["status"] != "critical" {
+		t.Fatalf("status = %q, want critical from real read_error", hl["status"])
+	}
+	if r := reasons["audit_notice"]; r == nil || r["message"] != "Aviso de lectura de auditoría: "+notice || r["path"] != "notice" {
+		t.Fatalf("audit_notice reason = %#v, want localized notice for the notice path", reasons["audit_notice"])
+	}
+	if r := reasons["read_error"]; r == nil || r["message"] == "" {
+		t.Fatalf("read_error reason = %#v, want real error reason kept", reasons["read_error"])
+	}
+	foundReadError := false
+	for _, r := range hl["reasons"].([]any) {
+		m := r.(map[string]any)
+		if m["code"] == "read_error" && m["path"] == "both" {
+			foundReadError = true
+		}
+	}
+	if !foundReadError {
+		t.Fatalf("reasons = %#v, want read_error for the combined path", hl["reasons"])
 	}
 }
 

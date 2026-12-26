@@ -139,6 +139,46 @@ func TestEvaluateReasonDetails(t *testing.T) {
 	}
 }
 
+func TestEvaluateAuditNotice(t *testing.T) {
+	notice := "1 registro de auditoría ilegible en D:\\a\\x.sqlaudit; se continuó leyendo el resto"
+	onlyNotice := with(func(a *store.AuditHealth) { a.Notice = notice })
+	r := health.Evaluate([]store.AuditHealth{onlyNotice}, evalNow, evalNow, nil)
+	if r.Status != health.StatusWarn || strings.Join(codes(r), ",") != "audit_notice" {
+		t.Fatalf("got %q %v, want warn [audit_notice]", r.Status, codes(r))
+	}
+	got, ok := reasonByCode(r, health.CodeAuditNotice)
+	if !ok || got.Message != "Aviso de lectura de auditoría: "+notice || got.Path != onlyNotice.Path {
+		t.Fatalf("notice reason = %+v (found %v), want localized prefix and audit path", got, ok)
+	}
+	if _, ok := reasonByCode(r, health.CodeReadError); ok {
+		t.Fatal("an informational notice must not produce read_error")
+	}
+
+	if r := health.Evaluate([]store.AuditHealth{with(func(a *store.AuditHealth) { a.Notice = "" })}, evalNow, evalNow, nil); r.Status != health.StatusOK {
+		t.Fatalf("empty notice = %q %v, want ok without reasons", r.Status, codes(r))
+	}
+
+	// A real read error and a notice coexist with distinct codes and messages.
+	n := int32(33224)
+	both := with(func(a *store.AuditHealth) {
+		a.Notice = notice
+		a.LastErrorCode = &n
+		a.LastErrorMessage = ptr("boom")
+	})
+	r = health.Evaluate([]store.AuditHealth{both}, evalNow, evalNow, nil)
+	if r.Status != health.StatusCritical || strings.Join(codes(r), ",") != "read_error,audit_notice" {
+		t.Fatalf("got %q %v, want critical [read_error audit_notice]", r.Status, codes(r))
+	}
+	readErr, _ := reasonByCode(r, health.CodeReadError)
+	if strings.Contains(readErr.Message, notice) || readErr.Message != "Error al leer los archivos de auditoría (código 33224: boom)" {
+		t.Fatalf("read_error message = %q, want only the real error details", readErr.Message)
+	}
+	noticeReason, _ := reasonByCode(r, health.CodeAuditNotice)
+	if noticeReason.Message != "Aviso de lectura de auditoría: "+notice || noticeReason.Path != both.Path {
+		t.Fatalf("notice reason = %+v, want independent localized notice", noticeReason)
+	}
+}
+
 func TestEvaluateErrorCodeZeroWithoutMessageIsNoError(t *testing.T) {
 	r := health.Evaluate([]store.AuditHealth{with(func(a *store.AuditHealth) { a.LastErrorCode = ptr(int32(0)); a.LastErrorMessage = ptr("") })}, evalNow, evalNow, nil)
 	if r.Status != health.StatusOK {

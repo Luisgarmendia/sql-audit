@@ -473,6 +473,46 @@ func TestHeartbeatPersistsAuditHealth(t *testing.T) {
 	}
 }
 
+func TestHeartbeatPersistsNotice(t *testing.T) {
+	ctx := context.Background()
+	c, st := setup(t)
+	str := func(v string) *string { return &v }
+	code := int32(33224)
+	notice := "1 registro de auditoría ilegible en el archivo; se continuó leyendo el resto"
+	if _, err := c.Heartbeat(ctx, &pb.HeartbeatRequest{InstanceId: "inst1", AgentVersion: "1.0.0", AuditHealth: []*pb.AuditHealth{
+		{Path: "a", Notice: str(notice)},
+		{Path: "b", LastErrorCode: &code, LastErrorMessage: str("missing files")},
+		{Path: "c", Notice: str("aviso de lectura"), LastErrorMessage: str("boom")},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.ListAgentAuditHealth(ctx)
+	if err != nil || len(got["inst1"]) != 3 {
+		t.Fatalf("health = %+v, %v", got, err)
+	}
+	a, b, both := got["inst1"][0], got["inst1"][1], got["inst1"][2]
+	if a.Notice != notice || a.LastErrorCode != nil || a.LastErrorMessage != nil {
+		t.Fatalf("notice-only row = %+v, want notice separated from last_error_*", a)
+	}
+	if b.Notice != "" || b.LastErrorCode == nil || *b.LastErrorCode != 33224 || b.LastErrorMessage == nil || *b.LastErrorMessage != "missing files" {
+		t.Fatalf("error-only row = %+v, want real error without notice", b)
+	}
+	if both.Notice != "aviso de lectura" || both.LastErrorMessage == nil || *both.LastErrorMessage != "boom" {
+		t.Fatalf("combined row = %+v, want both notice and real error persisted", both)
+	}
+
+	// An old agent without the notice field clears it on the next report.
+	if _, err := c.Heartbeat(ctx, &pb.HeartbeatRequest{InstanceId: "inst1", AgentVersion: "0.9.0", AuditHealth: []*pb.AuditHealth{
+		{Path: "a"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.ListAgentAuditHealth(ctx)
+	if len(got["inst1"]) != 1 || got["inst1"][0].Notice != "" {
+		t.Fatalf("legacy report after notice = %+v, want empty notice", got["inst1"])
+	}
+}
+
 func TestHeartbeatPersistsReadingMode(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
@@ -511,7 +551,7 @@ func TestHeartbeatBoundsUntrustedAuditHealth(t *testing.T) {
 	big := strings.Repeat("é", 2000) // 2 bytes per rune: 4000 bytes
 	long := strings.Repeat("x", 600)
 	if _, err := c.Heartbeat(ctx, &pb.HeartbeatRequest{InstanceId: "inst1", AuditHealth: []*pb.AuditHealth{{
-		Path: long, AuditName: big, StatusDesc: &big, LastErrorMessage: &big,
+		Path: long, AuditName: big, StatusDesc: &big, LastErrorMessage: &big, Notice: &big,
 		LagSeconds: &neg, DiskFreeBytes: &neg, DiskTotalBytes: &neg,
 	}}}); err != nil {
 		t.Fatal(err)
@@ -521,10 +561,10 @@ func TestHeartbeatBoundsUntrustedAuditHealth(t *testing.T) {
 		t.Fatalf("rows = %+v, %v", rows, err)
 	}
 	r := rows["inst1"][0]
-	if len(r.Path) != 512 || len(r.AuditName) != 512 || len(*r.StatusDesc) != 64 || len(*r.LastErrorMessage) != 2048 {
-		t.Fatalf("lengths path=%d name=%d status=%d msg=%d", len(r.Path), len(r.AuditName), len(*r.StatusDesc), len(*r.LastErrorMessage))
+	if len(r.Path) != 512 || len(r.AuditName) != 512 || len(*r.StatusDesc) != 64 || len(*r.LastErrorMessage) != 2048 || len(r.Notice) != 512 {
+		t.Fatalf("lengths path=%d name=%d status=%d msg=%d notice=%d", len(r.Path), len(r.AuditName), len(*r.StatusDesc), len(*r.LastErrorMessage), len(r.Notice))
 	}
-	for _, s := range []string{r.AuditName, *r.StatusDesc, *r.LastErrorMessage} {
+	for _, s := range []string{r.AuditName, *r.StatusDesc, *r.LastErrorMessage, r.Notice} {
 		if !utf8.ValidString(s) {
 			t.Fatalf("truncated string is not valid UTF-8: %q", s)
 		}

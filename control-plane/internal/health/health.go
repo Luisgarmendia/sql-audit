@@ -26,6 +26,7 @@ const (
 	CodeAuditDisabled = "audit_disabled"
 	CodeAuditStopped  = "audit_stopped"
 	CodeReadError     = "read_error"
+	CodeAuditNotice   = "audit_notice"
 	CodeLag           = "lag"
 	CodeAgentOffline  = "agent_offline"
 	CodeDiskLow       = "disk_low"
@@ -118,6 +119,9 @@ func EvaluateLang(lang i18n.Lang, audits []store.AuditHealth, lastSeen, now time
 		}
 		if (a.LastErrorCode != nil && *a.LastErrorCode != 0) || (a.LastErrorMessage != nil && *a.LastErrorMessage != "") {
 			add(StatusCritical, Reason{CodeReadError, i18n.Pick(lang, "Error al leer los archivos de auditoría", "Error reading audit files") + errorDetail(lang, a), a.Path})
+		}
+		if a.Notice != "" {
+			add(StatusWarn, Reason{CodeAuditNotice, auditNoticeMessage(lang, a.Notice), a.Path})
 		}
 		if a.DegradedMessage != nil && *a.DegradedMessage != "" {
 			add(StatusWarn, Reason{CodeExclusionsDegraded, *a.DegradedMessage, a.Path})
@@ -239,6 +243,10 @@ func coverageWindow(elapsed time.Duration, totalBytes, maxFileSize, maxRollover 
 		}
 	}
 	return elapsed, false
+}
+
+func auditNoticeMessage(lang i18n.Lang, notice string) string {
+	return i18n.Pick(lang, "Aviso de lectura de auditoría: ", "Audit reading notice: ") + notice
 }
 
 func readingDegradedMessage(lang i18n.Lang, mode string) string {

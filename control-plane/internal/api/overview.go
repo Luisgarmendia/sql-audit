@@ -37,6 +37,7 @@ type auditHealthResponse struct {
 	MaxRolloverFiles *int64              `json:"max_rollover_files"`
 	DegradedMessage  *string             `json:"degraded_message"`
 	ReadingMode      string              `json:"reading_mode"`
+	Notice           string              `json:"notice"`
 }
 
 // agentHealthResponse is the additive `health` object of GET /api/agents.
@@ -122,7 +123,7 @@ func agentHealth(a store.Agent, audits []store.AuditHealth, now time.Time, in *d
 			LagSeconds: h.LagSeconds, DiskFreeBytes: h.DiskFreeBytes, DiskTotalBytes: h.DiskTotalBytes,
 			AuditFiles: h.AuditFiles, OldestFileUnixMs: h.OldestFileUnixMs, TotalFileBytes: h.TotalFileBytes,
 			MaxFileSizeBytes: h.MaxFileSizeBytes, MaxRolloverFiles: h.MaxRolloverFiles,
-			DegradedMessage: h.DegradedMessage, ReadingMode: h.ReadingMode,
+			DegradedMessage: h.DegradedMessage, ReadingMode: h.ReadingMode, Notice: h.Notice,
 		}
 		if h.NewestEventAt != nil {
 			item.NewestEventAt = formatTimePtr(*h.NewestEventAt)

@@ -36,6 +36,8 @@ type AuditHealth struct {
 	DegradedMessage  *string
 	// ReadingMode is how the agent reads the path; empty when unknown.
 	ReadingMode string
+	// Notice carries informational reading notices; empty when none.
+	Notice string
 	// ReportedAt is when the control plane received the report (set by the store).
 	ReportedAt time.Time
 }
@@ -63,8 +65,8 @@ func (s *Store) ReplaceAgentAuditHealth(ctx context.Context, agentID string, ite
 			(agent_id, path, audit_name, enabled, status_desc, newest_event_at, lag_seconds,
 			 disk_free_bytes, disk_total_bytes, last_error_code, last_error_message,
 			 audit_files, oldest_file_unix_ms, total_file_bytes, max_file_size_bytes, max_rollover_files,
-			 degraded_message, reading_mode, reported_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 degraded_message, reading_mode, notice, reported_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (agent_id, path) DO UPDATE SET audit_name = excluded.audit_name,
 			enabled = excluded.enabled, status_desc = excluded.status_desc,
 			newest_event_at = excluded.newest_event_at, lag_seconds = excluded.lag_seconds,
@@ -73,11 +75,11 @@ func (s *Store) ReplaceAgentAuditHealth(ctx context.Context, agentID string, ite
 			audit_files = excluded.audit_files, oldest_file_unix_ms = excluded.oldest_file_unix_ms,
 			total_file_bytes = excluded.total_file_bytes, max_file_size_bytes = excluded.max_file_size_bytes,
 			max_rollover_files = excluded.max_rollover_files, degraded_message = excluded.degraded_message,
-			reading_mode = excluded.reading_mode, reported_at = excluded.reported_at`,
+			reading_mode = excluded.reading_mode, notice = excluded.notice, reported_at = excluded.reported_at`,
 			agentID, h.Path, h.AuditName, h.Enabled, h.StatusDesc, newest, h.LagSeconds,
 			h.DiskFreeBytes, h.DiskTotalBytes, h.LastErrorCode, h.LastErrorMessage,
 			h.AuditFiles, h.OldestFileUnixMs, h.TotalFileBytes, h.MaxFileSizeBytes, h.MaxRolloverFiles,
-			h.DegradedMessage, h.ReadingMode, ts); err != nil {
+			h.DegradedMessage, h.ReadingMode, h.Notice, ts); err != nil {
 			return fmt.Errorf("insert audit health of agent %s: %w", agentID, err)
 		}
 	}
@@ -93,7 +95,7 @@ func (s *Store) ListAgentAuditHealth(ctx context.Context) (map[string][]AuditHea
 	rows, err := s.db.QueryContext(ctx, `SELECT agent_id, path, audit_name, enabled, status_desc, newest_event_at,
 		lag_seconds, disk_free_bytes, disk_total_bytes, last_error_code, last_error_message,
 		audit_files, oldest_file_unix_ms, total_file_bytes, max_file_size_bytes, max_rollover_files,
-		degraded_message, reading_mode, reported_at
+		degraded_message, reading_mode, notice, reported_at
 		FROM agent_audit_health ORDER BY agent_id, path`)
 	if err != nil {
 		return nil, fmt.Errorf("list agent audit health: %w", err)
@@ -109,7 +111,7 @@ func (s *Store) ListAgentAuditHealth(ctx context.Context) (map[string][]AuditHea
 		var degraded sql.NullString
 		if err := rows.Scan(&agentID, &h.Path, &h.AuditName, &enabled, &status, &newest,
 			&lag, &free, &total, &code, &msg,
-			&auditFiles, &oldest, &totalBytes, &maxSize, &maxRollover, &degraded, &h.ReadingMode, &reported); err != nil {
+			&auditFiles, &oldest, &totalBytes, &maxSize, &maxRollover, &degraded, &h.ReadingMode, &h.Notice, &reported); err != nil {
 			return nil, fmt.Errorf("scan agent audit health: %w", err)
 		}
 		if enabled.Valid {

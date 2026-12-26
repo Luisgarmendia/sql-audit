@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -28,7 +29,7 @@ func TestReplaceAgentAuditHealth(t *testing.T) {
 		Path: "a", AuditName: "SQLAudit", Enabled: ptrOf(true), StatusDesc: ptrOf("STARTED"),
 		NewestEventAt: &newest, LagSeconds: ptrOf(int64(60)), DiskFreeBytes: ptrOf(int64(5)),
 		DiskTotalBytes: ptrOf(int64(10)), LastErrorCode: ptrOf(int32(33224)), LastErrorMessage: ptrOf("missing"),
-		ReadingMode: ReadingModePerFile,
+		ReadingMode: ReadingModePerFile, Notice: "1 registro de auditoría ilegible",
 	}
 	if err := s.ReplaceAgentAuditHealth(ctx, "ag1", []AuditHealth{full, {Path: "b"}}, at); err != nil {
 		t.Fatal(err)
@@ -47,24 +48,25 @@ func TestReplaceAgentAuditHealth(t *testing.T) {
 	r := rows[0]
 	if r.AuditName != "SQLAudit" || *r.Enabled != true || *r.StatusDesc != "STARTED" || !r.NewestEventAt.Equal(newest) ||
 		*r.LagSeconds != 60 || *r.DiskFreeBytes != 5 || *r.DiskTotalBytes != 10 || *r.LastErrorCode != 33224 ||
-		*r.LastErrorMessage != "missing" || r.ReadingMode != ReadingModePerFile || !r.ReportedAt.Equal(at) {
+		*r.LastErrorMessage != "missing" || r.ReadingMode != ReadingModePerFile ||
+		r.Notice != "1 registro de auditoría ilegible" || !r.ReportedAt.Equal(at) {
 		t.Fatalf("round trip lost data: %+v", r)
 	}
 	if b := rows[1]; b.Enabled != nil || b.StatusDesc != nil || b.NewestEventAt != nil || b.LagSeconds != nil ||
 		b.DiskFreeBytes != nil || b.DiskTotalBytes != nil || b.LastErrorCode != nil || b.LastErrorMessage != nil ||
-		b.ReadingMode != ReadingModeUnknown {
-		t.Fatalf("unmeasured fields must stay nil: %+v", b)
+		b.ReadingMode != ReadingModeUnknown || b.Notice != "" {
+		t.Fatalf("unmeasured fields must stay nil/empty: %+v", b)
 	}
 
 	// A new report replaces the agent's rows: path a is gone, c is new, other agents are untouched.
 	later := at.Add(time.Minute)
-	if err := s.ReplaceAgentAuditHealth(ctx, "ag1", []AuditHealth{{Path: "b", LagSeconds: ptrOf(int64(7)), ReadingMode: ReadingModeFullScanFallback}, {Path: "c"}}, later); err != nil {
+	if err := s.ReplaceAgentAuditHealth(ctx, "ag1", []AuditHealth{{Path: "b", LagSeconds: ptrOf(int64(7)), ReadingMode: ReadingModeFullScanFallback, Notice: "aviso b"}, {Path: "c"}}, later); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = s.ListAgentAuditHealth(ctx)
 	rows = got["ag1"]
 	if len(rows) != 2 || rows[0].Path != "b" || rows[1].Path != "c" || *rows[0].LagSeconds != 7 ||
-		rows[0].ReadingMode != ReadingModeFullScanFallback || !rows[0].ReportedAt.Equal(later) {
+		rows[0].ReadingMode != ReadingModeFullScanFallback || rows[0].Notice != "aviso b" || !rows[0].ReportedAt.Equal(later) {
 		t.Fatalf("after replace ag1 rows = %+v", rows)
 	}
 	if len(got["ag2"]) != 1 {
@@ -82,6 +84,74 @@ func TestReplaceAgentAuditHealth(t *testing.T) {
 	if len(got["ag1"]) != 0 || len(got["ag2"]) != 1 || *got["ag2"][0].LagSeconds != 2 {
 		t.Fatalf("got = %+v", got)
 	}
+}
+
+func TestAuditHealthNoticeMigration(t *testing.T) {
+	ctx := context.Background()
+	t.Run("fresh schema adds notice not null default empty", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "fresh.db")
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		found, notNull, dflt := tableHasColumn(t, db, "agent_audit_health", "notice")
+		if !found || !notNull || dflt != "''" {
+			t.Fatalf("agent_audit_health.notice = found %v notnull %v default %q, want NOT NULL DEFAULT ''", found, notNull, dflt)
+		}
+	})
+	t.Run("database at 0044 migrates rows with empty notice", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "legacy.db")
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (
+			version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`); err != nil {
+			t.Fatal(err)
+		}
+		ms, err := loadMigrations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range ms {
+			if m.name >= "0045" {
+				break
+			}
+			if err := applyMigration(ctx, db, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		at := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+		if _, err := db.ExecContext(ctx, `INSERT INTO agent_audit_health
+			(agent_id, path, audit_name, reported_at) VALUES ('ag', 'p', 'A', ?)`, at.Format(timeLayout)); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		got, err := s.ListAgentAuditHealth(ctx)
+		if err != nil || len(got["ag"]) != 1 || got["ag"][0].Notice != "" {
+			t.Fatalf("migrated health = %+v, %v; want empty notice", got, err)
+		}
+		if err := s.ReplaceAgentAuditHealth(ctx, "ag", []AuditHealth{{Path: "p", Notice: "1 registro ilegible"}}, at); err != nil {
+			t.Fatal(err)
+		}
+		got, _ = s.ListAgentAuditHealth(ctx)
+		if len(got["ag"]) != 1 || got["ag"][0].Notice != "1 registro ilegible" {
+			t.Fatalf("replaced health = %+v, want stored notice", got["ag"])
+		}
+	})
 }
 
 func TestAgentHealthState(t *testing.T) {

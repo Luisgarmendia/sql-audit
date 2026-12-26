@@ -576,6 +576,59 @@ func TestMonitorNotifiesNewKindsOfReason(t *testing.T) {
 	}
 }
 
+func TestMonitorAuditNoticeAndLaterReadErrorNotify(t *testing.T) {
+	ctx := context.Background()
+	e := newMonitorEnv(t)
+	e.channel()
+	m := e.monitor("")
+	notice := "1 registro de auditoría ilegible"
+	withNotice := with(func(a *store.AuditHealth) {
+		a.Enabled = ptr(false)
+		a.Notice = notice
+	})
+	withReadError := with(func(a *store.AuditHealth) {
+		a.Enabled = ptr(false)
+		a.Notice = notice
+		a.LastErrorMessage = ptr("boom")
+	})
+	e.report(withNotice)
+	if err := m.Check(ctx); err != nil || e.fake.count() != 1 {
+		t.Fatalf("notice: sent %d err %v, want 1", e.fake.count(), err)
+	}
+	state, err := e.st.ListAgentHealthState(ctx)
+	if err != nil || state["ag1"].Status != "critical|audit_disabled,audit_notice" {
+		t.Fatalf("state after notice = %+v, %v; want critical with audit_notice recorded", state, err)
+	}
+	if text := strings.Join(e.fake.sent[0].Lines, "\n"); !strings.Contains(text, "Aviso de lectura de auditoría: "+notice) {
+		t.Fatalf("notice notification lines = %q", text)
+	}
+
+	// A later real read error within ten minutes is a new reason and notifies again.
+	e.advance()
+	e.report(withReadError)
+	if err := m.Check(ctx); err != nil || e.fake.count() != 2 {
+		t.Fatalf("read error: sent %d err %v, want 2", e.fake.count(), err)
+	}
+	state, err = e.st.ListAgentHealthState(ctx)
+	if err != nil || state["ag1"].Status != "critical|audit_disabled,audit_notice,read_error" {
+		t.Fatalf("state after read error = %+v, %v; want read_error recorded between the existing reasons", state, err)
+	}
+	text := strings.Join(e.fake.sent[1].Lines, "\n")
+	if !strings.Contains(text, "Error al leer los archivos de auditoría (boom)") {
+		t.Fatalf("read error notification lines = %q", text)
+	}
+	if !strings.Contains(text, "nuevo problema") {
+		t.Fatalf("read error notification = %q, want new problem marker", text)
+	}
+
+	// The same reasons do not repeat in the same episode.
+	e.advance()
+	e.report(withReadError)
+	if err := m.Check(ctx); err != nil || e.fake.count() != 2 {
+		t.Fatalf("repeat: sent %d err %v, want 2", e.fake.count(), err)
+	}
+}
+
 func TestMonitorNewKindIsRetriedAndOldStateIsNotResent(t *testing.T) {
 	ctx := context.Background()
 	e := newMonitorEnv(t)
