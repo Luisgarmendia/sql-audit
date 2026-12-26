@@ -28,10 +28,11 @@ var (
 )
 
 // firstLoginConds selects the events a first-seen rule learns from: the
-// successful logins with a client host that match its filter.
+// successful logins with a client host that match its filter. Recovered events
+// never teach the rule a pair or count as an earlier login.
 func firstLoginConds(r AlarmRule) ([]string, []any) {
 	conds, args := alarmFilterConditions(r.Filter)
-	return append(conds, loginAttemptSQL, "success = 1", "COALESCE(client_host, '') <> ''"), args
+	return append(conds, loginAttemptSQL, "success = 1", "COALESCE(client_host, '') <> ''", "recovered = 0"), args
 }
 
 // LearnFirstSeen records the principal and host pairs of the rule's logins in

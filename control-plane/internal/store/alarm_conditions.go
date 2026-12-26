@@ -185,11 +185,12 @@ func (l loginFailures) observe(principal, host string, at time.Time, success boo
 
 // successAfterFailuresSQL reads the login attempts of the principals that have
 // enough failures in the range; instance is the rule's instance condition.
+// Recovered events never count as failures or as the login after them.
 func successAfterFailuresSQL(instance string) string {
 	return `SELECT rowid, occurred_at, principal, COALESCE(client_host, ''), success FROM audit_events
-		WHERE occurred_at >= ? AND occurred_at < ? AND +` + loginAttemptSQL + instance + `
+		WHERE occurred_at >= ? AND occurred_at < ? AND +` + loginAttemptSQL + ` AND recovered = 0` + instance + `
 		AND lower(principal) IN (SELECT lower(principal) FROM audit_events
-			WHERE occurred_at >= ? AND occurred_at < ? AND success = 0 AND ` + loginAttemptSQL + instance + `
+			WHERE occurred_at >= ? AND occurred_at < ? AND success = 0 AND ` + loginAttemptSQL + ` AND recovered = 0` + instance + `
 			GROUP BY 1 HAVING COUNT(*) >= ?)
 		ORDER BY occurred_at, id`
 }
@@ -237,9 +238,9 @@ func (s *Store) successesAfterFailures(ctx context.Context, r AlarmRule, from, t
 
 // ruleConditions builds the WHERE conditions of the events in [from, to) that
 // count for r: its filter plus its conditions. Every query of a rule's events
-// goes through it.
+// goes through it. Recovered events never count for a rule.
 func (s *Store) ruleConditions(ctx context.Context, r AlarmRule, from, to time.Time) ([]string, []any, error) {
-	conds := []string{"occurred_at >= ?", "occurred_at < ?"}
+	conds := []string{"occurred_at >= ?", "occurred_at < ?", "recovered = 0"}
 	args := []any{from.UTC().Format(timeLayout), to.UTC().Format(timeLayout)}
 	filterConds, filterArgs := alarmFilterConditions(r.Filter)
 	conds = append(conds, filterConds...)
