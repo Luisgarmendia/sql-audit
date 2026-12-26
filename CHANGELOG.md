@@ -5,6 +5,42 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.65] - 2026-12-26
+
+### Antes de actualizar
+
+- Haga una copia de seguridad antes de actualizar.
+- El nuevo formato de copia `.sqlbackup` (versión 2) **no se puede leer en las versiones 0.1.64
+  y anteriores**; para restaurar en una versión anterior use una copia creada con esa versión.
+- Actualice el servidor y la CLI juntos; las copias existentes en formato v1 y los archivos
+  `.zip` heredados se siguen restaurando en 0.1.65.
+- La configuración de las copias programadas no cambia.
+- Restaurar copias muy grandes todavía requiere memoria proporcional al contenido extraído.
+
+### Novedades
+
+- Las copias de seguridad ya no están limitadas a 1 GiB ni se construyen en memoria: el
+  archivo se genera en disco en un directorio temporal privado y se cifra en bloques
+  autenticados de 1 MiB a un `.sqlbackup` temporal; aplica a "Crear copia ahora", a las copias
+  programadas y a `POST /api/backup`.
+- `controld restore-backup` lee copias en formato v1, v2 y `.zip` heredados, y verifica la
+  frase de contraseña y la integridad antes de tocar los datos.
+
+### Mejoras
+
+- Se pueden crear copias de bases de datos mayores de 1 GiB.
+- La descarga manual transmite el archivo en lugar de construirlo en memoria.
+- Las copias programadas y "ejecutar ahora" escriben de forma atómica en la carpeta de destino
+  (temporal + renombrado) y eliminan los archivos parciales si falla.
+- Mejor protección contra el truncado, el reordenamiento o la corrupción de los bloques.
+- Limpieza de archivos temporales en Windows, macOS y Linux.
+
+### Correcciones
+
+- Se corrige el error HTTP 500 `failed to create backup` / `database too large for an
+  in-memory backup` cuando la base de datos del plano de control superaba 1 GiB.
+- El error ya no aparece en Ajustes › Copia de seguridad.
+
 ## [0.1.64] - 2026-12-26
 
 ### Antes de actualizar
