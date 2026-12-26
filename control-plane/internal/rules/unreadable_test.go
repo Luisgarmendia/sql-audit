@@ -79,6 +79,22 @@ func TestUnreadableLoginAfterFailures(t *testing.T) {
 	}
 }
 
+// UnreadableForms returns the rule itself and the form that matches
+// unreadable records, leaving the stored rule untouched.
+func TestUnreadableForms(t *testing.T) {
+	r := store.AlarmRule{ID: "r1", Filter: store.AlarmFilter{Action: "LOGIN_SUCCEEDED"}}
+	forms := UnreadableForms(r)
+	if len(forms) != 2 || forms[0].Filter.Action != "LOGIN_SUCCEEDED" || forms[1].Filter.Action != "UNREADABLE_RECORD" {
+		t.Fatalf("forms = %+v", forms)
+	}
+	if r.Filter.Action != "LOGIN_SUCCEEDED" || r.Filter.CategoryMatch != nil {
+		t.Fatalf("original rule mutated: %+v", r.Filter)
+	}
+	if forms[1].Filter.CategoryMatch == nil {
+		t.Fatalf("unreadable form lacks the login category: %+v", forms[1].Filter)
+	}
+}
+
 // The audit rule tells audit changes by their statement, when that was read.
 func TestUnreadableAuditChange(t *testing.T) {
 	f := newFixture(t)

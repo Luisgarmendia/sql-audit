@@ -21,10 +21,30 @@ const (
 // conditions CountGroups applies.
 type IncidentScope struct {
 	Rule AlarmRule
+	// Rules holds every rule form that counts for the incident, such as the
+	// unreadable-record form; when empty, Rule is the only form.
+	Rules []AlarmRule
 	// IncidentID leaves out the events that its other incidents cover.
 	IncidentID string
 	GroupKey   string
 	From, To   time.Time
+}
+
+// ruleForms returns the rule forms of the scope, falling back to Rule.
+func (sc IncidentScope) ruleForms() []AlarmRule {
+	if len(sc.Rules) > 0 {
+		return sc.Rules
+	}
+	return []AlarmRule{sc.Rule}
+}
+
+// primaryRule is the stored rule of the incident: Rule when set, otherwise
+// the first form.
+func (sc IncidentScope) primaryRule() AlarmRule {
+	if len(sc.Rules) > 0 && sc.Rule.ID == "" {
+		return sc.Rules[0]
+	}
+	return sc.Rule
 }
 
 // IncidentRange returns the range an incident is evaluated over: from
@@ -48,19 +68,42 @@ func ParseGroupKey(key string) (map[string]string, error) {
 
 // incidentConditions builds the WHERE clause. Group values compare against the same
 // COALESCE(column, empty) expressions the engine groups by, so an empty value
-// matches events without that field.
+// matches events without that field. The time range, incident-overlap
+// exclusion and group conditions are shared by every rule form; the filters of
+// the forms are ORed, as the engine counts them together.
 func (s *Store) incidentConditions(ctx context.Context, sc IncidentScope) (string, []any, error) {
 	group, err := ParseGroupKey(sc.GroupKey)
 	if err != nil {
 		return "", nil, err
 	}
-	conds, args, err := s.ruleConditions(ctx, sc.Rule, sc.From, sc.To)
-	if err != nil {
-		return "", nil, err
+	base := sc.primaryRule()
+	conds := []string{"occurred_at >= ?", "occurred_at < ?"}
+	args := []any{sc.From.UTC().Format(timeLayout), sc.To.UTC().Format(timeLayout)}
+	var branches []string
+	for _, r := range sc.ruleForms() {
+		formConds, formArgs, err := s.ruleConditions(ctx, r, sc.From, sc.To)
+		if err != nil {
+			return "", nil, err
+		}
+		formConds, formArgs = dropSharedTimeRange(formConds, formArgs)
+		if len(formConds) == 0 {
+			branches = append(branches, "1 = 1")
+			continue
+		}
+		branches = append(branches, "("+strings.Join(formConds, " AND ")+")")
+		args = append(args, formArgs...)
+	}
+	switch len(branches) {
+	case 0:
+		return "", nil, fmt.Errorf("incident scope has no rule forms")
+	case 1:
+		conds = append(conds, branches[0])
+	default:
+		conds = append(conds, "("+strings.Join(branches, " OR ")+")")
 	}
 	if sc.IncidentID != "" {
 		conds = append(conds, "NOT "+coveredSQL("i.id <> ?"))
-		args = append(args, sc.Rule.ID, sc.IncidentID)
+		args = append(args, base.ID, sc.IncidentID)
 	}
 	fields := make([]string, 0, len(group))
 	for f := range group {
@@ -71,10 +114,19 @@ func (s *Store) incidentConditions(ctx context.Context, sc IncidentScope) (strin
 	}
 	sort.Strings(fields)
 	for _, field := range fields {
-		conds = append(conds, sc.Rule.groupValueCond(field))
+		conds = append(conds, base.groupValueCond(field))
 		args = append(args, group[field])
 	}
 	return "WHERE " + strings.Join(conds, " AND "), args, nil
+}
+
+// dropSharedTimeRange removes the [From, To) conditions ruleConditions starts
+// with, because incidentConditions applies that range once for all forms.
+func dropSharedTimeRange(conds []string, args []any) ([]string, []any) {
+	if len(conds) >= 2 && len(args) >= 2 && conds[0] == "occurred_at >= ?" && conds[1] == "occurred_at < ?" {
+		return conds[2:], args[2:]
+	}
+	return conds, args
 }
 
 // IncidentEvents returns the incident's events newest first plus the total
@@ -84,7 +136,7 @@ func (s *Store) IncidentEvents(ctx context.Context, sc IncidentScope, limit, off
 	if err != nil {
 		return nil, 0, fmt.Errorf("incident events: %w", err)
 	}
-	if sc.Rule.RowsOver != nil {
+	if sc.primaryRule().RowsOver != nil {
 		matches, err := s.eventsForWhere(ctx, where, args)
 		if err != nil {
 			return nil, 0, fmt.Errorf("incident events: %w", err)
@@ -134,7 +186,7 @@ func (s *Store) IncidentBreakdown(ctx context.Context, sc IncidentScope) (Incide
 	if err != nil {
 		return IncidentBreakdown{}, fmt.Errorf("incident breakdown: %w", err)
 	}
-	if sc.Rule.RowsOver != nil {
+	if sc.primaryRule().RowsOver != nil {
 		matches, err := s.eventsForWhere(ctx, where, args)
 		if err != nil {
 			return IncidentBreakdown{}, fmt.Errorf("incident breakdown: %w", err)
@@ -177,7 +229,7 @@ func (s *Store) IncidentDistinctStatements(ctx context.Context, sc IncidentScope
 	if err != nil {
 		return 0, fmt.Errorf("incident distinct statements: %w", err)
 	}
-	if sc.Rule.RowsOver != nil {
+	if sc.primaryRule().RowsOver != nil {
 		matches, err := s.eventsForWhere(ctx, where, args)
 		if err != nil {
 			return 0, fmt.Errorf("incident distinct statements: %w", err)

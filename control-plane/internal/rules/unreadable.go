@@ -18,11 +18,11 @@ const unreadableAction = "UNREADABLE_RECORD"
 // logins only.
 var sensitiveTemplates = []string{"sa", "sysadmin", "login", "audit", "bfok", "ssms"}
 
-// withUnreadable returns r and, when r watches a sensitive action by name, a
+// UnreadableForms returns r and, when r watches a sensitive action by name, a
 // second form of it that matches the unreadable records of the same events:
 // every other filter and condition of the rule still applies. A rule without an
 // action filter already matches them, and one asking for failures never does.
-func withUnreadable(r store.AlarmRule) []store.AlarmRule {
+func UnreadableForms(r store.AlarmRule) []store.AlarmRule {
 	matching := []store.AlarmRule{r}
 	f := r.Filter
 	if (f.Action == "" && f.ActionMatch == nil) || (f.Success != nil && !*f.Success) || f.Action == "LOGIN_FAILED" {
@@ -51,6 +51,11 @@ func withUnreadable(r store.AlarmRule) []store.AlarmRule {
 		u.Filter.CategoryMatch = oneOf(categories...)
 	}
 	return append(matching, u)
+}
+
+// withUnreadable is the engine's name for UnreadableForms.
+func withUnreadable(r store.AlarmRule) []store.AlarmRule {
+	return UnreadableForms(r)
 }
 
 // countGroups adds up the groups of every form of a rule. The forms never match
