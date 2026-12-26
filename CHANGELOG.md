@@ -5,6 +5,38 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.58] - 2026-12-25
+
+### Antes de actualizar
+
+- Haga una copia de seguridad.
+- Actualice el servidor, los agentes y las consolas; esta versión cambia el agente, la API del
+  servidor y las dos consolas, e incluye la migración automática de base de datos 0043, que
+  agrega el modo de lectura a la salud de las auditorías del agente.
+
+### Novedades
+
+- El agente informa ahora el modo de lectura de cada auditoría (por archivo, patrón completo o
+  respaldo de análisis completo) en su salud de auditoría; las consolas web y de escritorio lo
+  muestran en el detalle del agente y de salud, y avisan cuando la lectura está degradada
+  (patrón completo o respaldo de análisis completo); la API expone `reading_mode`.
+- Las órdenes de reinicio y actualización bloqueadas informan ahora un código de motivo
+  estructurado (`not_a_service`, `recovery_not_configured`, `recovery_unverified`) en lugar de
+  solo un texto en inglés, y ambas consolas lo traducen.
+
+### Mejoras
+
+- El respaldo de análisis completo se ve mientras está activo y desaparece tras un sondeo
+  limpio.
+- Los agentes y servidores antiguos siguen funcionando: si falta el campo, no se muestra, y si
+  falta el código estructurado, se muestra el mensaje anterior como respaldo.
+
+### Correcciones
+
+- Las consolas ya no dependen del mensaje en inglés del servidor para explicar por qué se
+  bloquea un reinicio cuando el código estructurado está disponible (los rechazos de la
+  consola web conservan el respaldo anterior).
+
 ## [0.1.57] - 2026-12-25
 
 ### Antes de actualizar
