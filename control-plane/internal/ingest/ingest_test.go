@@ -473,6 +473,37 @@ func TestHeartbeatPersistsAuditHealth(t *testing.T) {
 	}
 }
 
+func TestHeartbeatPersistsReadingMode(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		mode pb.ReadingMode
+		want string
+	}{
+		{"unspecified", pb.ReadingMode_READING_MODE_UNSPECIFIED, ""},
+		{"per file", pb.ReadingMode_READING_MODE_PER_FILE, "per_file"},
+		{"whole pattern", pb.ReadingMode_READING_MODE_WHOLE_PATTERN, "whole_pattern"},
+		{"full scan fallback", pb.ReadingMode_READING_MODE_FULL_SCAN_FALLBACK, "full_scan_fallback"},
+		{"unknown enum", pb.ReadingMode(99), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, st := setup(t)
+			if _, err := c.Heartbeat(ctx, &pb.HeartbeatRequest{InstanceId: "inst1", AuditHealth: []*pb.AuditHealth{{
+				Path: "p", ReadingMode: tc.mode,
+			}}}); err != nil {
+				t.Fatal(err)
+			}
+			got, err := st.ListAgentAuditHealth(ctx)
+			if err != nil || len(got["inst1"]) != 1 {
+				t.Fatalf("health = %+v, %v", got, err)
+			}
+			if got["inst1"][0].ReadingMode != tc.want {
+				t.Fatalf("reading_mode = %q, want %q", got["inst1"][0].ReadingMode, tc.want)
+			}
+		})
+	}
+}
+
 func TestHeartbeatBoundsUntrustedAuditHealth(t *testing.T) {
 	ctx := context.Background()
 	c, st := setup(t)

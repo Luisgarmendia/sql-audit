@@ -25,6 +25,11 @@ pub static ES: &[(&str, &str)] = &[
     ("health_view.instance_many", "instancias"),
     ("health_view.audit_enabled", "habilitada"),
     ("health_view.audit_disabled_flag", "deshabilitada"),
+    ("health_view.reading_mode_line", "modo de lectura: {value}"),
+    ("health_view.reading_per_file", "Por archivo"),
+    ("health_view.reading_whole_pattern", "Patrón completo"),
+    ("health_view.reading_full_scan_fallback", "Respaldo de lectura completa"),
+    ("health_view.reading_degraded", "lectura degradada de auditoría"),
     (
         "health_view.status_both",
         "estado: {enabled} · {status}",
@@ -105,6 +110,11 @@ pub static EN: &[(&str, &str)] = &[
     ("health_view.instance_many", "instances"),
     ("health_view.audit_enabled", "enabled"),
     ("health_view.audit_disabled_flag", "disabled"),
+    ("health_view.reading_mode_line", "reading mode: {value}"),
+    ("health_view.reading_per_file", "Per file"),
+    ("health_view.reading_whole_pattern", "Whole pattern"),
+    ("health_view.reading_full_scan_fallback", "Full-scan fallback"),
+    ("health_view.reading_degraded", "degraded audit reading"),
     (
         "health_view.status_both",
         "status: {enabled} · {status}",

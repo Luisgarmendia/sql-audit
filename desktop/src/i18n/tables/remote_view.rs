@@ -22,6 +22,18 @@ pub static ES: &[(&str, &str)] = &[
         "Nadie volvería a arrancar el agente si se detiene. Motivo del servidor: {reason}",
     ),
     (
+        "remote_view.block_not_a_service",
+        "El agente no se ejecuta como servicio, así que no puede reiniciarse solo.",
+    ),
+    (
+        "remote_view.block_recovery_not_configured",
+        "El gestor de servicios no volvería a arrancar el agente (recuperación sin configurar o incompleta). Corrígela o reinícialo en el servidor.",
+    ),
+    (
+        "remote_view.block_recovery_unverified",
+        "El agente no pudo comprobar que su gestor de servicios lo arrancaría de nuevo. Reinícialo en el servidor.",
+    ),
+    (
         "remote_view.block_inventory_not_supported",
         "Este agente no lee el inventario de bases.",
     ),
@@ -160,6 +172,18 @@ pub static EN: &[(&str, &str)] = &[
     (
         "remote_view.block_restart_not_supported",
         "Nothing would start the agent again if it stopped. Server reason: {reason}",
+    ),
+    (
+        "remote_view.block_not_a_service",
+        "The agent is not running as a service, so it cannot restart itself.",
+    ),
+    (
+        "remote_view.block_recovery_not_configured",
+        "The service manager would not start the agent again (recovery settings missing or incomplete). Fix them, or restart it on the server.",
+    ),
+    (
+        "remote_view.block_recovery_unverified",
+        "The agent could not verify that its service manager would start it again. Restart it on the server.",
     ),
     (
         "remote_view.block_inventory_not_supported",

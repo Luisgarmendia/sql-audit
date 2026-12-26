@@ -1245,6 +1245,38 @@ async fn the_state_keeps_only_files_that_exist() {
 }
 
 #[tokio::test]
+async fn reading_mode_marks_whole_pattern_until_files_are_listed() {
+    let mut agent = Agent::new(10);
+    agent.run.sim.listable = false;
+    agent.roll(1, 100);
+    agent.write(1, 2, true);
+    let pattern = agent
+        .tracker
+        .poll(&mut agent.run.sim, &agent.run.cursor, 10, "i", &[])
+        .await
+        .unwrap();
+    assert!(pattern.whole_pattern, "pattern read was not flagged");
+    agent.run.cursor = pattern.next;
+    agent.run.sim.listable = true;
+    let by_file = agent
+        .tracker
+        .poll(&mut agent.run.sim, &agent.run.cursor, 10, "i", &[])
+        .await
+        .unwrap();
+    assert!(
+        !by_file.whole_pattern,
+        "per-file read was flagged as pattern"
+    );
+    agent.run.cursor = by_file.next;
+    let again = agent
+        .tracker
+        .poll(&mut agent.run.sim, &agent.run.cursor, 10, "i", &[])
+        .await
+        .unwrap();
+    assert!(!again.whole_pattern, "per-file poll stayed flagged");
+}
+
+#[tokio::test]
 async fn without_a_listing_the_pattern_is_still_read() {
     let mut agent = Agent::new(4);
     agent.run.sim.listable = false;

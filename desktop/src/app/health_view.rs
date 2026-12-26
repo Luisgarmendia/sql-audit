@@ -108,6 +108,7 @@ pub fn reason_text(agent: &Agent) -> String {
             }
         }
         "no_data" => no_data,
+        "reading_degraded" => super::health_detail::reason_label(&reason.code, &reason.message).to_string(),
         code if super::health_detail::is_drift(code) => {
             let others = health
                 .reasons
@@ -339,6 +340,9 @@ pub fn audit_detail(audit: &AuditHealth) -> Vec<String> {
             "health_view.audit_disk",
             &[("value", &format_disk(free))],
         ));
+    }
+    if let Some(line) = health_detail::reading_mode_line(&audit.reading_mode) {
+        lines.push(line);
     }
     if let Some(error) = &audit.last_error {
         let message = error.message.as_deref().filter(|m| !m.is_empty());
@@ -1011,5 +1015,50 @@ mod tests {
             audit_detail(&audits[2]),
             vec!["F:/c".to_string(), "último error: boom".to_string()]
         );
+    }
+
+    #[test]
+    fn reading_degraded_reason_is_said_with_the_message_or_a_descriptor() {
+        let with_message = json!({"status":"warn","reasons":[
+            {"code":"reading_degraded","message":"El agente lee la ruta con un solo cursor","path":"D:/a"}],
+            "audits":[]});
+        assert_eq!(
+            reason_text(&agent("a", "i", Some(with_message))),
+            "El agente lee la ruta con un solo cursor"
+        );
+        let without_message = json!({"status":"warn","reasons":[
+            {"code":"reading_degraded","message":"","path":"D:/a"}],"audits":[]});
+        assert_eq!(
+            reason_text(&agent("a", "i", Some(without_message))),
+            "lectura degradada de auditoría"
+        );
+    }
+
+    #[test]
+    fn audit_detail_shows_the_reading_mode_only_when_reported() {
+        let h = agent(
+            "a",
+            "i",
+            Some(json!({"status":"warn","reasons":[],"audits":[
+                {"path":"D:/a","audit_name":"x","enabled":true,"status_desc":"STARTED","reading_mode":"whole_pattern"},
+                {"path":"E:/b","audit_name":"y","enabled":true,"status_desc":"STARTED","reading_mode":"full_scan_fallback"},
+                {"path":"F:/c","audit_name":"z","enabled":true,"status_desc":"STARTED","reading_mode":"future_mode"},
+                {"path":"G:/d","audit_name":"w","enabled":true,"status_desc":"STARTED","reading_mode":""},
+                {"path":"H:/e","audit_name":"v","enabled":true,"status_desc":"STARTED"}]})),
+        );
+        let audits = &h.health.as_ref().unwrap().audits;
+        assert_eq!(audits[0].reading_mode, "whole_pattern");
+        assert!(audit_detail(&audits[0])
+            .contains(&"modo de lectura: Patrón completo".to_string()));
+        assert!(audit_detail(&audits[1])
+            .contains(&"modo de lectura: Respaldo de lectura completa".to_string()));
+        assert!(audit_detail(&audits[2])
+            .contains(&"modo de lectura: future_mode".to_string()));
+        for old in &audits[3..] {
+            assert!(
+                !audit_detail(old).iter().any(|line| line.contains("modo de lectura")),
+                "old agents hide the reading mode"
+            );
+        }
     }
 }

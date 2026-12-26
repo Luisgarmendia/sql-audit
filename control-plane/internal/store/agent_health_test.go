@@ -28,6 +28,7 @@ func TestReplaceAgentAuditHealth(t *testing.T) {
 		Path: "a", AuditName: "SQLAudit", Enabled: ptrOf(true), StatusDesc: ptrOf("STARTED"),
 		NewestEventAt: &newest, LagSeconds: ptrOf(int64(60)), DiskFreeBytes: ptrOf(int64(5)),
 		DiskTotalBytes: ptrOf(int64(10)), LastErrorCode: ptrOf(int32(33224)), LastErrorMessage: ptrOf("missing"),
+		ReadingMode: ReadingModePerFile,
 	}
 	if err := s.ReplaceAgentAuditHealth(ctx, "ag1", []AuditHealth{full, {Path: "b"}}, at); err != nil {
 		t.Fatal(err)
@@ -46,22 +47,24 @@ func TestReplaceAgentAuditHealth(t *testing.T) {
 	r := rows[0]
 	if r.AuditName != "SQLAudit" || *r.Enabled != true || *r.StatusDesc != "STARTED" || !r.NewestEventAt.Equal(newest) ||
 		*r.LagSeconds != 60 || *r.DiskFreeBytes != 5 || *r.DiskTotalBytes != 10 || *r.LastErrorCode != 33224 ||
-		*r.LastErrorMessage != "missing" || !r.ReportedAt.Equal(at) {
+		*r.LastErrorMessage != "missing" || r.ReadingMode != ReadingModePerFile || !r.ReportedAt.Equal(at) {
 		t.Fatalf("round trip lost data: %+v", r)
 	}
 	if b := rows[1]; b.Enabled != nil || b.StatusDesc != nil || b.NewestEventAt != nil || b.LagSeconds != nil ||
-		b.DiskFreeBytes != nil || b.DiskTotalBytes != nil || b.LastErrorCode != nil || b.LastErrorMessage != nil {
+		b.DiskFreeBytes != nil || b.DiskTotalBytes != nil || b.LastErrorCode != nil || b.LastErrorMessage != nil ||
+		b.ReadingMode != ReadingModeUnknown {
 		t.Fatalf("unmeasured fields must stay nil: %+v", b)
 	}
 
 	// A new report replaces the agent's rows: path a is gone, c is new, other agents are untouched.
 	later := at.Add(time.Minute)
-	if err := s.ReplaceAgentAuditHealth(ctx, "ag1", []AuditHealth{{Path: "b", LagSeconds: ptrOf(int64(7))}, {Path: "c"}}, later); err != nil {
+	if err := s.ReplaceAgentAuditHealth(ctx, "ag1", []AuditHealth{{Path: "b", LagSeconds: ptrOf(int64(7)), ReadingMode: ReadingModeFullScanFallback}, {Path: "c"}}, later); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = s.ListAgentAuditHealth(ctx)
 	rows = got["ag1"]
-	if len(rows) != 2 || rows[0].Path != "b" || rows[1].Path != "c" || *rows[0].LagSeconds != 7 || !rows[0].ReportedAt.Equal(later) {
+	if len(rows) != 2 || rows[0].Path != "b" || rows[1].Path != "c" || *rows[0].LagSeconds != 7 ||
+		rows[0].ReadingMode != ReadingModeFullScanFallback || !rows[0].ReportedAt.Equal(later) {
 		t.Fatalf("after replace ag1 rows = %+v", rows)
 	}
 	if len(got["ag2"]) != 1 {

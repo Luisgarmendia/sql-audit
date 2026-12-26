@@ -7,7 +7,7 @@
 
 use crate::audit_spec::{read_audit_specs, AuditSpecProvider, SPEC_EVERY_HEARTBEATS};
 use crate::host_os::HostOs;
-use crate::pb::{AuditEvent, AuditHealth, AuditSpecState, FileProgress};
+use crate::pb::{AuditEvent, AuditHealth, AuditSpecState, FileProgress, ReadingMode};
 use crate::sqlserver::{open, run_query, text, SqlConnection};
 use chrono::NaiveDateTime;
 use std::collections::BTreeMap;
@@ -70,6 +70,8 @@ pub struct PathObservation {
     pub file_progress: BTreeMap<String, FileProgressEntry>,
     /// Monotonic tick used to order file progress from newest to oldest.
     pub progress_tick: u64,
+    /// How the path is currently being read; `None` when unknown.
+    pub reading_mode: Option<ReadingMode>,
 }
 
 /// Folder coverage facts measured by the agent from one listing.
@@ -132,6 +134,12 @@ impl SharedPollHealth {
     pub fn set_degraded(&self, path: &str, message: Option<String>) {
         let mut map = self.lock();
         map.entry(path.to_string()).or_default().degraded = message.map(|m| truncate(&m));
+    }
+
+    /// How `path` is currently being read; `None` when unknown.
+    pub fn set_reading_mode(&self, path: &str, mode: Option<ReadingMode>) {
+        let mut map = self.lock();
+        map.entry(path.to_string()).or_default().reading_mode = mode;
     }
 
     /// Coverage facts of the last folder listing of `path`.
@@ -338,6 +346,7 @@ pub fn build_health(
                 })
                 .collect();
             health.degraded_message = obs.degraded.clone().unwrap_or_default();
+            health.reading_mode = obs.reading_mode.unwrap_or(ReadingMode::Unspecified) as i32;
             if let Some(newest) = obs.newest {
                 health.newest_event_unix_ms = Some(newest.and_utc().timestamp_millis());
                 health.lag_seconds = Some((now - newest).num_seconds().max(0));
@@ -923,6 +932,43 @@ mod tests {
             raw: format!(r#"{{"file_name":"{file}"}}"#),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn reading_mode_is_reported_and_unknown_stays_unspecified() {
+        for (mode, want) in [
+            (Some(ReadingMode::PerFile), ReadingMode::PerFile),
+            (Some(ReadingMode::WholePattern), ReadingMode::WholePattern),
+            (
+                Some(ReadingMode::FullScanFallback),
+                ReadingMode::FullScanFallback,
+            ),
+            (None, ReadingMode::Unspecified),
+        ] {
+            let obs = observed(PathObservation {
+                reading_mode: mode,
+                ..Default::default()
+            });
+            let health = build_health(&obs, &Ok(catalog()), at(10, 0, 0));
+            assert_eq!(health[0].reading_mode, want as i32, "mode {mode:?}");
+        }
+    }
+
+    #[test]
+    fn reading_mode_setter_tracks_the_current_state() {
+        let poll = SharedPollHealth::default();
+        poll.register("p", at(10, 0, 0));
+        assert_eq!(poll.snapshot()["p"].reading_mode, None);
+        poll.set_reading_mode("p", Some(ReadingMode::WholePattern));
+        assert_eq!(
+            poll.snapshot()["p"].reading_mode,
+            Some(ReadingMode::WholePattern)
+        );
+        poll.set_reading_mode("p", Some(ReadingMode::PerFile));
+        assert_eq!(
+            poll.snapshot()["p"].reading_mode,
+            Some(ReadingMode::PerFile)
+        );
     }
 
     #[test]

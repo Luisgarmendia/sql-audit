@@ -565,6 +565,68 @@ test("agents view renders the new resilience reasons with their server details",
     "3 reglas de exclusión aplican", "error de lectura", "Integridad");
 });
 
+test("agents view shows the reading mode only when the agent reports it", async () => {
+  const reason = {
+    code: "reading_degraded",
+    message: "El agente lee la ruta de auditoría con un solo cursor en lugar de archivo por archivo",
+    path: "D:\\a",
+  };
+  const current = {
+    rows: [{
+      id: "a1", instance_id: "i1", online: true, version: "0.1.0", last_seen_at: "2026-05-01T10:00:00Z",
+      health: {
+        status: "warn", reported_at: "2026-05-01T10:00:00Z",
+        reasons: [reason],
+        audits: [
+          { path: "D:\\a", audit_name: "x", enabled: true, status_desc: "STARTED", lag_seconds: 30, reading_mode: "whole_pattern" },
+          { path: "E:\\b", audit_name: "y", enabled: true, status_desc: "STARTED", lag_seconds: 30, reading_mode: "full_scan_fallback" },
+          { path: "F:\\c", audit_name: "z", enabled: true, status_desc: "STARTED", lag_seconds: 30 },
+        ],
+      },
+    }],
+    loading: false, now: testNow,
+  };
+  const html = await renderView("AgentsTable.svelte", { expanded: { a1: true } }, current);
+  has(html, "lectura degradada de auditoría", "un solo cursor", "Modo de lectura", "Patrón completo",
+    "Respaldo de lectura completa", "F:\\c");
+
+  const old = {
+    rows: [{
+      id: "a1", instance_id: "i1", online: true, version: "0.1.0", last_seen_at: "2026-05-01T10:00:00Z",
+      health: {
+        status: "ok", reported_at: "2026-05-01T10:00:00Z", reasons: [],
+        audits: [{ path: "D:\\a", audit_name: "x", enabled: true, status_desc: "STARTED", lag_seconds: 30 }],
+      },
+    }],
+    loading: false, now: testNow,
+  };
+  const oldHtml = await renderView("AgentsTable.svelte", { expanded: { a1: true } }, old);
+  has(oldHtml, "D:\\a");
+  lacks(oldHtml, "Modo de lectura", "reading_mode");
+});
+
+test("observability strings exist in ES and EN", () => {
+  const keys = [
+    "health.reason.reading_degraded",
+    "health.readingMode.label", "health.readingMode.per_file",
+    "health.readingMode.whole_pattern", "health.readingMode.full_scan_fallback",
+  ];
+  for (const locale of ["es", "en"]) {
+    for (const key of keys) {
+      assert.equal(typeof dictionaries[locale][key], "string", locale + " missing " + key);
+      assert.ok(dictionaries[locale][key].length > 0, locale + " empty " + key);
+    }
+  }
+  assert.equal(dictionaries.es["health.readingMode.label"], "Modo de lectura");
+  assert.equal(dictionaries.en["health.readingMode.label"], "Reading mode");
+  assert.equal(dictionaries.es["health.readingMode.per_file"], "Por archivo");
+  assert.equal(dictionaries.es["health.readingMode.whole_pattern"], "Patrón completo");
+  assert.equal(dictionaries.es["health.readingMode.full_scan_fallback"], "Respaldo de lectura completa");
+  assert.equal(dictionaries.en["health.readingMode.per_file"], "Per file");
+  assert.equal(dictionaries.en["health.readingMode.whole_pattern"], "Whole pattern");
+  assert.equal(dictionaries.en["health.readingMode.full_scan_fallback"], "Full-scan fallback");
+});
+
 test("health card shows coverage and degraded reasons with their server detail", async () => {
   const rows = [{
     id: "a1", instance_id: "i1",

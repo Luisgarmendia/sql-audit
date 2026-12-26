@@ -126,6 +126,45 @@ func TestAgentsHealthLastError(t *testing.T) {
 	}
 }
 
+func TestAgentsHealthReadingModeInAPI(t *testing.T) {
+	ctx := context.Background()
+	h, st := newTestHandler(t)
+	now := time.Now().UTC()
+	if err := st.UpsertAgent(ctx, "ag", "i", "1.0", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceAgentAuditHealth(ctx, "ag", []store.AuditHealth{
+		{Path: "p", Enabled: boolp(true), StatusDesc: strp("STARTED"), ReadingMode: store.ReadingModeWholePattern},
+		{Path: "q", Enabled: boolp(true), StatusDesc: strp("STARTED")},
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	rows := decodeObjects(t, get(t, h, "/api/agents").Body.Bytes())
+	hl := agentByID(t, rows, "ag")["health"].(map[string]any)
+	audits := hl["audits"].([]any)
+	byPath := map[string]map[string]any{}
+	for _, a := range audits {
+		m := a.(map[string]any)
+		byPath[m["path"].(string)] = m
+	}
+	if got, ok := byPath["p"]["reading_mode"]; !ok || got != "whole_pattern" {
+		t.Fatalf("p reading_mode = %#v (present %v), want whole_pattern", got, ok)
+	}
+	if got, ok := byPath["q"]["reading_mode"]; !ok || got != "" {
+		t.Fatalf("q reading_mode = %#v (present %v), want empty string", got, ok)
+	}
+	found := false
+	for _, r := range hl["reasons"].([]any) {
+		m := r.(map[string]any)
+		if m["code"] == "reading_degraded" {
+			found = m["path"] == "p" && m["message"] != ""
+		}
+	}
+	if !found || hl["status"] != "warn" {
+		t.Fatalf("health = %#v", hl)
+	}
+}
+
 func sameTime(v any, want time.Time) bool {
 	s, _ := v.(string)
 	got, err := time.Parse(time.RFC3339Nano, s)

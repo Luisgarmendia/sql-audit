@@ -3,7 +3,7 @@
   import { t } from "./i18n.svelte.js";
   import { auth } from "./auth.svelte.js";
   import { fmtBytes } from "./format.js";
-  import { filterAgentsByInstance, followedCoverage, healthStatus, reasonDescriptor, reasonSeverity } from "./agentHealth.js";
+  import { filterAgentsByInstance, followedCoverage, healthStatus, reasonDescriptor, reasonSeverity, readingModeLabel, readingModeSeverity } from "./agentHealth.js";
   import AgentActions from "./AgentActions.svelte";
   import { updateBlockedKey } from "./agentOrders.js";
   import HealthChip from "./HealthChip.svelte";
@@ -24,6 +24,12 @@
     if (d.key === null) return d.text;
     const title = t(d.key, { ...d.vars, size: d.bytes === null ? "" : fmtBytes(d.bytes) });
     return d.detail ? title + ": " + d.detail : title;
+  }
+
+  // Localized reading mode label, or the raw value for an unknown one.
+  function readingModeText(mode) {
+    const key = readingModeLabel(mode);
+    return key ? t(key) : mode || "—";
   }
 
   const SEV_GLYPH = { critical: "■", warn: "▲", unknown: "○", info: "ℹ" };
@@ -92,6 +98,7 @@
           {@const hs = healthStatus(agent)}
           {@const audits = Array.isArray(agent.health?.audits) ? agent.health.audits : []}
           {@const reasons = Array.isArray(agent.health?.reasons) ? agent.health.reasons : []}
+          {@const showReadingMode = audits.some((audit) => typeof audit?.reading_mode === "string" && audit.reading_mode !== "")}
           <tr>
             <td class="c-action">{agent.id}</td>
             <td class="c-dim">{agent.instance_id || "—"}</td>
@@ -275,6 +282,9 @@
                         <th>{t("health.audit.status")}</th>
                         <th>{t("health.audit.lag")}</th>
                         <th>{t("health.audit.disk")}</th>
+                        {#if showReadingMode}
+                          <th>{t("health.readingMode.label")}</th>
+                        {/if}
                         <th>{t("health.audit.lastError")}</th>
                       </tr>
                     </thead>
@@ -287,6 +297,11 @@
                           <td>{audit.status_desc || t("health.audit.unmeasured")}</td>
                           <td>{lagText(audit.lag_seconds)}</td>
                           <td>{typeof audit.disk_free_bytes === "number" ? fmtBytes(audit.disk_free_bytes) : t("health.audit.unmeasured")}</td>
+                          {#if showReadingMode}
+                            <td class={"reading-mode rm-" + readingModeSeverity(audit.reading_mode)}>
+                              {readingModeText(audit.reading_mode)}
+                            </td>
+                          {/if}
                           <td>{audit.last_error ? (audit.last_error.code ? audit.last_error.code + ": " : "") + (audit.last_error.message || "") : t("health.audit.unmeasured")}</td>
                         </tr>
                       {/each}
@@ -335,6 +350,9 @@
     color: var(--fail);
   }
   .reason-warn {
+    color: var(--warn);
+  }
+  .rm-warn {
     color: var(--warn);
   }
   .cov-tools {

@@ -28,15 +28,24 @@ export function requestOrder(fetchJSON, agentId, action) {
   return fetchJSON(path(agentId), { method: "POST", body: { action } });
 }
 
-// restart_not_supported covers several reasons that only its message, sent in
-// English, tells apart. Known ones are translated; another is shown as sent.
+// restart_not_supported covers several reasons. Newer servers send the
+// structured `restart_blocker`; older ones only tell them apart in the English
+// message, which is parsed as a legacy fallback. Known ones are translated;
+// another is shown as sent.
+const RESTART_BLOCKERS = {
+  not_a_service: "restart_not_supported",
+  recovery_not_configured: "recovery_not_configured",
+  recovery_unverified: "recovery_unverified",
+};
 const RESTART_REASONS = [
   ["does not run as a service", "restart_not_supported"],
   ["recovery settings missing", "recovery_not_configured"],
   ["could not verify", "recovery_unverified"],
 ];
 
-export function blockReason(code, message = "") {
+export function blockReason(code, message = "", restartBlocker = "") {
+  const knownBlocker = Object.hasOwn(RESTART_BLOCKERS, restartBlocker) ? RESTART_BLOCKERS[restartBlocker] : "";
+  if (knownBlocker) return { reasonKey: "orders.block." + knownBlocker, reasonText: "" };
   if (code === "restart_not_supported" && message) {
     const known = RESTART_REASONS.find(([words]) => message.includes(words));
     return known ? { reasonKey: "orders.block." + known[1], reasonText: "" } : { reasonKey: "", reasonText: message };
@@ -63,7 +72,9 @@ export function actionsView(data, viewer) {
     : ORDER_ACTIONS.map((action) => {
         const state = data.actions?.[action] ?? {};
         const available = state.available === true;
-        const reason = available ? { reasonKey: "", reasonText: "" } : blockReason(state.code, state.message);
+        const reason = available
+          ? { reasonKey: "", reasonText: "" }
+          : blockReason(state.code, state.message, state.restart_blocker);
         return { action, available, ...reason };
       });
   const blocked = buttons.some((button) => !button.available);

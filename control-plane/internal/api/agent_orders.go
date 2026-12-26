@@ -78,9 +78,10 @@ type orderResponse struct {
 }
 
 type actionAvailability struct {
-	Available bool   `json:"available"`
-	Code      string `json:"code"`
-	Message   string `json:"message"`
+	Available      bool   `json:"available"`
+	Code           string `json:"code"`
+	Message        string `json:"message"`
+	RestartBlocker string `json:"restart_blocker,omitempty"`
 }
 
 type agentOrdersResponse struct {
@@ -135,12 +136,23 @@ func orderBlock(a store.Agent, rt store.AgentRuntime, orders []store.AgentOrder,
 	return ""
 }
 
-func writeOrderBlock(w http.ResponseWriter, code, message string, commands []factory.ManualCommand) {
+func restartBlocker(code string, rt store.AgentRuntime) string {
+	if code == blockNoService {
+		return rt.RestartBlocker
+	}
+	return ""
+}
+
+func writeOrderBlock(w http.ResponseWriter, code, message string, commands []factory.ManualCommand, blocker string) {
 	status := http.StatusConflict
 	if code == blockTooSoon {
 		status = http.StatusTooManyRequests
 	}
-	writeJSON(w, status, map[string]any{"error": message, "code": code, "manual_commands": commands})
+	body := map[string]any{"error": message, "code": code, "manual_commands": commands}
+	if blocker != "" {
+		body["restart_blocker"] = blocker
+	}
+	writeJSON(w, status, body)
 }
 
 // findAgent returns the agent with its revocation, which only ListAgents carries.
@@ -203,7 +215,8 @@ func (s *server) handleAgentOrders(w http.ResponseWriter, r *http.Request, id st
 			Actions: map[string]actionAvailability{}, ManualCommands: commands, Orders: []orderResponse{}}
 		for _, action := range []string{store.ActionRestart, store.ActionReadInventory} {
 			code := orderBlock(a, rt, orders, action, now)
-			resp.Actions[action] = actionAvailability{Available: code == "", Code: code, Message: blockMessage(code, rt)}
+			resp.Actions[action] = actionAvailability{Available: code == "", Code: code,
+				Message: blockMessage(code, rt), RestartBlocker: restartBlocker(code, rt)}
 		}
 		for _, o := range orders {
 			resp.Orders = append(resp.Orders, toOrderResponse(o, now))
@@ -212,7 +225,7 @@ func (s *server) handleAgentOrders(w http.ResponseWriter, r *http.Request, id st
 		return
 	}
 	if code := orderBlock(a, rt, orders, req.Action, now); code != "" {
-		writeOrderBlock(w, code, blockMessage(code, rt), commands)
+		writeOrderBlock(w, code, blockMessage(code, rt), commands, restartBlocker(code, rt))
 		return
 	}
 	random := make([]byte, 16)
@@ -224,9 +237,9 @@ func (s *server) handleAgentOrders(w http.ResponseWriter, r *http.Request, id st
 		RequestedBy: actorName(r), CreatedAt: now, ExpiresAt: now.Add(orderTTL)}
 	switch err := s.store.CreateAgentOrder(ctx, o, restartCooldown); {
 	case errors.Is(err, store.ErrOrderPending):
-		writeOrderBlock(w, blockPending, blockMessages[blockPending], commands)
+		writeOrderBlock(w, blockPending, blockMessages[blockPending], commands, "")
 	case errors.Is(err, store.ErrRestartTooSoon):
-		writeOrderBlock(w, blockTooSoon, blockMessages[blockTooSoon], commands)
+		writeOrderBlock(w, blockTooSoon, blockMessages[blockTooSoon], commands, "")
 	case err != nil:
 		s.internalError(w, "create agent order failed", err, "agent_id", id)
 	default:

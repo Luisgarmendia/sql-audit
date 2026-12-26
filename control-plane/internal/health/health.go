@@ -33,6 +33,7 @@ const (
 	CodeExclusionsDegraded = "exclusions_degraded"
 	CodeCoverageAtRisk     = "coverage_at_risk"
 	CodeCoverageExceeded   = "coverage_exceeded"
+	CodeReadingDegraded    = "reading_degraded"
 )
 
 // OnlineWindow is how recent an agent's last heartbeat must be to count as
@@ -120,6 +121,9 @@ func EvaluateLang(lang i18n.Lang, audits []store.AuditHealth, lastSeen, now time
 		}
 		if a.DegradedMessage != nil && *a.DegradedMessage != "" {
 			add(StatusWarn, Reason{CodeExclusionsDegraded, *a.DegradedMessage, a.Path})
+		}
+		if a.ReadingMode == store.ReadingModeWholePattern || a.ReadingMode == store.ReadingModeFullScanFallback {
+			add(StatusWarn, Reason{CodeReadingDegraded, readingDegradedMessage(lang, a.ReadingMode), a.Path})
 		}
 		if online && a.LagSeconds != nil && *a.LagSeconds > lagWarnSeconds {
 			st := StatusWarn
@@ -235,6 +239,17 @@ func coverageWindow(elapsed time.Duration, totalBytes, maxFileSize, maxRollover 
 		}
 	}
 	return elapsed, false
+}
+
+func readingDegradedMessage(lang i18n.Lang, mode string) string {
+	if mode == store.ReadingModeFullScanFallback {
+		return i18n.Pick(lang,
+			"El agente está releyendo todos los archivos de auditoría porque falló la lectura incremental",
+			"The agent is re-reading all audit files because the incremental read failed")
+	}
+	return i18n.Pick(lang,
+		"El agente lee la ruta de auditoría con un solo cursor en lugar de archivo por archivo",
+		"The agent reads the audit path with a single cursor instead of file by file")
 }
 
 func coverageMessage(lang i18n.Lang, window, lag time.Duration, exceeded, estimated bool) string {

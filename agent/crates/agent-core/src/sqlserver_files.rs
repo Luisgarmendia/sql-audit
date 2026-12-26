@@ -196,6 +196,8 @@ pub(crate) struct Poll {
     pub empty: bool,
     /// Coverage facts of the listing this poll read, when it listed the folder.
     pub coverage: Option<Coverage>,
+    /// The whole pattern was read with one position instead of per-file positions.
+    pub whole_pattern: bool,
 }
 
 /// The read state that does not need to survive a restart.
@@ -415,6 +417,7 @@ impl Tracker {
             events,
             full: page.full,
             rows: page.rows.len(),
+            whole_pattern: true,
             ..Poll::default()
         })
     }

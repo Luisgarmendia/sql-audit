@@ -298,6 +298,62 @@ func (AgentOrderState) EnumDescriptor() ([]byte, []int) {
 	return file_audit_v1_audit_proto_rawDescGZIP(), []int{4}
 }
 
+// ReadingMode is how the agent currently reads one audit path.
+type ReadingMode int32
+
+const (
+	ReadingMode_READING_MODE_UNSPECIFIED ReadingMode = 0
+	// Incremental reading with one position per audit file.
+	ReadingMode_READING_MODE_PER_FILE ReadingMode = 1
+	// One position over the whole pattern (folder listing unavailable).
+	ReadingMode_READING_MODE_WHOLE_PATTERN ReadingMode = 2
+	// An incremental read failed and the agent scanned every file.
+	ReadingMode_READING_MODE_FULL_SCAN_FALLBACK ReadingMode = 3
+)
+
+// Enum value maps for ReadingMode.
+var (
+	ReadingMode_name = map[int32]string{
+		0: "READING_MODE_UNSPECIFIED",
+		1: "READING_MODE_PER_FILE",
+		2: "READING_MODE_WHOLE_PATTERN",
+		3: "READING_MODE_FULL_SCAN_FALLBACK",
+	}
+	ReadingMode_value = map[string]int32{
+		"READING_MODE_UNSPECIFIED":        0,
+		"READING_MODE_PER_FILE":           1,
+		"READING_MODE_WHOLE_PATTERN":      2,
+		"READING_MODE_FULL_SCAN_FALLBACK": 3,
+	}
+)
+
+func (x ReadingMode) Enum() *ReadingMode {
+	p := new(ReadingMode)
+	*p = x
+	return p
+}
+
+func (x ReadingMode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ReadingMode) Descriptor() protoreflect.EnumDescriptor {
+	return file_audit_v1_audit_proto_enumTypes[5].Descriptor()
+}
+
+func (ReadingMode) Type() protoreflect.EnumType {
+	return &file_audit_v1_audit_proto_enumTypes[5]
+}
+
+func (x ReadingMode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ReadingMode.Descriptor instead.
+func (ReadingMode) EnumDescriptor() ([]byte, []int) {
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{5}
+}
+
 // DatabaseState says whether the agent could read a database. It carries no
 // SQL Server error text.
 type DatabaseState int32
@@ -343,11 +399,11 @@ func (x DatabaseState) String() string {
 }
 
 func (DatabaseState) Descriptor() protoreflect.EnumDescriptor {
-	return file_audit_v1_audit_proto_enumTypes[5].Descriptor()
+	return file_audit_v1_audit_proto_enumTypes[6].Descriptor()
 }
 
 func (DatabaseState) Type() protoreflect.EnumType {
-	return &file_audit_v1_audit_proto_enumTypes[5]
+	return &file_audit_v1_audit_proto_enumTypes[6]
 }
 
 func (x DatabaseState) Number() protoreflect.EnumNumber {
@@ -356,7 +412,7 @@ func (x DatabaseState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use DatabaseState.Descriptor instead.
 func (DatabaseState) EnumDescriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{5}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{6}
 }
 
 // AuditEvent is the canonical, engine-independent audit event.
@@ -2058,7 +2114,9 @@ type AuditHealth struct {
 	DegradedMessage string `protobuf:"bytes,16,opt,name=degraded_message,json=degradedMessage,proto3" json:"degraded_message,omitempty"`
 	// Rows delivered per audit file since the agent started, at most 200 files,
 	// busiest first then newest; files with 0 rows are omitted.
-	FileProgress  []*FileProgress `protobuf:"bytes,17,rep,name=file_progress,json=fileProgress,proto3" json:"file_progress,omitempty"`
+	FileProgress []*FileProgress `protobuf:"bytes,17,rep,name=file_progress,json=fileProgress,proto3" json:"file_progress,omitempty"`
+	// How the path is being read right now; unspecified when unknown.
+	ReadingMode   ReadingMode `protobuf:"varint,18,opt,name=reading_mode,json=readingMode,proto3,enum=audit.v1.ReadingMode" json:"reading_mode,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2210,6 +2268,13 @@ func (x *AuditHealth) GetFileProgress() []*FileProgress {
 		return x.FileProgress
 	}
 	return nil
+}
+
+func (x *AuditHealth) GetReadingMode() ReadingMode {
+	if x != nil {
+		return x.ReadingMode
+	}
+	return ReadingMode_READING_MODE_UNSPECIFIED
 }
 
 // FileProgress is the rows delivered from one audit file since the agent
@@ -2932,7 +2997,7 @@ const file_audit_v1_audit_proto_rawDesc = "" +
 	"\x11audit_action_name\x18\x01 \x01(\tR\x0fauditActionName\x12\x14\n" +
 	"\x05class\x18\x02 \x01(\tR\x05class\x12\x16\n" +
 	"\x06schema\x18\x03 \x01(\tR\x06schema\x12\x16\n" +
-	"\x06object\x18\x04 \x01(\tR\x06object\"\xf5\x06\n" +
+	"\x06object\x18\x04 \x01(\tR\x06object\"\xaf\a\n" +
 	"\vAuditHealth\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x1d\n" +
 	"\n" +
@@ -2955,7 +3020,8 @@ const file_audit_v1_audit_proto_rawDesc = "" +
 	"\x13max_file_size_bytes\x18\x0e \x01(\x03R\x10maxFileSizeBytes\x12,\n" +
 	"\x12max_rollover_files\x18\x0f \x01(\rR\x10maxRolloverFiles\x12)\n" +
 	"\x10degraded_message\x18\x10 \x01(\tR\x0fdegradedMessage\x12;\n" +
-	"\rfile_progress\x18\x11 \x03(\v2\x16.audit.v1.FileProgressR\ffileProgressB\n" +
+	"\rfile_progress\x18\x11 \x03(\v2\x16.audit.v1.FileProgressR\ffileProgress\x128\n" +
+	"\freading_mode\x18\x12 \x01(\x0e2\x15.audit.v1.ReadingModeR\vreadingModeB\n" +
 	"\n" +
 	"\b_enabledB\x0e\n" +
 	"\f_status_descB\x17\n" +
@@ -3022,7 +3088,12 @@ const file_audit_v1_audit_proto_rawDesc = "" +
 	"\x1dAGENT_ORDER_STATE_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aAGENT_ORDER_STATE_RECEIVED\x10\x01\x12\x1a\n" +
 	"\x16AGENT_ORDER_STATE_DONE\x10\x02\x12\x1d\n" +
-	"\x19AGENT_ORDER_STATE_REFUSED\x10\x03*\xbb\x01\n" +
+	"\x19AGENT_ORDER_STATE_REFUSED\x10\x03*\x8b\x01\n" +
+	"\vReadingMode\x12\x1c\n" +
+	"\x18READING_MODE_UNSPECIFIED\x10\x00\x12\x19\n" +
+	"\x15READING_MODE_PER_FILE\x10\x01\x12\x1e\n" +
+	"\x1aREADING_MODE_WHOLE_PATTERN\x10\x02\x12#\n" +
+	"\x1fREADING_MODE_FULL_SCAN_FALLBACK\x10\x03*\xbb\x01\n" +
 	"\rDatabaseState\x12\x1e\n" +
 	"\x1aDATABASE_STATE_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13DATABASE_STATE_READ\x10\x01\x12 \n" +
@@ -3055,7 +3126,7 @@ func file_audit_v1_audit_proto_rawDescGZIP() []byte {
 	return file_audit_v1_audit_proto_rawDescData
 }
 
-var file_audit_v1_audit_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
+var file_audit_v1_audit_proto_enumTypes = make([]protoimpl.EnumInfo, 7)
 var file_audit_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 35)
 var file_audit_v1_audit_proto_goTypes = []any{
 	(Engine)(0),                         // 0: audit.v1.Engine
@@ -3063,95 +3134,97 @@ var file_audit_v1_audit_proto_goTypes = []any{
 	(RestartBlocker)(0),                 // 2: audit.v1.RestartBlocker
 	(AgentAction)(0),                    // 3: audit.v1.AgentAction
 	(AgentOrderState)(0),                // 4: audit.v1.AgentOrderState
-	(DatabaseState)(0),                  // 5: audit.v1.DatabaseState
-	(*AuditEvent)(nil),                  // 6: audit.v1.AuditEvent
-	(*ReportSummary)(nil),               // 7: audit.v1.ReportSummary
-	(*AgentLogEntry)(nil),               // 8: audit.v1.AgentLogEntry
-	(*ReportLogsBatch)(nil),             // 9: audit.v1.ReportLogsBatch
-	(*ReportLogsSummary)(nil),           // 10: audit.v1.ReportLogsSummary
-	(*InventoryBatch)(nil),              // 11: audit.v1.InventoryBatch
-	(*InventoryTable)(nil),              // 12: audit.v1.InventoryTable
-	(*InventoryColumn)(nil),             // 13: audit.v1.InventoryColumn
-	(*ReportInventorySummary)(nil),      // 14: audit.v1.ReportInventorySummary
-	(*BaselineBatch)(nil),               // 15: audit.v1.BaselineBatch
-	(*BaselineItem)(nil),                // 16: audit.v1.BaselineItem
-	(*BaselineSummary)(nil),             // 17: audit.v1.BaselineSummary
-	(*AuditConfig)(nil),                 // 18: audit.v1.AuditConfig
-	(*ExclusionRule)(nil),               // 19: audit.v1.ExclusionRule
-	(*ExclusionCondition)(nil),          // 20: audit.v1.ExclusionCondition
-	(*FetchConfigRequest)(nil),          // 21: audit.v1.FetchConfigRequest
-	(*HeartbeatRequest)(nil),            // 22: audit.v1.HeartbeatRequest
-	(*AgentOrder)(nil),                  // 23: audit.v1.AgentOrder
-	(*AgentOrderReport)(nil),            // 24: audit.v1.AgentOrderReport
-	(*AuditSpecState)(nil),              // 25: audit.v1.AuditSpecState
-	(*ServerAuditSpec)(nil),             // 26: audit.v1.ServerAuditSpec
-	(*DatabaseAuditSpec)(nil),           // 27: audit.v1.DatabaseAuditSpec
-	(*DatabaseAuditSpecDetail)(nil),     // 28: audit.v1.DatabaseAuditSpecDetail
-	(*AuditHealth)(nil),                 // 29: audit.v1.AuditHealth
-	(*FileProgress)(nil),                // 30: audit.v1.FileProgress
-	(*HeartbeatResponse)(nil),           // 31: audit.v1.HeartbeatResponse
-	(*DatabaseStatus)(nil),              // 32: audit.v1.DatabaseStatus
-	(*ReportDatabasesRequest)(nil),      // 33: audit.v1.ReportDatabasesRequest
-	(*ReportDatabasesResponse)(nil),     // 34: audit.v1.ReportDatabasesResponse
-	(*RenewCertificateRequest)(nil),     // 35: audit.v1.RenewCertificateRequest
-	(*RenewCertificateResponse)(nil),    // 36: audit.v1.RenewCertificateResponse
-	(*GetAgentUpdateInfoRequest)(nil),   // 37: audit.v1.GetAgentUpdateInfoRequest
-	(*GetAgentUpdateInfoResponse)(nil),  // 38: audit.v1.GetAgentUpdateInfoResponse
-	(*DownloadAgentUpdateRequest)(nil),  // 39: audit.v1.DownloadAgentUpdateRequest
-	(*DownloadAgentUpdateResponse)(nil), // 40: audit.v1.DownloadAgentUpdateResponse
-	(*timestamppb.Timestamp)(nil),       // 41: google.protobuf.Timestamp
+	(ReadingMode)(0),                    // 5: audit.v1.ReadingMode
+	(DatabaseState)(0),                  // 6: audit.v1.DatabaseState
+	(*AuditEvent)(nil),                  // 7: audit.v1.AuditEvent
+	(*ReportSummary)(nil),               // 8: audit.v1.ReportSummary
+	(*AgentLogEntry)(nil),               // 9: audit.v1.AgentLogEntry
+	(*ReportLogsBatch)(nil),             // 10: audit.v1.ReportLogsBatch
+	(*ReportLogsSummary)(nil),           // 11: audit.v1.ReportLogsSummary
+	(*InventoryBatch)(nil),              // 12: audit.v1.InventoryBatch
+	(*InventoryTable)(nil),              // 13: audit.v1.InventoryTable
+	(*InventoryColumn)(nil),             // 14: audit.v1.InventoryColumn
+	(*ReportInventorySummary)(nil),      // 15: audit.v1.ReportInventorySummary
+	(*BaselineBatch)(nil),               // 16: audit.v1.BaselineBatch
+	(*BaselineItem)(nil),                // 17: audit.v1.BaselineItem
+	(*BaselineSummary)(nil),             // 18: audit.v1.BaselineSummary
+	(*AuditConfig)(nil),                 // 19: audit.v1.AuditConfig
+	(*ExclusionRule)(nil),               // 20: audit.v1.ExclusionRule
+	(*ExclusionCondition)(nil),          // 21: audit.v1.ExclusionCondition
+	(*FetchConfigRequest)(nil),          // 22: audit.v1.FetchConfigRequest
+	(*HeartbeatRequest)(nil),            // 23: audit.v1.HeartbeatRequest
+	(*AgentOrder)(nil),                  // 24: audit.v1.AgentOrder
+	(*AgentOrderReport)(nil),            // 25: audit.v1.AgentOrderReport
+	(*AuditSpecState)(nil),              // 26: audit.v1.AuditSpecState
+	(*ServerAuditSpec)(nil),             // 27: audit.v1.ServerAuditSpec
+	(*DatabaseAuditSpec)(nil),           // 28: audit.v1.DatabaseAuditSpec
+	(*DatabaseAuditSpecDetail)(nil),     // 29: audit.v1.DatabaseAuditSpecDetail
+	(*AuditHealth)(nil),                 // 30: audit.v1.AuditHealth
+	(*FileProgress)(nil),                // 31: audit.v1.FileProgress
+	(*HeartbeatResponse)(nil),           // 32: audit.v1.HeartbeatResponse
+	(*DatabaseStatus)(nil),              // 33: audit.v1.DatabaseStatus
+	(*ReportDatabasesRequest)(nil),      // 34: audit.v1.ReportDatabasesRequest
+	(*ReportDatabasesResponse)(nil),     // 35: audit.v1.ReportDatabasesResponse
+	(*RenewCertificateRequest)(nil),     // 36: audit.v1.RenewCertificateRequest
+	(*RenewCertificateResponse)(nil),    // 37: audit.v1.RenewCertificateResponse
+	(*GetAgentUpdateInfoRequest)(nil),   // 38: audit.v1.GetAgentUpdateInfoRequest
+	(*GetAgentUpdateInfoResponse)(nil),  // 39: audit.v1.GetAgentUpdateInfoResponse
+	(*DownloadAgentUpdateRequest)(nil),  // 40: audit.v1.DownloadAgentUpdateRequest
+	(*DownloadAgentUpdateResponse)(nil), // 41: audit.v1.DownloadAgentUpdateResponse
+	(*timestamppb.Timestamp)(nil),       // 42: google.protobuf.Timestamp
 }
 var file_audit_v1_audit_proto_depIdxs = []int32{
-	41, // 0: audit.v1.AuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
-	41, // 1: audit.v1.AuditEvent.received_at:type_name -> google.protobuf.Timestamp
+	42, // 0: audit.v1.AuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
+	42, // 1: audit.v1.AuditEvent.received_at:type_name -> google.protobuf.Timestamp
 	0,  // 2: audit.v1.AuditEvent.engine:type_name -> audit.v1.Engine
 	1,  // 3: audit.v1.AuditEvent.category:type_name -> audit.v1.Category
-	8,  // 4: audit.v1.ReportLogsBatch.entries:type_name -> audit.v1.AgentLogEntry
-	12, // 5: audit.v1.InventoryBatch.tables:type_name -> audit.v1.InventoryTable
-	13, // 6: audit.v1.InventoryTable.columns:type_name -> audit.v1.InventoryColumn
-	16, // 7: audit.v1.BaselineBatch.items:type_name -> audit.v1.BaselineItem
+	9,  // 4: audit.v1.ReportLogsBatch.entries:type_name -> audit.v1.AgentLogEntry
+	13, // 5: audit.v1.InventoryBatch.tables:type_name -> audit.v1.InventoryTable
+	14, // 6: audit.v1.InventoryTable.columns:type_name -> audit.v1.InventoryColumn
+	17, // 7: audit.v1.BaselineBatch.items:type_name -> audit.v1.BaselineItem
 	1,  // 8: audit.v1.AuditConfig.categories:type_name -> audit.v1.Category
-	19, // 9: audit.v1.AuditConfig.exclusions:type_name -> audit.v1.ExclusionRule
-	20, // 10: audit.v1.ExclusionRule.conditions:type_name -> audit.v1.ExclusionCondition
-	29, // 11: audit.v1.HeartbeatRequest.audit_health:type_name -> audit.v1.AuditHealth
-	25, // 12: audit.v1.HeartbeatRequest.audit_spec_state:type_name -> audit.v1.AuditSpecState
+	20, // 9: audit.v1.AuditConfig.exclusions:type_name -> audit.v1.ExclusionRule
+	21, // 10: audit.v1.ExclusionRule.conditions:type_name -> audit.v1.ExclusionCondition
+	30, // 11: audit.v1.HeartbeatRequest.audit_health:type_name -> audit.v1.AuditHealth
+	26, // 12: audit.v1.HeartbeatRequest.audit_spec_state:type_name -> audit.v1.AuditSpecState
 	3,  // 13: audit.v1.HeartbeatRequest.supported_actions:type_name -> audit.v1.AgentAction
-	24, // 14: audit.v1.HeartbeatRequest.order_report:type_name -> audit.v1.AgentOrderReport
+	25, // 14: audit.v1.HeartbeatRequest.order_report:type_name -> audit.v1.AgentOrderReport
 	2,  // 15: audit.v1.HeartbeatRequest.restart_blocker:type_name -> audit.v1.RestartBlocker
 	3,  // 16: audit.v1.AgentOrder.action:type_name -> audit.v1.AgentAction
 	4,  // 17: audit.v1.AgentOrderReport.state:type_name -> audit.v1.AgentOrderState
-	26, // 18: audit.v1.AuditSpecState.server_specs:type_name -> audit.v1.ServerAuditSpec
-	27, // 19: audit.v1.AuditSpecState.database_specs:type_name -> audit.v1.DatabaseAuditSpec
-	28, // 20: audit.v1.DatabaseAuditSpec.details:type_name -> audit.v1.DatabaseAuditSpecDetail
-	30, // 21: audit.v1.AuditHealth.file_progress:type_name -> audit.v1.FileProgress
-	23, // 22: audit.v1.HeartbeatResponse.order:type_name -> audit.v1.AgentOrder
-	5,  // 23: audit.v1.DatabaseStatus.state:type_name -> audit.v1.DatabaseState
-	32, // 24: audit.v1.ReportDatabasesRequest.databases:type_name -> audit.v1.DatabaseStatus
-	6,  // 25: audit.v1.AuditService.ReportEvents:input_type -> audit.v1.AuditEvent
-	11, // 26: audit.v1.AuditService.ReportInventory:input_type -> audit.v1.InventoryBatch
-	15, // 27: audit.v1.AuditService.ReportBaseline:input_type -> audit.v1.BaselineBatch
-	9,  // 28: audit.v1.AuditService.ReportLogs:input_type -> audit.v1.ReportLogsBatch
-	21, // 29: audit.v1.AuditService.FetchConfig:input_type -> audit.v1.FetchConfigRequest
-	33, // 30: audit.v1.AuditService.ReportDatabases:input_type -> audit.v1.ReportDatabasesRequest
-	22, // 31: audit.v1.AuditService.Heartbeat:input_type -> audit.v1.HeartbeatRequest
-	35, // 32: audit.v1.AuditService.RenewCertificate:input_type -> audit.v1.RenewCertificateRequest
-	37, // 33: audit.v1.AuditService.GetAgentUpdateInfo:input_type -> audit.v1.GetAgentUpdateInfoRequest
-	39, // 34: audit.v1.AuditService.DownloadAgentUpdate:input_type -> audit.v1.DownloadAgentUpdateRequest
-	7,  // 35: audit.v1.AuditService.ReportEvents:output_type -> audit.v1.ReportSummary
-	14, // 36: audit.v1.AuditService.ReportInventory:output_type -> audit.v1.ReportInventorySummary
-	17, // 37: audit.v1.AuditService.ReportBaseline:output_type -> audit.v1.BaselineSummary
-	10, // 38: audit.v1.AuditService.ReportLogs:output_type -> audit.v1.ReportLogsSummary
-	18, // 39: audit.v1.AuditService.FetchConfig:output_type -> audit.v1.AuditConfig
-	34, // 40: audit.v1.AuditService.ReportDatabases:output_type -> audit.v1.ReportDatabasesResponse
-	31, // 41: audit.v1.AuditService.Heartbeat:output_type -> audit.v1.HeartbeatResponse
-	36, // 42: audit.v1.AuditService.RenewCertificate:output_type -> audit.v1.RenewCertificateResponse
-	38, // 43: audit.v1.AuditService.GetAgentUpdateInfo:output_type -> audit.v1.GetAgentUpdateInfoResponse
-	40, // 44: audit.v1.AuditService.DownloadAgentUpdate:output_type -> audit.v1.DownloadAgentUpdateResponse
-	35, // [35:45] is the sub-list for method output_type
-	25, // [25:35] is the sub-list for method input_type
-	25, // [25:25] is the sub-list for extension type_name
-	25, // [25:25] is the sub-list for extension extendee
-	0,  // [0:25] is the sub-list for field type_name
+	27, // 18: audit.v1.AuditSpecState.server_specs:type_name -> audit.v1.ServerAuditSpec
+	28, // 19: audit.v1.AuditSpecState.database_specs:type_name -> audit.v1.DatabaseAuditSpec
+	29, // 20: audit.v1.DatabaseAuditSpec.details:type_name -> audit.v1.DatabaseAuditSpecDetail
+	31, // 21: audit.v1.AuditHealth.file_progress:type_name -> audit.v1.FileProgress
+	5,  // 22: audit.v1.AuditHealth.reading_mode:type_name -> audit.v1.ReadingMode
+	24, // 23: audit.v1.HeartbeatResponse.order:type_name -> audit.v1.AgentOrder
+	6,  // 24: audit.v1.DatabaseStatus.state:type_name -> audit.v1.DatabaseState
+	33, // 25: audit.v1.ReportDatabasesRequest.databases:type_name -> audit.v1.DatabaseStatus
+	7,  // 26: audit.v1.AuditService.ReportEvents:input_type -> audit.v1.AuditEvent
+	12, // 27: audit.v1.AuditService.ReportInventory:input_type -> audit.v1.InventoryBatch
+	16, // 28: audit.v1.AuditService.ReportBaseline:input_type -> audit.v1.BaselineBatch
+	10, // 29: audit.v1.AuditService.ReportLogs:input_type -> audit.v1.ReportLogsBatch
+	22, // 30: audit.v1.AuditService.FetchConfig:input_type -> audit.v1.FetchConfigRequest
+	34, // 31: audit.v1.AuditService.ReportDatabases:input_type -> audit.v1.ReportDatabasesRequest
+	23, // 32: audit.v1.AuditService.Heartbeat:input_type -> audit.v1.HeartbeatRequest
+	36, // 33: audit.v1.AuditService.RenewCertificate:input_type -> audit.v1.RenewCertificateRequest
+	38, // 34: audit.v1.AuditService.GetAgentUpdateInfo:input_type -> audit.v1.GetAgentUpdateInfoRequest
+	40, // 35: audit.v1.AuditService.DownloadAgentUpdate:input_type -> audit.v1.DownloadAgentUpdateRequest
+	8,  // 36: audit.v1.AuditService.ReportEvents:output_type -> audit.v1.ReportSummary
+	15, // 37: audit.v1.AuditService.ReportInventory:output_type -> audit.v1.ReportInventorySummary
+	18, // 38: audit.v1.AuditService.ReportBaseline:output_type -> audit.v1.BaselineSummary
+	11, // 39: audit.v1.AuditService.ReportLogs:output_type -> audit.v1.ReportLogsSummary
+	19, // 40: audit.v1.AuditService.FetchConfig:output_type -> audit.v1.AuditConfig
+	35, // 41: audit.v1.AuditService.ReportDatabases:output_type -> audit.v1.ReportDatabasesResponse
+	32, // 42: audit.v1.AuditService.Heartbeat:output_type -> audit.v1.HeartbeatResponse
+	37, // 43: audit.v1.AuditService.RenewCertificate:output_type -> audit.v1.RenewCertificateResponse
+	39, // 44: audit.v1.AuditService.GetAgentUpdateInfo:output_type -> audit.v1.GetAgentUpdateInfoResponse
+	41, // 45: audit.v1.AuditService.DownloadAgentUpdate:output_type -> audit.v1.DownloadAgentUpdateResponse
+	36, // [36:46] is the sub-list for method output_type
+	26, // [26:36] is the sub-list for method input_type
+	26, // [26:26] is the sub-list for extension type_name
+	26, // [26:26] is the sub-list for extension extendee
+	0,  // [0:26] is the sub-list for field type_name
 }
 
 func init() { file_audit_v1_audit_proto_init() }
@@ -3167,7 +3240,7 @@ func file_audit_v1_audit_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_audit_v1_audit_proto_rawDesc), len(file_audit_v1_audit_proto_rawDesc)),
-			NumEnums:      6,
+			NumEnums:      7,
 			NumMessages:   35,
 			NumExtensions: 0,
 			NumServices:   1,

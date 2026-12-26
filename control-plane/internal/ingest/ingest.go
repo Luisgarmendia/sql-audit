@@ -685,9 +685,25 @@ func auditHealthFromProto(in []*pb.AuditHealth) []store.AuditHealth {
 			v := truncateUTF8(msg, maxDegradedMessageBytes)
 			row.DegradedMessage = &v
 		}
+		row.ReadingMode = readingModeFromProto(h.GetReadingMode())
 		out = append(out, row)
 	}
 	return out
+}
+
+// readingModeFromProto maps the reported reading mode enum to its stored
+// string; unrecognized values become unknown.
+func readingModeFromProto(mode pb.ReadingMode) string {
+	switch mode {
+	case pb.ReadingMode_READING_MODE_PER_FILE:
+		return store.ReadingModePerFile
+	case pb.ReadingMode_READING_MODE_WHOLE_PATTERN:
+		return store.ReadingModeWholePattern
+	case pb.ReadingMode_READING_MODE_FULL_SCAN_FALLBACK:
+		return store.ReadingModeFullScanFallback
+	default:
+		return store.ReadingModeUnknown
+	}
 }
 
 // fileCountsFromProto merges the heartbeat's per-path file_progress into the

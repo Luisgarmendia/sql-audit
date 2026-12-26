@@ -505,6 +505,7 @@ mod tests {
                     disk_free_bytes: Some(1024 * 1024 * 1024),
                     disk_total_bytes: None,
                     last_error: None,
+                    reading_mode: String::new(),
                 }],
                 reported_at: Some("2024-03-04T09:59:00Z".into()),
                 followed_coverage: vec![],

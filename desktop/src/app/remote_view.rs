@@ -64,7 +64,22 @@ pub(super) fn panel_key(key: &str, confirming: bool) -> PanelKey {
     }
 }
 
-pub(super) fn block_reason(code: &str, message: &str) -> String {
+/// Localized key of a structured restart blocker; `None` when unknown.
+fn blocker_key(blocker: &str) -> Option<&'static str> {
+    match blocker {
+        "not_a_service" => Some("remote_view.block_not_a_service"),
+        "recovery_not_configured" => Some("remote_view.block_recovery_not_configured"),
+        "recovery_unverified" => Some("remote_view.block_recovery_unverified"),
+        _ => None,
+    }
+}
+
+pub(super) fn block_reason(code: &str, message: &str, restart_blocker: Option<&str>) -> String {
+    // Newer servers send the structured blocker; older ones only the English
+    // message, which is parsed as a fallback below.
+    if let Some(key) = restart_blocker.and_then(blocker_key) {
+        return i18n::t(key).to_string();
+    }
     match code {
         "agent_offline" => i18n::t("remote_view.block_agent_offline"),
         "agent_unsupported" => i18n::t("remote_view.block_agent_unsupported"),
@@ -433,15 +448,16 @@ impl ControlPlane {
                 panel.confirm = None;
                 match result {
                     Ok(_) => {}
-                    Err(error) if error.message == api::unauthorized_message() => {
+                    Err(refusal) if refusal.error.message == api::unauthorized_message() => {
                         this.on_unauthorized();
                         cx.notify();
                         return;
                     }
-                    Err(error) => {
+                    Err(refusal) => {
                         panel.error = Some(block_reason(
-                            error.code.as_deref().unwrap_or(""),
-                            &error.message,
+                            refusal.error.code.as_deref().unwrap_or(""),
+                            &refusal.error.message,
+                            refusal.restart_blocker.as_deref(),
                         ));
                     }
                 }
@@ -617,7 +633,11 @@ impl ControlPlane {
                     format!(
                         "{}: {}",
                         action.label(),
-                        block_reason(&availability.code, &availability.message)
+                        block_reason(
+                            &availability.code,
+                            &availability.message,
+                            availability.restart_blocker.as_deref()
+                        )
                     ),
                     theme().warn,
                 ));
@@ -751,22 +771,42 @@ mod tests {
             ("restart_too_soon", "5 minutos"),
             ("agent_revoked", "revocada"),
         ] {
-            assert!(block_reason(code, "x").contains(word), "{code}");
+            assert!(block_reason(code, "x", None).contains(word), "{code}");
         }
-        assert_eq!(block_reason("other", "server words"), "server words");
+        assert_eq!(block_reason("other", "server words", None), "server words");
     }
 
     #[test]
     fn a_refused_restart_shows_the_servers_reason() {
         let why = "the agent could not verify that its service manager would start it again";
-        let line = block_reason("restart_not_supported", why);
+        let line = block_reason("restart_not_supported", why, None);
         assert!(
             line.contains(why) && line.contains("volvería a arrancar"),
             "{line}"
         );
         let sent =
             format!("El plano de control devolvió HTTP 409 para /api/agents/1/orders: {why}");
-        assert_eq!(block_reason("restart_not_supported", &sent), line);
+        assert_eq!(block_reason("restart_not_supported", &sent, None), line);
+    }
+
+    #[test]
+    fn a_structured_restart_blocker_is_localized_without_the_message() {
+        assert_eq!(
+            block_reason("restart_not_supported", "", Some("not_a_service")),
+            "El agente no se ejecuta como servicio, así que no puede reiniciarse solo."
+        );
+        assert_eq!(
+            block_reason("restart_not_supported", "", Some("recovery_not_configured")),
+            "El gestor de servicios no volvería a arrancar el agente (recuperación sin configurar o incompleta). Corrígela o reinícialo en el servidor."
+        );
+        assert_eq!(
+            block_reason("restart_not_supported", "", Some("recovery_unverified")),
+            "El agente no pudo comprobar que su gestor de servicios lo arrancaría de nuevo. Reinícialo en el servidor."
+        );
+        // A blocker this console does not know keeps the legacy message parsing.
+        let why = "the agent could not verify that its service manager would start it again";
+        let legacy = block_reason("restart_not_supported", why, Some("future_blocker"));
+        assert!(legacy.contains(why) && legacy.contains("volvería a arrancar"), "{legacy}");
     }
 
     #[test]

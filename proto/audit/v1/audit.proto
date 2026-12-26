@@ -298,6 +298,17 @@ message DatabaseAuditSpecDetail {
   string object = 4;
 }
 
+// ReadingMode is how the agent currently reads one audit path.
+enum ReadingMode {
+  READING_MODE_UNSPECIFIED = 0;
+  // Incremental reading with one position per audit file.
+  READING_MODE_PER_FILE = 1;
+  // One position over the whole pattern (folder listing unavailable).
+  READING_MODE_WHOLE_PATTERN = 2;
+  // An incremental read failed and the agent scanned every file.
+  READING_MODE_FULL_SCAN_FALLBACK = 3;
+}
+
 // AuditHealth is the agent's view of one audit path at heartbeat time. Optional
 // fields are absent when the agent could not measure them.
 message AuditHealth {
@@ -341,6 +352,8 @@ message AuditHealth {
   // Rows delivered per audit file since the agent started, at most 200 files,
   // busiest first then newest; files with 0 rows are omitted.
   repeated FileProgress file_progress = 17;
+  // How the path is being read right now; unspecified when unknown.
+  ReadingMode reading_mode = 18;
 }
 
 // FileProgress is the rows delivered from one audit file since the agent

@@ -899,6 +899,9 @@ pub struct AuditHealth {
     pub disk_total_bytes: Option<i64>,
     #[serde(default)]
     pub last_error: Option<AuditError>,
+    /// How the agent reads this path; empty when unknown or on old agents.
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub reading_mode: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -1282,6 +1285,9 @@ pub struct ActionAvailability {
     pub available: bool,
     pub code: String,
     pub message: String,
+    /// Structured reason of a blocked restart on newer servers; `None` on old
+    /// servers, where the English message is the only detail.
+    pub restart_blocker: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -1352,8 +1358,8 @@ pub fn request_agent_order(
     tls: &TlsConfig,
     agent_id: &str,
     action: &str,
-) -> Result<AgentOrder, ApiError> {
-    let body = send_request_coded(
+) -> Result<AgentOrder, OrderRefusal> {
+    let body = send_request_full_body(
         base,
         token,
         tls,
@@ -1361,13 +1367,19 @@ pub fn request_agent_order(
         &agent_orders_path(agent_id),
         Some(&json!({ "action": action })),
         ACTION_TIMEOUT,
-    )?;
-    serde_json::from_slice(&body).map_err(|err| {
-        i18n::t_fmt(
+    )
+    .map_err(|(error, raw)| OrderRefusal {
+        error,
+        restart_blocker: error_restart_blocker(&raw),
+    })?
+    .bytes;
+    serde_json::from_slice(&body).map_err(|err| OrderRefusal {
+        error: i18n::t_fmt(
             "api.invalid_response_base",
             &[("base", base), ("err", &err.to_string())],
         )
-        .into()
+        .into(),
+        restart_blocker: None,
     })
 }
 
@@ -3642,6 +3654,20 @@ impl From<String> for ApiError {
     }
 }
 
+/// Refusal of an order (`POST /api/agents/{id}/orders`): the API error plus the
+/// structured `restart_blocker` a newer control plane sends with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderRefusal {
+    pub error: ApiError,
+    pub restart_blocker: Option<String>,
+}
+
+impl From<OrderRefusal> for String {
+    fn from(refusal: OrderRefusal) -> Self {
+        refusal.error.message
+    }
+}
+
 impl From<ApiError> for String {
     fn from(error: ApiError) -> Self {
         error.message
@@ -3653,6 +3679,15 @@ fn error_code(body: &str) -> Option<String> {
         .ok()
         .and_then(|value| value.get("code")?.as_str().map(str::to_string))
         .filter(|code| !code.is_empty())
+}
+
+/// The optional `restart_blocker` of an order refusal body, when it is a
+/// non-empty string.
+fn error_restart_blocker(body: &str) -> Option<String> {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| value.get("restart_blocker")?.as_str().map(str::to_string))
+        .filter(|blocker| !blocker.is_empty())
 }
 
 /// The optional `cert_hosts` array of an error body: its non-empty strings
@@ -4273,8 +4308,9 @@ struct RawResponse {
     disposition: Option<String>,
 }
 
-/// Like [`send_request`], also returning the `Content-Disposition` header.
-fn send_request_full(
+/// Like [`send_request_full`], also keeping the raw error body so callers can
+/// read additive fields (`restart_blocker`) a newer server sends.
+fn send_request_full_body(
     base: &str,
     token: &str,
     tls: &TlsConfig,
@@ -4282,7 +4318,7 @@ fn send_request_full(
     path: &str,
     body: Option<&Value>,
     timeout: Duration,
-) -> Result<RawResponse, ApiError> {
+) -> Result<RawResponse, (ApiError, String)> {
     let agent = tls.agent(timeout);
     let (language_header, language) = accept_language_header(i18n::current());
     let mut request = agent
@@ -4322,7 +4358,7 @@ fn send_request_full(
                             ("error", &short),
                         ],
                     ));
-                    message
+                    (ApiError::from(message), String::new())
                 })?;
             Ok(RawResponse {
                 status,
@@ -4342,7 +4378,7 @@ fn send_request_full(
                     logging::redact_path(path),
                     logging::short_error(&message, 300)
                 ));
-                return Err(message.into());
+                return Err((message.into(), body));
             }
             let message = http_error_message(code, path, &body, retry_after.as_deref());
             let shown_path = logging::redact_path(path);
@@ -4357,11 +4393,14 @@ fn send_request_full(
                     ("error", &short),
                 ],
             ));
-            Err(ApiError {
-                message,
-                code: error_code(&body),
-                cert_hosts: error_cert_hosts(&body),
-            })
+            Err((
+                ApiError {
+                    message,
+                    code: error_code(&body),
+                    cert_hosts: error_cert_hosts(&body),
+                },
+                body,
+            ))
         }
         Err(_) => {
             let message = unreachable_message(base);
@@ -4375,9 +4414,22 @@ fn send_request_full(
                     ("error", &short),
                 ],
             ));
-            Err(message.into())
+            Err((message.into(), String::new()))
         }
     }
+}
+
+/// Like [`send_request_full_body`], discarding the raw error body.
+fn send_request_full(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    timeout: Duration,
+) -> Result<RawResponse, ApiError> {
+    send_request_full_body(base, token, tls, method, path, body, timeout).map_err(|(error, _)| error)
 }
 
 const ACTION_TIMEOUT: Duration = Duration::from_secs(10);
@@ -10023,12 +10075,53 @@ mod update_check_tests {
         assert_eq!(order.state, "requested");
         let refused = request_agent_order(&base, "tok", &tls, "a1", "restart").err();
         assert_eq!(
-            refused.and_then(|error| error.code).as_deref(),
+            refused.and_then(|refusal| refusal.error.code).as_deref(),
             Some("restart_too_soon")
         );
         let requests = seen.join().unwrap();
         assert!(requests[0].starts_with("POST /api/agents/a1/orders "));
         assert!(requests[0].contains(r#"{"action":"restart"}"#));
+    }
+
+    #[test]
+    fn a_structured_restart_blocker_is_read_from_actions_and_refusals() {
+        let (base, _seen) = serve(vec![
+            (
+                200,
+                r#"{"agent_id":"a1","actions":{"restart":{"available":false,"code":"restart_not_supported","message":"m","restart_blocker":"recovery_unverified"},"read_inventory":{"available":true,"code":"","message":""}},"manual_commands":[],"orders":[]}"#,
+            ),
+            (
+                409,
+                r#"{"error":"the agent could not verify that its service manager would start it again","code":"restart_not_supported","restart_blocker":"recovery_unverified"}"#,
+            ),
+            (
+                409,
+                r#"{"error":"the agent does not run as a service","code":"restart_not_supported"}"#,
+            ),
+        ]);
+        let tls = TlsConfig::default();
+        let orders = fetch_agent_orders(&base, "tok", &tls, "a1")
+            .ok()
+            .flatten()
+            .expect("orders");
+        assert_eq!(
+            orders.actions.restart.restart_blocker.as_deref(),
+            Some("recovery_unverified")
+        );
+        assert!(orders.actions.read_inventory.restart_blocker.is_none());
+        let refused = request_agent_order(&base, "tok", &tls, "a1", "restart")
+            .err()
+            .expect("refused");
+        assert_eq!(
+            refused.error.code.as_deref(),
+            Some("restart_not_supported")
+        );
+        assert_eq!(refused.restart_blocker.as_deref(), Some("recovery_unverified"));
+        let legacy = request_agent_order(&base, "tok", &tls, "a1", "restart")
+            .err()
+            .expect("refused");
+        assert_eq!(legacy.restart_blocker, None);
+        assert_eq!(legacy.error.code.as_deref(), Some("restart_not_supported"));
     }
 
     fn serve(answers: Vec<(u16, &'static str)>) -> (String, std::thread::JoinHandle<Vec<String>>) {

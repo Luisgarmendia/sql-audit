@@ -18,6 +18,7 @@ const KNOWN_CODES = [
   "exclusions_degraded",
   "coverage_at_risk",
   "coverage_exceeded",
+  "reading_degraded",
 ];
 // Codes whose server message carries the specific items (what is missing,
 // disabled or extra); the UI shows it next to the localized title.
@@ -27,6 +28,7 @@ const DETAIL_CODES = [
   "exclusions_degraded",
   "coverage_at_risk",
   "coverage_exceeded",
+  "reading_degraded",
 ];
 // Severity of a reason code. lag and disk_low can also be critical past the
 // server thresholds; the status chip stays the source for the final status.
@@ -43,8 +45,27 @@ const SEVERITY = {
   exclusions_degraded: "warn",
   coverage_at_risk: "warn",
   coverage_exceeded: "critical",
+  reading_degraded: "warn",
   audit_script_outdated: "info",
 };
+
+// Audit reading modes reported by the agent; empty means unknown (old agent).
+const READING_MODE_SEVERITY = {
+  per_file: "ok",
+  whole_pattern: "warn",
+  full_scan_fallback: "warn",
+};
+
+// i18n key of a known reading mode; empty when hidden or unknown (raw shown).
+export function readingModeLabel(mode) {
+  return typeof mode === "string" && Object.hasOwn(READING_MODE_SEVERITY, mode)
+    ? "health.readingMode." + mode
+    : "";
+}
+
+export function readingModeSeverity(mode) {
+  return Object.hasOwn(READING_MODE_SEVERITY, mode) ? READING_MODE_SEVERITY[mode] : "unknown";
+}
 
 export function reasonSeverity(code) {
   return SEVERITY[code] || "unknown";

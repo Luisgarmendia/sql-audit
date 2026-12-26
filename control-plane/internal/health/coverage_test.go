@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sqlaudit/control-plane/internal/health"
+	"github.com/sqlaudit/control-plane/internal/i18n"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -65,6 +66,50 @@ func coverageAudit(oldestAgo, newestAgo time.Duration) store.AuditHealth {
 			a.NewestEventAt = ptr(evalNow.Add(-newestAgo))
 		}
 	})
+}
+
+func TestEvaluateReadingDegraded(t *testing.T) {
+	tests := []struct {
+		name     string
+		mode     string
+		status   string
+		es       string
+		en       string
+		degraded bool
+	}{
+		{"whole pattern warns", store.ReadingModeWholePattern, health.StatusWarn,
+			"El agente lee la ruta de auditoría con un solo cursor en lugar de archivo por archivo",
+			"The agent reads the audit path with a single cursor instead of file by file", true},
+		{"full scan fallback warns", store.ReadingModeFullScanFallback, health.StatusWarn,
+			"El agente está releyendo todos los archivos de auditoría porque falló la lectura incremental",
+			"The agent is re-reading all audit files because the incremental read failed", true},
+		{"per file is ok", store.ReadingModePerFile, health.StatusOK, "", "", false},
+		{"unknown is ok", store.ReadingModeUnknown, health.StatusOK, "", "", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a := with(func(a *store.AuditHealth) { a.ReadingMode = tc.mode })
+			for _, lang := range []struct {
+				lang i18n.Lang
+				want string
+			}{{i18n.ES, tc.es}, {i18n.EN, tc.en}} {
+				r := health.EvaluateLang(lang.lang, []store.AuditHealth{a}, evalNow, evalNow, nil)
+				if r.Status != tc.status {
+					t.Fatalf("%s status = %q, want %q (reasons %v)", lang.lang, r.Status, tc.status, codes(r))
+				}
+				got, ok := reasonByCode(r, "reading_degraded")
+				if !tc.degraded {
+					if ok {
+						t.Fatalf("%s got reading_degraded for %q", lang.lang, tc.mode)
+					}
+					continue
+				}
+				if !ok || got.Message != lang.want || got.Path != a.Path {
+					t.Fatalf("%s reason = %+v (found %v), want message %q", lang.lang, got, ok, lang.want)
+				}
+			}
+		})
+	}
 }
 
 func TestEvaluateCoverageThresholds(t *testing.T) {

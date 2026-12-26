@@ -16,6 +16,7 @@ pub fn reason_severity(code: &str) -> HealthStatus {
         "audit_script_outdated" => HealthStatus::Ok,
         "exclusions_degraded"
         | "coverage_at_risk"
+        | "reading_degraded"
         | "audit_drift_extra"
         | "drift_unknown"
         | "lag"
@@ -31,10 +32,37 @@ pub fn reason_label<'a>(code: &str, message: &'a str) -> &'a str {
     if code == "audit_script_outdated" {
         i18n::t("health_detail.outdated_script")
     } else if message.trim().is_empty() {
-        crate::api::health_reason_fallback(code)
+        if code == "reading_degraded" {
+            i18n::t("health_view.reading_degraded")
+        } else {
+            crate::api::health_reason_fallback(code)
+        }
     } else {
         message
     }
+}
+
+/// Localized label of one audit's reading mode; `None` when empty (old
+/// agents). Unknown values are shown as sent.
+pub fn reading_mode_label(mode: &str) -> Option<String> {
+    match mode.trim() {
+        "" => None,
+        "per_file" => Some(i18n::t("health_view.reading_per_file").to_string()),
+        "whole_pattern" => Some(i18n::t("health_view.reading_whole_pattern").to_string()),
+        "full_scan_fallback" => Some(
+            i18n::t("health_view.reading_full_scan_fallback").to_string(),
+        ),
+        other => Some(other.to_string()),
+    }
+}
+
+/// "modo de lectura: ..." line for the audit detail; `None` when empty.
+pub fn reading_mode_line(mode: &str) -> Option<String> {
+    let label = reading_mode_label(mode)?;
+    Some(i18n::t_fmt(
+        "health_view.reading_mode_line",
+        &[("value", &label)],
+    ))
 }
 
 /// Reason codes that come from the configuration-drift comparison.
@@ -153,6 +181,7 @@ mod tests {
             "disk_low",
             "exclusions_degraded",
             "coverage_at_risk",
+            "reading_degraded",
         ] {
             assert_eq!(reason_severity(code), HealthStatus::Warn, "{code}");
         }
@@ -185,7 +214,36 @@ mod tests {
         assert!(reason_label("exclusions_degraded", "").contains("exclusión"));
         assert!(reason_label("coverage_at_risk", "").contains("riesgo"));
         assert!(reason_label("coverage_exceeded", "").contains("superada"));
+        assert!(reason_label("reading_degraded", "").contains("lectura degradada"));
+        assert_eq!(reason_label("reading_degraded", "Mensaje propio"), "Mensaje propio");
         assert_eq!(reason_label("new_thing", "Algo nuevo"), "Algo nuevo");
+    }
+
+    #[test]
+    fn reading_mode_labels_known_modes_and_hides_the_empty_one() {
+        assert_eq!(reading_mode_label(""), None);
+        assert_eq!(reading_mode_label("   "), None);
+        assert_eq!(
+            reading_mode_label("per_file").as_deref(),
+            Some("Por archivo")
+        );
+        assert_eq!(
+            reading_mode_label("whole_pattern").as_deref(),
+            Some("Patrón completo")
+        );
+        assert_eq!(
+            reading_mode_label("full_scan_fallback").as_deref(),
+            Some("Respaldo de lectura completa")
+        );
+        assert_eq!(
+            reading_mode_label("future_mode").as_deref(),
+            Some("future_mode")
+        );
+        assert_eq!(reading_mode_line(""), None);
+        assert_eq!(
+            reading_mode_line("per_file").as_deref(),
+            Some("modo de lectura: Por archivo")
+        );
     }
 
     #[test]

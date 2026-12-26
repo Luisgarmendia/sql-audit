@@ -6,7 +6,7 @@ use crate::exclusions::{
     build_predicates, uses_host_name, RuleSource, SharedExclusions, SELF_APPLICATION,
 };
 use crate::host_os::HostOs;
-use crate::pb::{AuditEvent, Category, ExclusionRule};
+use crate::pb::{AuditEvent, Category, ExclusionRule, ReadingMode};
 use crate::source::{Source, SourceError};
 use crate::sqlserver_cursor::{
     discard, initial_cursor, Block, Cursor, Facts, Position, Staged, StartFrom,
@@ -615,6 +615,8 @@ pub struct SqlServerSource {
     host_os: Option<HostOs>,
     /// Where each poll publishes the newest record time and the last error (heartbeat health).
     health: Option<SharedPollHealth>,
+    /// The last incremental read fell back to scanning every file.
+    full_scan_fallback: bool,
     /// How far each audit file has been read.
     tracker: Tracker,
     /// The file the reads are restricted to; the whole pattern otherwise.
@@ -721,6 +723,7 @@ impl SqlServerSource {
             columns: None,
             host_os: None,
             health: None,
+            full_scan_fallback: false,
             tracker: Tracker::default(),
             target: None,
             listing_logged: false,
@@ -755,6 +758,25 @@ impl SqlServerSource {
     /// Publishes every poll's newest record time and last error into `health`.
     pub(crate) fn use_health(&mut self, health: SharedPollHealth) {
         self.health = Some(health);
+    }
+
+    /// Publishes the reading mode of the poll: fallback wins for this poll, then the
+    /// whole-pattern or per-file path; a failed poll keeps the previous mode.
+    fn publish_reading_mode(&mut self, poll: &Result<Poll, String>) {
+        let fallback = std::mem::replace(&mut self.full_scan_fallback, false);
+        let Some(health) = &self.health else {
+            return;
+        };
+        let mode = if fallback {
+            ReadingMode::FullScanFallback
+        } else {
+            match poll {
+                Ok(result) if result.whole_pattern => ReadingMode::WholePattern,
+                Ok(_) => ReadingMode::PerFile,
+                Err(_) => return,
+            }
+        };
+        health.set_reading_mode(&self.cfg.audit_path, Some(mode));
     }
 
     fn record_poll(&self) {
@@ -981,6 +1003,7 @@ impl SqlServerSource {
                 "incremental audit read failed (cursor file gone?); reading all files"
             );
         }
+        self.full_scan_fallback = true;
         true
     }
 
@@ -1010,6 +1033,7 @@ impl SqlServerSource {
             .poll(self, cursor, batch, &instance_id, &categories)
             .await;
         self.tracker = tracker;
+        self.publish_reading_mode(&poll);
         if let (Ok(result), Some(health)) = (&poll, &self.health) {
             if let Some(coverage) = result.coverage {
                 health.set_coverage(
@@ -2001,7 +2025,7 @@ impl Source for SqlServerSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pb::AuditEvent;
+    use crate::pb::{AuditEvent, ReadingMode};
     use crate::sqlserver_cursor::pending_path;
     use crate::sqlserver_map::{category_selected, classify};
     use crate::sqlserver_paging::{settle, Page};
@@ -2569,6 +2593,52 @@ mod tests {
         assert!(format!("{:?}", conn.tds().unwrap()).contains(SELF_APPLICATION));
         let ado = SqlConnection::ConnectionString(Secret::new(CONN));
         assert!(format!("{:?}", ado.tds().unwrap()).contains(SELF_APPLICATION));
+    }
+
+    #[test]
+    fn reading_mode_tracks_poll_kind_fallback_and_resets_after_a_clean_poll() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = source(dir.path(), CONN).unwrap();
+        let health = SharedPollHealth::default();
+        s.use_health(health.clone());
+        let at = NaiveDate::from_ymd_opt(2024, 3, 1)
+            .unwrap()
+            .and_hms_opt(10, 0, 0)
+            .unwrap();
+        health.register(&s.cfg.audit_path, at);
+        let mode = |health: &SharedPollHealth| {
+            let built = crate::audit_health::build_health(
+                &health.snapshot(),
+                &Ok(crate::audit_health::SqlHealth::default()),
+                at,
+            );
+            built[0].reading_mode
+        };
+        assert_eq!(mode(&health), ReadingMode::Unspecified as i32);
+        s.publish_reading_mode(&Ok(Poll {
+            whole_pattern: true,
+            ..Poll::default()
+        }));
+        assert_eq!(mode(&health), ReadingMode::WholePattern as i32);
+        s.publish_reading_mode(&Ok(Poll::default()));
+        assert_eq!(mode(&health), ReadingMode::PerFile as i32);
+        let cursor = full_cursor();
+        assert!(s.falls_back(
+            &cursor,
+            &ReadError::Retry("error 33225: the initial offset is not valid".into())
+        ));
+        assert!(s.full_scan_fallback);
+        s.publish_reading_mode(&Ok(Poll::default()));
+        assert!(
+            !s.full_scan_fallback,
+            "fallback must clear after publishing"
+        );
+        assert_eq!(mode(&health), ReadingMode::FullScanFallback as i32);
+        s.publish_reading_mode(&Ok(Poll::default()));
+        assert_eq!(mode(&health), ReadingMode::PerFile as i32);
+        // A failed poll does not invent a reading mode.
+        s.publish_reading_mode(&Err("temporary failure".into()));
+        assert_eq!(mode(&health), ReadingMode::PerFile as i32);
     }
 
     #[test]

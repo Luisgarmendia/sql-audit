@@ -108,3 +108,22 @@ test("the console keeps asking only while something can change", () => {
   assert.equal(pollDelay(data("", "", [order({ state: "expired" })])), 0);
   assert.equal(pollDelay(null), 0);
 });
+
+test("a structured restart_blocker is used without reading the English message", () => {
+  const structured = (restart_blocker, message = "") => {
+    const answer = data("restart_not_supported");
+    answer.actions.restart.restart_blocker = restart_blocker;
+    answer.actions.restart.message = message;
+    const button = actionsView(answer, false).buttons[0];
+    assert.deepEqual(actionsView(answer, false).commands, commands);
+    return [button.reasonKey, button.reasonText];
+  };
+  assert.deepEqual(structured("not_a_service"), ["orders.block.restart_not_supported", ""]);
+  assert.deepEqual(structured("recovery_not_configured", "server words do not matter"), ["orders.block.recovery_not_configured", ""]);
+  assert.deepEqual(structured("recovery_unverified"), ["orders.block.recovery_unverified", ""]);
+  // A blocker this console does not know keeps the legacy fallback.
+  assert.deepEqual(
+    structured("future_blocker", "the service manager would not start the agent again (recovery settings missing or incomplete): fix them"),
+    ["orders.block.recovery_not_configured", ""]
+  );
+});

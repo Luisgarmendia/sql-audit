@@ -343,6 +343,67 @@ func TestRefusedRestartAndBlockedUpdateAreShownHonestly(t *testing.T) {
 	}
 }
 
+func TestRestartBlockerIsStructuredInAvailabilityAndRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		blocker pb.RestartBlocker
+		want    string
+		message string
+	}{
+		{"not a service", pb.RestartBlocker_RESTART_BLOCKER_NOT_A_SERVICE, "not_a_service",
+			"the agent does not run as a service: restart it on its server"},
+		{"recovery not configured", pb.RestartBlocker_RESTART_BLOCKER_RECOVERY_NOT_CONFIGURED, "recovery_not_configured",
+			"the service manager would not start the agent again (recovery settings missing or incomplete): fix them or restart it on its server"},
+		{"recovery unverified", pb.RestartBlocker_RESTART_BLOCKER_RECOVERY_UNVERIFIED, "recovery_unverified",
+			"the agent could not verify that its service manager would start it again: restart it on its server"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newConsole(t)
+			req := serviceBeat("sql-01")
+			req.SupportedActions = []pb.AgentAction{pb.AgentAction_AGENT_ACTION_READ_INVENTORY}
+			req.RestartBlocker = tc.blocker
+			e.beat(t, req)
+
+			_, state := e.call(t, "GET", "/api/agents/sql-01/orders", "admintoken", "")
+			actions := state["actions"].(map[string]any)
+			restart := actions["restart"].(map[string]any)
+			if restart["available"] != false || restart["code"] != "restart_not_supported" ||
+				restart["message"] != tc.message || restart["restart_blocker"] != tc.want {
+				t.Fatalf("restart availability = %v, want blocker %q", restart, tc.want)
+			}
+			inv := actions["read_inventory"].(map[string]any)
+			if inv["available"] != true {
+				t.Fatalf("read_inventory availability = %v", inv)
+			}
+			if _, ok := inv["restart_blocker"]; ok {
+				t.Fatalf("read_inventory carries restart_blocker: %v", inv)
+			}
+
+			code, body := e.order(t, "sql-01", "restart")
+			if code != 409 || body["code"] != "restart_not_supported" || body["error"] != tc.message ||
+				body["restart_blocker"] != tc.want {
+				t.Fatalf("restart refusal = %d %v, want blocker %q", code, body, tc.want)
+			}
+			if _, ok := body["manual_commands"]; !ok {
+				t.Fatalf("refusal lost manual_commands: %v", body)
+			}
+		})
+	}
+
+	t.Run("not blocked has no field", func(t *testing.T) {
+		e := newConsole(t)
+		e.beat(t, serviceBeat("sql-01"))
+		_, state := e.call(t, "GET", "/api/agents/sql-01/orders", "admintoken", "")
+		restart := state["actions"].(map[string]any)["restart"].(map[string]any)
+		if restart["available"] != true {
+			t.Fatalf("restart availability = %v", restart)
+		}
+		if _, ok := restart["restart_blocker"]; ok {
+			t.Fatalf("available restart carries restart_blocker: %v", restart)
+		}
+	})
+}
+
 func TestRestartReplacesAPendingInventoryRead(t *testing.T) {
 	for _, received := range []bool{false, true} {
 		e := newConsole(t)

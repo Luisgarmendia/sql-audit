@@ -8,6 +8,8 @@ const {
   dashboardHealth,
   agentsHealthBadge,
   filterAgentsByInstance,
+  readingModeLabel,
+  readingModeSeverity,
 } = await import(new URL("../src/lib/agentHealth.js", import.meta.url));
 
 const lagHealth = {
@@ -274,4 +276,34 @@ test("resilience reasons keep their severity order and do not hide other reasons
   const out = dashboardHealth([{ id: "a1", instance_id: "i1", health: h }], "");
   assert.equal(out.rows[0].reason.key, "health.reason.coverage_exceeded");
   assert.equal(out.rows[0].status, "critical");
+});
+
+test("reading_degraded is a warn reason with a localized title and server detail", () => {
+  assert.equal(reasonSeverity("reading_degraded"), "warn");
+  const degraded = reasonDescriptor({
+    code: "reading_degraded",
+    message: "El agente lee la ruta de auditoría con un solo cursor en lugar de archivo por archivo",
+    path: "D:\\a",
+  }, []);
+  assert.equal(degraded.key, "health.reason.reading_degraded");
+  assert.equal(degraded.detail, "El agente lee la ruta de auditoría con un solo cursor en lugar de archivo por archivo");
+  const noMessage = reasonDescriptor({ code: "reading_degraded", message: "" }, []);
+  assert.equal(noMessage.key, "health.reason.reading_degraded");
+  assert.equal(noMessage.detail, undefined);
+  const h = { reasons: [{ code: "reading_degraded", message: "lectura degradada" }, { code: "audit_stopped", message: "detenida" }] };
+  assert.equal(mainReason(h).key, "health.reason.audit_stopped");
+});
+
+test("reading mode helpers label known modes and hide an empty one", () => {
+  assert.equal(readingModeLabel(""), "");
+  assert.equal(readingModeLabel(undefined), "");
+  assert.equal(readingModeLabel("per_file"), "health.readingMode.per_file");
+  assert.equal(readingModeLabel("whole_pattern"), "health.readingMode.whole_pattern");
+  assert.equal(readingModeLabel("full_scan_fallback"), "health.readingMode.full_scan_fallback");
+  assert.equal(readingModeLabel("future_mode"), "");
+  assert.equal(readingModeSeverity("per_file"), "ok");
+  assert.equal(readingModeSeverity("whole_pattern"), "warn");
+  assert.equal(readingModeSeverity("full_scan_fallback"), "warn");
+  assert.equal(readingModeSeverity(""), "unknown");
+  assert.equal(readingModeSeverity("future_mode"), "unknown");
 });
