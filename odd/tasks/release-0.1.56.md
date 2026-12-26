@@ -15,9 +15,11 @@ Ship the bilingual ES/EN work, the sanitized history, the web/desktop parity fea
 ## Tasks
 - T1 Desktop polish: statement_incomplete in event detail; scheduled-reports form Tab cycling; channel "Correo" ES label. (S2, S3) — done (b97fe68; lib 376 + bin 363)
 - T2 Release 0.1.56 notes + bump + validation. (S4) — done (notes/changelog copy/Makefile; releasesign ok 18 versions; date 2026-12-25)
-- T3 Push main, tag v0.1.56, watch Release workflow, verify gh release. (S4)
-- T4 Closure: feature doc + memory + visual smoke report. (S5)
+- T3 Push main, tag v0.1.56, watch Release workflow, verify gh release. (S4) — done (main ce989ce; ci-linux run 51884900757 green; tag v0.1.56; Release run 51885158532 success; gh release v0.1.56 with 9 assets)
+- T4 Closure: feature doc + memory + visual smoke report. (S5) — done (web Integrity verified at 1920x1080 via demo server screenshot; desktop GUI launched 1442x901 but screen capture returned black in this environment, so desktop visual relies on compile+model tests; only main branch local+remote)
 
 ## Log
 - L1 User selected: "Publicar v0.1.56 + pulido" (release with parity + visual pass, Tab in scheduled-reports form, Español "Correo", desktop statement_incomplete).
 - L2 State at start: main 489c7e3 clean, v0.1.55 published before parity; parity 9/9 done; advisories/backlog left untouched.
+- L3 T3 done: ci-linux green on ce989ce, tag v0.1.56 pushed, Release workflow 51885158532 success, release URL https://github.com/Luisgarmendia/sql-audit/releases/tag/v0.1.56 with 9 assets (latest.json, latest.json.sig, installer exe + sha + manifest, agent tgz + sha, controld tgz + sha).
+- L4 T4 visual smoke: demo controld on 127.0.0.1:18080 served new bundle; headless Chrome 1920x1080 at ?view=integrity&instance=sql-dev-01 rendered nav entry Integridad, selector SQL-DEV-01, summary Sellos 0/ultimo —/horas 0, hints i/s/v/r, buttons Sellar ahora/Exportar JSON/Verificar, reconciliacion text. Desktop GUI built and launched (title SQL Audit — Plano de control, 1442x901) against demo server; screenshot capture black (GPUI surface not capturable here) -> visual verification limited to web; desktop covered by lib 376 + bin 363 tests and release build compile.
