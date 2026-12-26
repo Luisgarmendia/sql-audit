@@ -4368,12 +4368,21 @@ pub fn fetch_instance_detail(
     Ok(detail.into())
 }
 
-pub fn agent_installer_path(instance_id: &str, os: &str) -> String {
+fn agent_artifact_path(instance_id: &str, os: &str, kind: &str) -> String {
     format!(
-        "/api/instances/{}/agent-installer?os={}",
+        "/api/instances/{}/agent-{}?os={}",
         encode_query_value(instance_id),
+        kind,
         encode_query_value(os)
     )
+}
+
+pub fn agent_installer_path(instance_id: &str, os: &str) -> String {
+    agent_artifact_path(instance_id, os, "installer")
+}
+
+pub fn agent_bundle_path(instance_id: &str, os: &str) -> String {
+    agent_artifact_path(instance_id, os, "bundle")
 }
 
 pub fn fetch_agent_installer(
@@ -4393,6 +4402,37 @@ pub fn fetch_agent_installer(
         None,
         Duration::from_secs(120),
     )
+}
+
+/// Manual agent ZIP plus its suggested filename (`Content-Disposition` when
+/// safe, else the backend's naming convention).
+pub struct AgentBundle {
+    pub bytes: Vec<u8>,
+    pub filename: String,
+}
+
+pub fn fetch_agent_bundle(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    instance_id: &str,
+    os: &str,
+) -> Result<AgentBundle, String> {
+    let path = agent_bundle_path(instance_id, os);
+    let response = send_request_full(
+        base,
+        token,
+        tls,
+        "GET",
+        &path,
+        None,
+        Duration::from_secs(120),
+    )
+    .map_err(String::from)?;
+    Ok(AgentBundle {
+        filename: bundle_filename_from(response.disposition.as_deref(), instance_id, os),
+        bytes: response.bytes,
+    })
 }
 
 pub fn set_rule_enabled(
@@ -5211,6 +5251,22 @@ pub fn installer_filename(instance_id: &str, os: &str) -> String {
         "windows" => format!("sqlaudit-agent-setup-{safe}.exe"),
         _ => format!("sqlaudit-agent-{safe}.run"),
     }
+}
+
+/// Manual bundle ZIP name matching the control plane's attachment:
+/// `sqlaudit-agent-<id>-<os>.zip`.
+pub fn bundle_filename(instance_id: &str, os: &str) -> String {
+    format!(
+        "sqlaudit-agent-{}-{}.zip",
+        safe_file_component(instance_id),
+        safe_file_component(os)
+    )
+}
+
+fn bundle_filename_from(disposition: Option<&str>, instance_id: &str, os: &str) -> String {
+    disposition
+        .and_then(crate::backup::filename_from_disposition)
+        .unwrap_or_else(|| bundle_filename(instance_id, os))
 }
 
 /// Creates `folder` (and missing parents) if needed.
@@ -7608,6 +7664,46 @@ mod tests {
         assert_eq!(
             agent_installer_path("a b/c", "linux"),
             "/api/instances/a%20b%2Fc/agent-installer?os=linux"
+        );
+    }
+
+    #[test]
+    fn agent_bundle_path_and_filename_match_the_backend_contract() {
+        assert_eq!(
+            agent_bundle_path("sql-prod-01", "windows"),
+            "/api/instances/sql-prod-01/agent-bundle?os=windows"
+        );
+        assert_eq!(
+            agent_bundle_path("a b/c", "linux"),
+            "/api/instances/a%20b%2Fc/agent-bundle?os=linux"
+        );
+        assert_eq!(
+            bundle_filename("sql-prod_01", "windows"),
+            "sqlaudit-agent-sql-prod_01-windows.zip"
+        );
+        assert_eq!(
+            bundle_filename("a/b c", "linux"),
+            "sqlaudit-agent-a_b_c-linux.zip"
+        );
+        assert_eq!(
+            bundle_filename_from(
+                Some("attachment; filename=\"sqlaudit-agent-sql-01-linux.zip\""),
+                "ignored",
+                "windows"
+            ),
+            "sqlaudit-agent-sql-01-linux.zip"
+        );
+        assert_eq!(
+            bundle_filename_from(
+                Some("attachment; filename=\"../evil.zip\""),
+                "sql-01",
+                "linux"
+            ),
+            "sqlaudit-agent-sql-01-linux.zip"
+        );
+        assert_eq!(
+            bundle_filename_from(None, "sql-01", "windows"),
+            "sqlaudit-agent-sql-01-windows.zip"
         );
     }
 

@@ -1734,10 +1734,49 @@ enum PreviewKind {
     Template,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrepareKind {
+    Installer,
+    Bundle,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingPrepare {
+    instance_id: String,
+    kind: PrepareKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreparePromptKey {
+    Windows,
+    Linux,
+    Bundle,
+    Cancel,
+    Ignore,
+}
+
+fn prepare_prompt_key(kind: PrepareKind, key: &str) -> PreparePromptKey {
+    match (kind, key) {
+        (_, "w") => PreparePromptKey::Windows,
+        (_, "l") => PreparePromptKey::Linux,
+        (PrepareKind::Installer, "b") => PreparePromptKey::Bundle,
+        (_, "escape") => PreparePromptKey::Cancel,
+        _ => PreparePromptKey::Ignore,
+    }
+}
+
+fn agent_artifact_filename(kind: PrepareKind, instance_id: &str, os: &str) -> String {
+    match kind {
+        PrepareKind::Installer => api::installer_filename(instance_id, os),
+        PrepareKind::Bundle => api::bundle_filename(instance_id, os),
+    }
+}
+
 enum PendingSave {
-    Installer {
+    Agent {
         instance_id: String,
         os: &'static str,
+        kind: PrepareKind,
     },
     PlatformInstaller {
         bytes: Vec<u8>,
@@ -2229,7 +2268,7 @@ pub struct ControlPlane {
     coverage_uncovered_only: bool,
     notice: Option<Notice>,
     notice_generation: u64,
-    pending_prepare: Option<String>,
+    pending_prepare: Option<PendingPrepare>,
     confirm_delete: Option<String>,
     form: Option<TextForm>,
     form_scroll: ScrollHandle,
@@ -4564,16 +4603,25 @@ impl ControlPlane {
         if event.is_held && !matches!(pressed, "j" | "k" | "up" | "down") {
             return;
         }
-        if let Some(instance_id) = self.pending_prepare.take() {
-            match pressed {
-                "w" => return self.prepare_agent(instance_id, "windows", cx),
-                "l" => return self.prepare_agent(instance_id, "linux", cx),
-                _ => {
+        if let Some(pending) = self.pending_prepare.take() {
+            match prepare_prompt_key(pending.kind, pressed) {
+                PreparePromptKey::Windows => {
+                    return self.prepare_agent(pending.instance_id, "windows", pending.kind, cx)
+                }
+                PreparePromptKey::Linux => {
+                    return self.prepare_agent(pending.instance_id, "linux", pending.kind, cx)
+                }
+                PreparePromptKey::Bundle => {
+                    return self.ask_prepare_bundle_for(pending.instance_id, cx)
+                }
+                PreparePromptKey::Cancel => {
                     self.notice = None;
                     cx.notify();
-                    if pressed == "escape" {
-                        return;
-                    }
+                    return;
+                }
+                PreparePromptKey::Ignore => {
+                    self.notice = None;
+                    cx.notify();
                 }
             }
         }
@@ -5391,7 +5439,28 @@ impl ControlPlane {
             theme().accent,
             cx,
         );
-        self.pending_prepare = Some(instance_id);
+        self.pending_prepare = Some(PendingPrepare {
+            instance_id,
+            kind: PrepareKind::Installer,
+        });
+    }
+
+    fn ask_prepare_bundle_for(&mut self, instance_id: String, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) {
+            return;
+        }
+        self.set_notice(
+            i18n::t_fmt(
+                "app.prepare.bundle_prompt",
+                &[("instance_id", &instance_id)],
+            ),
+            theme().accent,
+            cx,
+        );
+        self.pending_prepare = Some(PendingPrepare {
+            instance_id,
+            kind: PrepareKind::Bundle,
+        });
     }
 
     fn update_selected_agent(&mut self, cx: &mut Context<Self>) {
@@ -5419,13 +5488,27 @@ impl ControlPlane {
         self.ask_prepare_os_for(instance_id, cx);
     }
 
-    fn prepare_agent(&mut self, instance_id: String, os: &'static str, cx: &mut Context<Self>) {
+    fn prepare_agent(
+        &mut self,
+        instance_id: String,
+        os: &'static str,
+        kind: PrepareKind,
+        cx: &mut Context<Self>,
+    ) {
         self.pending_prepare = None;
         if self.deny_viewer(cx) {
             return;
         }
-        let filename = api::installer_filename(&instance_id, os);
-        self.open_save_chooser(filename, PendingSave::Installer { instance_id, os }, cx);
+        let filename = agent_artifact_filename(kind, &instance_id, os);
+        self.open_save_chooser(
+            filename,
+            PendingSave::Agent {
+                instance_id,
+                os,
+                kind,
+            },
+            cx,
+        );
     }
 
     /// Opens the native Save-As dialog (folder + file name) and, once the user
@@ -5517,8 +5600,12 @@ impl ControlPlane {
                 ),
                 Err(message) => self.set_notice(message, theme().danger, cx),
             },
-            PendingSave::Installer { instance_id, os } => {
-                self.start_installer_download(instance_id, os, path, cx);
+            PendingSave::Agent {
+                instance_id,
+                os,
+                kind,
+            } => {
+                self.start_agent_download(instance_id, os, kind, path, cx);
             }
             PendingSave::Backup => self.start_backup_download(path, cx),
             PendingSave::ArchiveKey => self.start_archive_key_save(path, cx),
@@ -5534,10 +5621,11 @@ impl ControlPlane {
         }
     }
 
-    fn start_installer_download(
+    fn start_agent_download(
         &mut self,
         instance_id: String,
         os: &'static str,
+        kind: PrepareKind,
         path: std::path::PathBuf,
         cx: &mut Context<Self>,
     ) {
@@ -5545,11 +5633,12 @@ impl ControlPlane {
             self.set_notice(api::unauthorized_message(), theme().danger, cx);
             return;
         };
+        let pending_key = match kind {
+            PrepareKind::Installer => "app.installer.downloading_os",
+            PrepareKind::Bundle => "app.bundle.downloading_os",
+        };
         self.set_notice(
-            i18n::t_fmt(
-                "app.installer.downloading_os",
-                &[("os", os), ("instance_id", &instance_id)],
-            ),
+            i18n::t_fmt(pending_key, &[("os", os), ("instance_id", &instance_id)]),
             theme().accent,
             cx,
         );
@@ -5559,19 +5648,27 @@ impl ControlPlane {
             let executor = cx.background_executor().clone();
             let result = executor
                 .spawn(async move {
-                    let bytes =
-                        api::fetch_agent_installer(&api_base, &token, &tls, &instance_id, os)?;
+                    let bytes = match kind {
+                        PrepareKind::Installer => {
+                            api::fetch_agent_installer(&api_base, &token, &tls, &instance_id, os)?
+                        }
+                        PrepareKind::Bundle => {
+                            api::fetch_agent_bundle(&api_base, &token, &tls, &instance_id, os)?
+                                .bytes
+                        }
+                    };
                     api::save_to_path(&path, &bytes)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(path) => {
+                        let saved_key = match kind {
+                            PrepareKind::Installer => "app.installer.saved",
+                            PrepareKind::Bundle => "app.bundle.saved",
+                        };
                         this.set_notice(
-                            i18n::t_fmt(
-                                "app.installer.saved",
-                                &[("path", &path.display().to_string())],
-                            ),
+                            i18n::t_fmt(saved_key, &[("path", &path.display().to_string())]),
                             theme().success,
                             cx,
                         );
@@ -8700,57 +8797,78 @@ impl ControlPlane {
         if let Some(pending) = self.render_pending_exclude(cx) {
             return Some(pending);
         }
-        if let Some(instance_id) = &self.pending_prepare {
+        if let Some(pending) = &self.pending_prepare {
+            let instance_id = &pending.instance_id;
+            let kind = pending.kind;
+            let label_key = match kind {
+                PrepareKind::Installer => "app.prepare.download_for",
+                PrepareKind::Bundle => "app.prepare.bundle_for",
+            };
             let windows_id = instance_id.clone();
             let linux_id = instance_id.clone();
+            let bundle_id = instance_id.clone();
             let color = self
                 .notice
                 .as_ref()
                 .map(|notice| notice.color)
                 .unwrap_or(theme().accent);
-            return Some(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(8.0))
-                    .px(px(16.0))
-                    .py(px(4.0))
-                    .border_t_1()
-                    .border_color(rgb(theme().line))
-                    .text_size(px(11.0))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_color(rgb(color))
-                            .child(i18n::t_fmt(
-                                "app.prepare.download_for",
-                                &[("instance_id", instance_id)],
-                            )),
-                    )
-                    .child(
-                        action_button("prepare-windows", "Windows (w)", theme().text).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.prepare_agent(windows_id.clone(), "windows", cx);
-                            }),
-                        ),
-                    )
-                    .child(
-                        action_button("prepare-linux", "Linux (l)", theme().text).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.prepare_agent(linux_id.clone(), "linux", cx);
-                            }),
-                        ),
-                    )
-                    .child(
-                        action_button("prepare-cancel", i18n::t("app.prepare.cancel"), theme().muted).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.pending_prepare = None;
-                                this.notice = None;
-                                cx.notify();
-                            }),
-                        ),
+            let bar = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(16.0))
+                .py(px(4.0))
+                .border_t_1()
+                .border_color(rgb(theme().line))
+                .text_size(px(11.0))
+                .child(
+                    div()
+                        .truncate()
+                        .text_color(rgb(color))
+                        .child(i18n::t_fmt(label_key, &[("instance_id", instance_id)])),
+                )
+                .child(
+                    action_button("prepare-windows", "Windows (w)", theme().text).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.prepare_agent(windows_id.clone(), "windows", kind, cx);
+                        }),
                     ),
+                )
+                .child(
+                    action_button("prepare-linux", "Linux (l)", theme().text).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.prepare_agent(linux_id.clone(), "linux", kind, cx);
+                        }),
+                    ),
+                );
+            let bar = if kind == PrepareKind::Installer {
+                bar.child(
+                    action_button(
+                        "prepare-bundle",
+                        i18n::t("app.prepare.bundle_action"),
+                        theme().text,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.ask_prepare_bundle_for(bundle_id.clone(), cx);
+                    })),
+                )
+            } else {
+                bar
+            };
+            return Some(
+                bar.child(
+                    action_button(
+                        "prepare-cancel",
+                        i18n::t("app.prepare.cancel"),
+                        theme().muted,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pending_prepare = None;
+                        this.notice = None;
+                        cx.notify();
+                    })),
+                ),
             );
         }
         self.notice.as_ref().map(|notice| {
@@ -13986,6 +14104,78 @@ mod tests {
             assert_eq!(table_text(i18n::Lang::Es, key), es, "ES {key}");
             assert_eq!(table_text(i18n::Lang::En, key), en, "EN {key}");
         }
+    }
+
+    #[test]
+    fn prepare_prompt_offers_bundle_beside_the_installer_without_changing_installer_keys() {
+        assert_eq!(
+            prepare_prompt_key(PrepareKind::Installer, "w"),
+            PreparePromptKey::Windows
+        );
+        assert_eq!(
+            prepare_prompt_key(PrepareKind::Installer, "l"),
+            PreparePromptKey::Linux
+        );
+        assert_eq!(
+            prepare_prompt_key(PrepareKind::Installer, "b"),
+            PreparePromptKey::Bundle
+        );
+        assert_eq!(
+            prepare_prompt_key(PrepareKind::Bundle, "w"),
+            PreparePromptKey::Windows
+        );
+        assert_eq!(
+            prepare_prompt_key(PrepareKind::Bundle, "l"),
+            PreparePromptKey::Linux
+        );
+        assert_eq!(
+            prepare_prompt_key(PrepareKind::Bundle, "b"),
+            PreparePromptKey::Ignore
+        );
+        assert_eq!(
+            prepare_prompt_key(PrepareKind::Installer, "escape"),
+            PreparePromptKey::Cancel
+        );
+        assert_eq!(
+            prepare_prompt_key(PrepareKind::Bundle, "escape"),
+            PreparePromptKey::Cancel
+        );
+        assert_eq!(
+            prepare_prompt_key(PrepareKind::Installer, "x"),
+            PreparePromptKey::Ignore
+        );
+        assert_eq!(
+            agent_artifact_filename(PrepareKind::Installer, "sql-01", "windows"),
+            "sqlaudit-agent-setup-sql-01.exe"
+        );
+        assert_eq!(
+            agent_artifact_filename(PrepareKind::Bundle, "sql-01", "windows"),
+            "sqlaudit-agent-sql-01-windows.zip"
+        );
+        assert_eq!(
+            agent_artifact_filename(PrepareKind::Bundle, "sql-01", "linux"),
+            "sqlaudit-agent-sql-01-linux.zip"
+        );
+    }
+
+    #[test]
+    fn manual_bundle_copy_keeps_the_web_wording_in_both_languages() {
+        assert_eq!(
+            table_text(i18n::Lang::Es, "app.prepare.bundle_action"),
+            "paquete manual (.zip)"
+        );
+        assert_eq!(
+            table_text(i18n::Lang::En, "app.prepare.bundle_action"),
+            "manual bundle (.zip)"
+        );
+        assert_eq!(
+            table_text(i18n::Lang::Es, "app.bundle.saved"),
+            "Bundle manual guardado: {path}"
+        );
+        assert_eq!(
+            table_text(i18n::Lang::En, "app.bundle.saved"),
+            "Manual bundle saved: {path}"
+        );
     }
 
     #[test]
