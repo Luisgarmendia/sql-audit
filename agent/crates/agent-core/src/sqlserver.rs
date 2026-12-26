@@ -1364,7 +1364,7 @@ async fn detect_columns(client: &mut Client<Compat<TcpStream>>) -> Result<AuditC
 
 /// A text column read as `varbinary`: the text, with U+FFFD for what is not valid
 /// UTF-16, and the surrogate halves it starts and ends with.
-fn decode_utf16(bytes: &[u8]) -> (String, Option<u16>, Option<u16>) {
+pub(crate) fn decode_utf16(bytes: &[u8]) -> (String, Option<u16>, Option<u16>) {
     let units: Vec<u16> = bytes
         .chunks_exact(2)
         .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))

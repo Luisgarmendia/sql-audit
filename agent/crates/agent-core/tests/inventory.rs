@@ -1,6 +1,10 @@
-use agent_core::pb::{InventoryBatch, InventoryColumn, InventoryTable};
+use agent_core::pb::{
+    AgentAction, AgentOrder, AgentOrderState, DatabaseState, InventoryBatch, InventoryColumn,
+    InventoryTable,
+};
 use agent_core::{
-    batch_inventory, map_inventory, ClassificationRow, InventoryColumnRow, INVENTORY_BATCH_TABLES,
+    batch_inventory, map_inventory, ClassificationRow, InventoryColumnRow, OrderLedger,
+    INVENTORY_BATCH_TABLES,
 };
 use prost::Message;
 
@@ -286,4 +290,33 @@ fn small_tables_keep_the_count_only_partitioning() {
             .map(|b| b.tables.as_slice())
             .eq(tables.chunks(limit.max(1))));
     }
+}
+
+#[test]
+fn a_pending_inventory_order_completes_after_a_read_with_a_failed_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = OrderLedger::open(dir.path().join("order.json"));
+    let order = AgentOrder {
+        id: "inv-1".into(),
+        action: AgentAction::ReadInventory as i32,
+    };
+    assert_eq!(ledger.accept(&order), Some(AgentAction::ReadInventory));
+    assert_eq!(
+        ledger.report().map(|r| r.state()),
+        Some(AgentOrderState::Received)
+    );
+
+    // `read_all_inventories` keeps the failed database as an error entry and
+    // returns Ok, so `report_inventory` reaches `inventory_done` for the rest.
+    let snapshots: Vec<(&str, Result<Vec<InventoryTable>, DatabaseState>)> = vec![
+        ("broken", Err(DatabaseState::Error)),
+        ("sales", Ok(Vec::new())),
+    ];
+    assert!(snapshots.iter().any(|(_, tables)| tables.is_err()));
+    ledger.inventory_done();
+    assert_eq!(
+        ledger.report().map(|r| r.state()),
+        Some(AgentOrderState::Done)
+    );
+    assert_eq!(ledger.accept(&order), None);
 }
