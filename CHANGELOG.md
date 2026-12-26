@@ -5,6 +5,50 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.67] - 2026-12-26
+
+### Antes de actualizar
+
+- Haga una copia de seguridad antes de actualizar.
+- Actualice el servidor y las dos consolas juntos para ver el registro de auditoría agrupado y el
+  SQL completo; la API sigue siendo compatible: `GET /api/events` sin `grouped=1` mantiene el
+  listado plano y las consolas envían el modo agrupado.
+- No hay migración de base de datos.
+- El agrupado se calcula al leer: las consultas históricas muy grandes sin filtros pueden ser más
+  pesadas, y el contexto de lote está acotado a 2000 filas de lote por instancia y base de datos.
+
+### Novedades
+
+- El registro de auditoría agrupa las filas de una misma consulta o lote en 1 fila padre
+  ("Consulta/lote") con las sentencias y acciones auditadas hijas desplegables y su cantidad,
+  además de un interruptor **Vista plana** para conservar el listado por evento.
+- Las sentencias largas (más de 4000) divididas en varias filas se colapsan en 1 sola fila.
+- El detalle muestra el SQL completo por defecto con **Copiar SQL**, partes numeradas (`Parte 1/N`)
+  con su desplazamiento y dónde empieza cada parte, y avisos de partes faltantes o incompletas.
+- La API agrupada `GET /api/events?grouped=1` y el detalle exponen `group`, `split_part` y los
+  desplazamientos de cada parte.
+- Lo mismo está disponible en la consola web y en la de escritorio (la de escritorio ya no marca
+  `⋯` por error); la TUI mantiene el listado plano.
+
+### Mejoras
+
+- El SQL completo se puede copiar.
+- Los enlaces dudosos (`ambiguous` y `missing`) se muestran sin fusionar filas.
+- Las filas hijas se ordenan cronológicamente y están acotadas: se muestran 100 visibles con aviso
+  del total y del truncado.
+- Se conservan los conteos de filas de la consulta.
+- La consulta del archivo en frío admite la misma paridad con `grouped=1`.
+- Las filas de incidentes usan el indicador `split_part` de la API.
+
+### Correcciones
+
+- Se corrige `⋯` que se mostraba por error en filas de escritorio no relacionadas de la misma hora
+  o sesión.
+- Se corrigen las sentencias divididas que aparecían como 10 o 20 filas separadas.
+- Se corrige el detalle que ocultaba el SQL unido detrás de un interruptor o que no mostraba dónde
+  empieza cada parte.
+- Se aclara que SQL Server emite filas por acción auditada o lote, no por subconsulta.
+
 ## [0.1.66] - 2026-12-26
 
 ### Antes de actualizar
