@@ -14,3 +14,4 @@
 
 ## Log
 - L1 User request/choices S1-S2; scope S3-S4; tasks T1-T3.
+- L2 Launch pack done and published: commits 2967b1e (README EN/ES, real screenshots, marketing kit), 34d855f (site/ EN+ES, OG image, pages workflow); GitHub Pages enabled (build_type=workflow), deploy run 52001043433 success; verified https://luisgarmendia.github.io/sql-audit/ (200), /es/ (200), /assets/og-image.png (200, 205791 bytes); repo metadata updated (description, homepage, 13 topics, Discussions enabled). Social preview upload + posts remain owner-account actions (drafts in marketing/launch/).
