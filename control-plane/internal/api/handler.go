@@ -61,6 +61,8 @@ type Store interface {
 	TimeZoneStore
 	NotificationChannelStore
 	SessionStore
+	APITokenStore
+	AdminAuditStore
 	LDAPStore
 	InventoryStore
 	LogStore
@@ -304,6 +306,11 @@ func (s *server) routes() []route {
 		{"/api/auth/login", s.handleLogin, accessPublic},
 		{"/api/auth/me", s.handleMe, accessAnyRole},
 		{"/api/auth/logout", s.handleLogout, accessAnyRole},
+		{"/api/auth/tokens", s.handleAPITokens, accessAdmin},
+		{"/api/auth/tokens/", s.handleAPITokenSub, accessAdmin},
+		{"/api/auth/sessions", s.handleSessions, accessAdmin},
+		{"/api/auth/sessions/", s.handleSessionSub, accessAdmin},
+		{"/api/auth/audit", s.handleAdminAudit, accessAdmin},
 		{"/api/session", s.handleSession, accessReadOnly},
 		{"/api/events", s.handleEvents, accessReadOnly},
 		{"/api/events/", s.handleEventByID, accessReadOnly},

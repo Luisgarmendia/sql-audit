@@ -66,6 +66,38 @@ func TestLDAPRejectsEmptyPasswordBeforeDialing(t *testing.T) {
 	}
 }
 
+func TestAPITokenFormatAndIDs(t *testing.T) {
+	a, err := NewAPIToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := NewAPIToken()
+	if a == b || !strings.HasPrefix(a, APITokenPrefix) || len(a) != len(APITokenPrefix)+43 {
+		t.Fatalf("api tokens must be unique prefixed 43-char secrets: %q %q", a, b)
+	}
+	for _, c := range strings.TrimPrefix(a, APITokenPrefix) {
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			t.Fatalf("api token suffix has non-base64url rune %q in %q", c, a)
+		}
+	}
+	if h := HashToken(a); len(h) != 64 || h == a {
+		t.Fatalf("bad api token hash %q", h)
+	}
+	id, err := NewTokenID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, _ := NewTokenID()
+	if len(id) != 16 || id == id2 {
+		t.Fatalf("token ids must be unique 16-char values: %q %q", id, id2)
+	}
+	for _, c := range id {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			t.Fatalf("token id %q has non lowercase hex rune %q", id, c)
+		}
+	}
+}
+
 func TestTokens(t *testing.T) {
 	a, err := NewToken()
 	if err != nil {

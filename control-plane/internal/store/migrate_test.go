@@ -553,6 +553,72 @@ func insertLegacyEvent(t *testing.T, db *sql.DB, e Event) {
 	}
 }
 
+func TestConsoleSecurityMigration0047(t *testing.T) {
+	ctx := context.Background()
+	t.Run("fresh schema adds api_tokens and admin_audit tables", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "fresh.db")
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		if found, _, _ := tableHasColumn(t, s.db, "api_tokens", "id"); !found {
+			t.Fatal("api_tokens.id missing")
+		}
+		for _, col := range []string{"name", "scope", "token_hash", "created_by", "created_at"} {
+			if found, nn, _ := tableHasColumn(t, s.db, "api_tokens", col); !found || !nn {
+				t.Fatalf("api_tokens.%s = found %v notnull %v, want NOT NULL", col, found, nn)
+			}
+		}
+		for _, col := range []string{"expires_at", "revoked_at", "last_used_at"} {
+			if found, nn, _ := tableHasColumn(t, s.db, "api_tokens", col); !found || nn {
+				t.Fatalf("api_tokens.%s = found %v notnull %v, want nullable", col, found, nn)
+			}
+		}
+		for _, col := range []string{"id", "at", "actor", "method", "path", "status"} {
+			if found, _, _ := tableHasColumn(t, s.db, "admin_audit", col); !found {
+				t.Fatalf("admin_audit.%s missing", col)
+			}
+		}
+		var name string
+		if err := s.db.QueryRowContext(ctx, `SELECT name FROM schema_migrations WHERE version = 47`).Scan(&name); err != nil || name != "0047_console_security.sql" {
+			t.Fatalf("migration 47 = %q, %v; want 0047_console_security.sql", name, err)
+		}
+		var idx int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_admin_audit_at'`).Scan(&idx); err != nil || idx != 1 {
+			t.Fatalf("idx_admin_audit_at count = %d, %v; want 1", idx, err)
+		}
+	})
+	t.Run("database at 0046 keeps sessions and gains the new tables", func(t *testing.T) {
+		db, path := openMigrationDBAt(t, "0046_event_recovery.sql")
+		created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+		if _, err := db.ExecContext(ctx, `INSERT INTO auth_sessions
+			(token_hash, username, display_name, role, created_at, expires_at, last_seen_at)
+			VALUES ('legacyhash', 'alice', 'Alice Admin', 'admin', ?, ?, ?)`,
+			created.Format(timeLayout), created.Add(time.Hour).Format(timeLayout), created.Format(timeLayout)); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		sess, err := s.SessionByHash(ctx, "legacyhash")
+		if err != nil || sess.Username != "alice" || sess.Role != "admin" {
+			t.Fatalf("legacy session = %+v, %v", sess, err)
+		}
+		for _, table := range []string{"api_tokens", "admin_audit"} {
+			var n int
+			if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&n); err != nil || n != 0 {
+				t.Fatalf("%s count = %d, %v; want 0", table, n, err)
+			}
+		}
+	})
+}
+
 func TestEventRecoveryMigration0046(t *testing.T) {
 	ctx := context.Background()
 	t.Run("fresh schema adds recovered and source_key with index", func(t *testing.T) {

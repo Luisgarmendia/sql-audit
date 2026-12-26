@@ -107,3 +107,25 @@ func HashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
 }
+
+// APITokenPrefix marks scoped API token secrets.
+const APITokenPrefix = "sqlaudit_pat_"
+
+// NewAPIToken returns a fresh scoped API token secret: APITokenPrefix plus 32
+// random bytes base64url-encoded without padding.
+func NewAPIToken() (string, error) {
+	raw, err := NewToken()
+	if err != nil {
+		return "", err
+	}
+	return APITokenPrefix + raw, nil
+}
+
+// NewTokenID returns a random 16 lowercase hex character API token id.
+func NewTokenID() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("generate token id: %w", err)
+	}
+	return hex.EncodeToString(b), nil
+}

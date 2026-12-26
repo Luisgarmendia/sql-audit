@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -36,19 +38,21 @@ func (s *Store) CreateSession(ctx context.Context, sess Session) error {
 	return nil
 }
 
-// SessionByHash returns the session for a token hash, or ErrSessionNotFound.
-func (s *Store) SessionByHash(ctx context.Context, tokenHash string) (Session, error) {
+// SessionID returns the public identifier of a session: the first 16
+// lowercase hex characters of SHA-256(token_hash). The full token hash is
+// never exposed.
+func SessionID(tokenHash string) string {
+	sum := sha256.Sum256([]byte(tokenHash))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+func scanSessionRow(row rowScanner) (Session, error) {
 	var sess Session
 	var created, expires, seen string
-	err := s.db.QueryRowContext(ctx, `SELECT token_hash, username, display_name, role, created_at, expires_at, last_seen_at
-		FROM auth_sessions WHERE token_hash = ?`, tokenHash).
-		Scan(&sess.TokenHash, &sess.Username, &sess.DisplayName, &sess.Role, &created, &expires, &seen)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Session{}, ErrSessionNotFound
+	if err := row.Scan(&sess.TokenHash, &sess.Username, &sess.DisplayName, &sess.Role, &created, &expires, &seen); err != nil {
+		return Session{}, err
 	}
-	if err != nil {
-		return Session{}, fmt.Errorf("get session: %w", err)
-	}
+	var err error
 	for _, p := range []struct {
 		dst *time.Time
 		src string
@@ -58,6 +62,42 @@ func (s *Store) SessionByHash(ctx context.Context, tokenHash string) (Session, e
 		}
 	}
 	return sess, nil
+}
+
+// SessionByHash returns the session for a token hash, or ErrSessionNotFound.
+func (s *Store) SessionByHash(ctx context.Context, tokenHash string) (Session, error) {
+	sess, err := scanSessionRow(s.db.QueryRowContext(ctx, `SELECT token_hash, username, display_name, role, created_at, expires_at, last_seen_at
+		FROM auth_sessions WHERE token_hash = ?`, tokenHash))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Session{}, ErrSessionNotFound
+	}
+	if err != nil {
+		return Session{}, fmt.Errorf("get session: %w", err)
+	}
+	return sess, nil
+}
+
+// ListSessions returns every stored session, newest created_at first with
+// token_hash ascending as the deterministic tie breaker.
+func (s *Store) ListSessions(ctx context.Context) ([]Session, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT token_hash, username, display_name, role, created_at, expires_at, last_seen_at
+		FROM auth_sessions ORDER BY created_at DESC, token_hash ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("list sessions: %w", err)
+	}
+	defer rows.Close()
+	out := make([]Session, 0)
+	for rows.Next() {
+		sess, err := scanSessionRow(rows)
+		if err != nil {
+			return nil, fmt.Errorf("list sessions: %w", err)
+		}
+		out = append(out, sess)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list sessions: %w", err)
+	}
+	return out, nil
 }
 
 // TouchSession records activity on a session.
@@ -75,6 +115,39 @@ func (s *Store) DeleteSession(ctx context.Context, tokenHash string) error {
 		return fmt.Errorf("delete session: %w", err)
 	}
 	return nil
+}
+
+// DeleteSessionByID deletes the session whose public id (SessionID of its
+// token hash) matches id. It reports whether a session was deleted.
+func (s *Store) DeleteSessionByID(ctx context.Context, id string) (bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT token_hash FROM auth_sessions`)
+	if err != nil {
+		return false, fmt.Errorf("list sessions for delete: %w", err)
+	}
+	var matches []string
+	for rows.Next() {
+		var hash string
+		if err := rows.Scan(&hash); err != nil {
+			_ = rows.Close()
+			return false, fmt.Errorf("scan session for delete: %w", err)
+		}
+		if SessionID(hash) == id {
+			matches = append(matches, hash)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return false, fmt.Errorf("iterate sessions for delete: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return false, fmt.Errorf("close sessions for delete: %w", err)
+	}
+	for _, hash := range matches {
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE token_hash = ?`, hash); err != nil {
+			return false, fmt.Errorf("delete session by id: %w", err)
+		}
+	}
+	return len(matches) > 0, nil
 }
 
 // PurgeExpiredSessions deletes sessions that expired at or before now and

@@ -3,6 +3,8 @@ package store
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -52,6 +54,45 @@ func TestSessionsLifecycle(t *testing.T) {
 	}
 	if _, err := st.SessionByHash(ctx, "live"); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("revoked session err = %v", err)
+	}
+}
+
+func TestSessionListAndDeleteByID(t *testing.T) {
+	st, ctx := openTest(t), context.Background()
+	base := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	one := Session{TokenHash: "hash-one", Username: "alice", DisplayName: "Alice A", Role: "admin",
+		CreatedAt: base, ExpiresAt: base.Add(time.Hour), LastSeenAt: base}
+	two := Session{TokenHash: "hash-two", Username: "bob", DisplayName: "Bob B", Role: "viewer",
+		CreatedAt: base.Add(time.Minute), ExpiresAt: base.Add(2 * time.Hour), LastSeenAt: base.Add(time.Minute)}
+	for _, sess := range []Session{one, two} {
+		if err := st.CreateSession(ctx, sess); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := st.ListSessions(ctx)
+	if err != nil || len(list) != 2 || list[0] != two || list[1] != one {
+		t.Fatalf("list = %+v, %v; want newest created first", list, err)
+	}
+	sum := sha256.Sum256([]byte("hash-one"))
+	wantID := hex.EncodeToString(sum[:])[:16]
+	if got := SessionID("hash-one"); got != wantID || len(got) != 16 {
+		t.Fatalf("SessionID = %q, want %q", got, wantID)
+	}
+	deleted, err := st.DeleteSessionByID(ctx, wantID)
+	if err != nil || !deleted {
+		t.Fatalf("delete by id = %v, %v; want true", deleted, err)
+	}
+	if _, err := st.SessionByHash(ctx, "hash-one"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("deleted session err = %v, want ErrSessionNotFound", err)
+	}
+	if _, err := st.SessionByHash(ctx, "hash-two"); err != nil {
+		t.Fatalf("unrelated session deleted: %v", err)
+	}
+	if deleted, err := st.DeleteSessionByID(ctx, wantID); err != nil || deleted {
+		t.Fatalf("second delete = %v, %v; want false", deleted, err)
+	}
+	if deleted, err := st.DeleteSessionByID(ctx, SessionID("missing")); err != nil || deleted {
+		t.Fatalf("delete missing = %v, %v; want false", deleted, err)
 	}
 }
 

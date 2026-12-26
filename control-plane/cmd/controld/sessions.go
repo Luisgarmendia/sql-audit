@@ -10,18 +10,24 @@ import (
 
 const sessionPurgeInterval = 10 * time.Minute
 
-// runSessionPurgeLoop deletes expired directory-login sessions until ctx ends.
+// runSessionPurgeLoop deletes expired directory-login sessions and prunes the
+// admin audit trail until ctx ends.
 func runSessionPurgeLoop(ctx context.Context, st *store.Store, interval time.Duration, log *slog.Logger) {
 	purge := func() {
-		n, err := st.PurgeExpiredSessions(ctx, time.Now())
-		if err != nil {
+		now := time.Now()
+		if n, err := st.PurgeExpiredSessions(ctx, now); err != nil {
 			if ctx.Err() == nil {
 				log.Error("session purge failed", "error", err)
 			}
-			return
-		}
-		if n > 0 {
+		} else if n > 0 {
 			log.Info("expired sessions purged", "deleted", n)
+		}
+		if n, err := st.PruneAdminAudit(ctx, now); err != nil {
+			if ctx.Err() == nil {
+				log.Error("admin audit prune failed", "error", err)
+			}
+		} else if n > 0 {
+			log.Info("admin audit pruned", "deleted", n)
 		}
 	}
 	purge()
