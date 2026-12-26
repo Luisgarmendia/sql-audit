@@ -1,4 +1,4 @@
-VERSION ?= 0.1.67
+VERSION ?= 0.1.68
 GO_VERSION_LDFLAGS := -X github.com/sqlaudit/control-plane/internal/version.Version=$(VERSION)
 PACKHOST_ARGS ?=
 
