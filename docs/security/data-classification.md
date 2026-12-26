@@ -3,6 +3,7 @@ title: Data classification
 owner: TBD
 sources:
   - control-plane/internal/store/**
+  - control-plane/internal/store/migrations/0047_console_security.sql
   - control-plane/internal/config/**
   - control-plane/internal/backup/**
   - control-plane/internal/ca/**
@@ -19,7 +20,7 @@ sources:
   - desktop/src/auth.rs
   - desktop/src/api.rs
   - proto/audit/v1/audit.proto
-verified: 1769dc3
+verified: 527a043
 status: current
 ---
 
@@ -62,7 +63,9 @@ The agent reads the engine's statement text, truncates it to at most 4096 UTF-8 
 | LDAP bind password | restricted | `settings.ldap.bind_password_enc` | the `controld` process; admins see only `bind_password_set` | sealed with the master key, AAD `sqlaudit-ldap-bind-password-v1` (`control-plane/internal/store/ldap.go`); never returned by `GET /api/settings/ldap` | until changed in the UI |
 | SMTP password | restricted | `settings.smtp.password_enc` | the `controld` process | sealed with the master key, AAD `sqlaudit-smtp-password-v1` (`control-plane/internal/store/settings.go`); never returned by the API | until changed in the UI |
 | Admin bearer token | restricted | `CONTROLD_ADMIN_TOKEN`, or `admin.token` (`0600`) | the service account; the desktop console reads the token file | not stored in the database; compared as SHA-256 in constant time (`api.resolvePrincipal`); file created `0600` exclusively | until the operator rotates it |
-| Directory session tokens | restricted | client: `sessionStorage` key `sqlaudit.token` (web) or memory (desktop); server: `auth_sessions.token_hash` | the browser page's scripts / the desktop process; the `controld` process holds only hashes | only the hex SHA-256 is stored (`auth.HashToken`); `401` clears it in the client; `POST /api/auth/logout` deletes it | `session_hours` (default 8, at most 720 through the settings API); expired rows purged every 10 minutes |
+| Directory session tokens | restricted | client: `sessionStorage` key `sqlaudit.token` (web) or memory (desktop); server: `auth_sessions.token_hash` | the browser page's scripts / the desktop process; the `controld` process holds only hashes; admins see only a derived session id | only the hex SHA-256 is stored (`auth.HashToken`); `401` clears it in the client; `POST /api/auth/logout` deletes it; admins can list sessions and revoke by the first 16 hex characters of SHA-256(token_hash) (`GET/DELETE /api/auth/sessions`, full hash/token never exposed) | `session_hours` (default 8, at most 720 through the settings API); expired rows purged every 10 minutes |
+| Scoped API tokens | restricted | client: caller memory/config; server: `api_tokens.token_hash`; API returns the secret only on create and rotate | the holder of the secret; `controld` holds only the hash; admins list metadata without secret/hash | 32 random bytes with prefix `sqlaudit_pat_`; stored as hex SHA-256 (`token_hash`); metadata (`id`, `name`, `scope`, `created_by`, `created_at`, `expires_at`, `revoked_at`, `last_used_at`) is visible to admins; `scope` `read`→viewer, `admin`→admin; expiry optional; revoked/expired rejected with 401; rotation replaces the hash; never logged or audited | rows persist until database removal (no deletion/purge path); optional `expires_at`; `revoked_at` stops use immediately |
+| Admin action audit trail | internal; actor may be personal (PII) | `admin_audit` | admins only via `GET /api/auth/audit`; the OS account running `controld` | records only `at`, `actor` (admin token label `token de administrador`, session display name/username or API token name), `method`, URL `path` and `status`; never query strings, headers, bodies or secrets; fail-open insert | 90 days and newest 10,000, pruned every 10 minutes |
 | Directory identity (username, display name, role) | personal (PII) | `auth_sessions`; `controld` logs | the `controld` process and its log readers | role policy on `/api/auth/me`; login logs include username and client IP | with the session |
 | Certificate registry (serial, identity, kind, validity, revocation) | internal | `issued_certificates` | admins via `GET /api/instances/{id}/certificates` | no secrets; revocation state is authoritative for ingest | no deletion path in the store, kept indefinitely |
 | Instance, inventory, followed-table, alarm and exclusion metadata (host, port, schema/table/column names, sensitivity labels, labels, rules) | internal | SQLite tables (`instances`, `inventory_*`, `followed_tables`, `alarm_rules`, `exclusions`) | viewers can read the instance list, inventory, followed tables, alarm rules and incidents; admins can write | token + role policy; not encrypted | until deleted by the operator |
@@ -79,7 +82,7 @@ The agent reads the engine's statement text, truncates it to at most 4096 UTF-8 
 
 - The master key is the root of trust for the CA key, the SQL password of every instance, and the LDAP and SMTP passwords. When the master key is stored in the data directory, the backup contains it together with the encrypted CA key, so the backup passphrase is the only thing separating an archive from those secrets (`buildBackup` in `control-plane/internal/api/storage.go`).
 - The agent bundle and installer are credential-bearing artifacts: they carry `client.key` and an `agent.conf` with the SQL password. Their download is admin-only, but the protection of a downloaded ZIP is the operator's.
-- The reviewed code paths do not log a token, password or key: the admin token, master key, backup passphrase and bind passwords carry explicit "never logged" contracts (`config.AdminToken`, `config.MasterKey`, `store.SealSecret`), and login lines log only username, client IP and reason.
+- The reviewed code paths do not log a token, password or key: the admin token, master key, backup passphrase and bind passwords carry explicit "never logged" contracts (`config.AdminToken`, `config.MasterKey`, `store.SealSecret`), and login lines log only username, client IP and reason. Scoped API token secrets are returned only by create/rotate, stored only as SHA-256, and never appear in token lists, audit rows or logs; the admin audit trail stores no query string, header, body or secret.
 
 ## Open questions
 

@@ -6,10 +6,14 @@ sources:
   - control-plane/internal/api/auth.go
   - control-plane/internal/api/login.go
   - control-plane/internal/api/handler.go
+  - control-plane/internal/api/admin_security.go
   - control-plane/internal/api/ldap_settings.go
   - control-plane/internal/config/admintoken.go
   - control-plane/internal/config/config.go
   - control-plane/internal/store/sessions.go
+  - control-plane/internal/store/api_tokens.go
+  - control-plane/internal/store/admin_audit.go
+  - control-plane/internal/store/migrations/0047_console_security.sql
   - control-plane/internal/store/ldap.go
   - control-plane/internal/ingest/**
   - control-plane/internal/ca/**
@@ -20,7 +24,7 @@ sources:
   - desktop/src/auth.rs
   - desktop/src/api.rs
   - proto/audit/v1/audit.proto
-verified: 1769dc3
+verified: 527a043
 status: current
 ---
 
@@ -28,7 +32,7 @@ status: current
 
 Two separate trust domains meet in `controld`:
 
-- **Operators** authenticate to the HTTP API (`/api/*`) either with a break-glass admin token or with a session created by directory (AD/LDAP) login. Authorization is a role (`admin` or `viewer`) plus a per-route policy.
+- **Operators** authenticate to the HTTP API (`/api/*`) with a break-glass admin token, a scoped API token, or a session created by directory (AD/LDAP) login. Authorization is a role (`admin` or `viewer`) plus a per-route policy.
 - **Agents** authenticate to the gRPC ingest service with a mutual-TLS client certificate issued by the control plane's internal CA. The certificate identity is the agent's authorization.
 
 `admin` and `viewer` are the only roles (`control-plane/internal/auth/auth.go:RoleAdmin`, `RoleViewer`).
@@ -47,15 +51,20 @@ flowchart TD
     F -- no --> G["401 unauthorized"]
     F -- yes --> H{"Matches admin token?"}
     H -- yes --> I["Principal admin, method admin_token"]
-    H -- no --> J{"Session by SHA-256 of token?"}
-    J -- no --> G
-    J -- yes --> K{"Expired or unknown role?"}
+    H -- no --> J{"API token by SHA-256 hash?"}
+    J -- yes --> K{"Revoked, expired or unknown scope?"}
     K -- yes --> G
-    K -- no --> L["Principal from session, method ldap"]
-    I --> M{"Role admin or route policy allows?"}
-    L --> M
-    M -- no --> N["403 forbidden"]
-    M -- yes --> E
+    K -- no --> L["Principal from token, method api_token"]
+    J -- no --> M{"Session by SHA-256 of token?"}
+    M -- no --> G
+    M -- yes --> N{"Expired or unknown role?"}
+    N -- yes --> G
+    N -- no --> O["Principal from session, method ldap"]
+    I --> P{"Role admin or route policy allows?"}
+    L --> P
+    O --> P
+    P -- no --> Q["403 forbidden"]
+    P -- yes --> E
 ```
 
 - Non-API paths bypass authentication entirely: the embedded web UI under `/` is served without a token so it can render its login screen (`isAPIPath`).
@@ -73,7 +82,18 @@ flowchart TD
 2. The token file at `--admin-token-file` / `CONTROLD_ADMIN_TOKEN_FILE`, default `<data-dir>/admin.token`.
 3. Otherwise a new 32-byte random token (base64url) is written to that path with mode `0600` and create-exclusive semantics, and the path is logged. The token value itself is never logged.
 
-The presented token is compared as SHA-256 with `subtle.ConstantTimeCompare` (`resolvePrincipal`), so the comparison is constant-time. The resulting principal is `admin` / `Administrator` / role `admin`, method `admin_token`, with no expiry: it keeps working when the directory is down or unconfigured (break-glass). An empty admin token disables this path entirely (`adminConfigured` is false) and only sessions can authenticate.
+The presented token is compared as SHA-256 with `subtle.ConstantTimeCompare` (`resolvePrincipal`), so the comparison is constant-time. The resulting principal is `admin` / `Administrator` / role `admin`, method `admin_token`, with no expiry: it keeps working when the directory is down or unconfigured (break-glass). An empty admin token disables this path entirely (`adminConfigured` is false) and only API tokens and sessions can authenticate.
+
+### Scoped API token
+
+- Format: `sqlaudit_pat_` followed by 32 random bytes base64url-encoded without padding (`auth.NewAPIToken`), with a random 16 lowercase hex id (`auth.NewTokenID`). Only the hex SHA-256 of the secret is stored (`auth.HashToken`, `api_tokens.token_hash`, migration `0047_console_security.sql`); the secret is returned only by create (`201`) and rotate (`200`) and is never listed or logged.
+- The `api_tokens` row holds `id`, `name`, `scope`, `token_hash`, `created_by`, `created_at`, optional `expires_at`, optional `revoked_at` and optional `last_used_at`. `scope` is `read` (principal role `viewer`) or `admin` (role `admin`). `expires_at` is optional; when set it must be a future RFC3339 time, and once reached the token is rejected with `401`. `last_used_at` is written at most once per minute (`sessionTouchEvery`).
+- Management endpoints are admin-only (viewer gets `403 forbidden`):
+  - `GET /api/auth/tokens` lists metadata only, newest `created_at` first (`id` desc as tie breaker); no secret or hash is returned.
+  - `POST /api/auth/tokens` creates a token from `{name, scope, expires_at?}`; `name` is trimmed and must be 1–100 characters, `scope` must be `read` or `admin`, and `expires_at` must be a future RFC3339 timestamp (omitted means no expiry). The response is `201` with the token metadata and the one-time `secret`; wrong `Content-Type` is `415`, invalid/malformed JSON is `400`.
+  - `POST /api/auth/tokens/{id}/rotate` replaces the stored hash and clears `last_used_at` while preserving name, scope, timestamps and expiry; the old secret stops working immediately. Unknown id is `404 token not found`; rotating a revoked token is `409 token is revoked`.
+  - `DELETE /api/auth/tokens/{id}` revokes the token (`revoked_at`, idempotent and keeping the first timestamp) and returns the metadata. Unknown id is `404 token not found`.
+- An API token principal has username and display name equal to the token `name`, role from its scope, method `api_token`, and `expires_at` equal to the token expiry (`null` in `/api/auth/me` when none). Revoked, expired, unknown or invalid-scope tokens answer `401 unauthorized`. Authentication order is admin token, then API token, then directory session.
 
 ### Session token
 
@@ -81,6 +101,7 @@ The presented token is compared as SHA-256 with `subtle.ConstantTimeCompare` (`r
 - `resolvePrincipal` loads the session by hash, rejects it when `!now.Before(expires_at)` (and deletes it), rejects any role other than `admin`/`viewer`, and updates `last_seen_at` at most once per minute (`sessionTouchEvery`).
 - Expiry is `session_hours` after login: `1`–`720` when set through the API (`validateLDAP`, `maxSessionHours = 24 * 30`), `8` hours (`defaultSessionHours`) when the stored value is unset or non-positive.
 - `controld` deletes expired sessions every 10 minutes (`sessionPurgeInterval`, `control-plane/cmd/controld/sessions.go`).
+- Admin session management: `GET /api/auth/sessions` (admin-only) lists `{id, username, display_name, role, created_at, expires_at, last_seen_at, current}` ordered by `created_at` desc then `token_hash` asc. `id` is the first 16 lowercase hex characters of SHA-256(token_hash) (`store.SessionID`); the full hash and token are never exposed. `current` is true only for the requesting LDAP session, never for an admin or API token. `DELETE /api/auth/sessions/{id}` (admin-only) deletes a session matching that derived id (exact match), answers `200 {"revoked":true}` and makes its next request `401`; unknown or malformed id is `404 session not found`. The admin token and API tokens are not sessions and are not listed or revocable here (revoke API tokens through `/api/auth/tokens/{id}`).
 
 ## Directory login (AD/LDAP)
 
@@ -158,6 +179,16 @@ Every route declares an `access` policy in `(*server).routes` (`control-plane/in
 
 `accessReadOnly` lets a viewer make only `GET` requests; a viewer's `POST`, `PUT`, `PATCH` or `DELETE` is answered `403`. `accessInstances` additionally hides agent bundles and installers from viewers. There is no per-instance or per-database authorization: a viewer can read every instance and every stored event.
 
+## Admin action audit trail
+
+The `admin_audit` table (migration `0047_console_security.sql`, read/written by `control-plane/internal/store/admin_audit.go`) records admin-privileged mutations. The middleware in `(*server).authenticate` wraps every request whose principal has role `admin` and whose method is `POST`, `PUT`, `PATCH` or `DELETE` under `/api/`, then inserts one row with the final response status:
+
+- `at` (UTC RFC3339), `actor`, `method`, `path` and `status`. `actor` is `token de administrador` for the admin token, the session display name (username when empty) for a directory session, and the token `name` for an admin-scoped API token (`actorName`).
+- `path` is the URL path only: query strings, headers, request bodies and secrets are never recorded. `GET` requests, public login (`POST /api/auth/login` is public and skips authentication) and requests rejected before the admin principal is accepted (for example a viewer's `403` or a `401`) are not recorded. Handler failures after authentication (for example `404` or `400`) are recorded with that status.
+- Recording is fail-open: an insert error is logged as a warning (`record admin audit failed`) and does not change the response.
+- Retention runs in the same 10-minute purge loop as expired sessions (`runSessionPurgeLoop`): entries older than 90 days (`AdminAuditRetention`) are deleted and only the newest 10,000 (`AdminAuditKeep`) are kept.
+- `GET /api/auth/audit?limit=&before_id=` (admin-only) returns `{"entries":[{id,at,actor,method,path,status}],"has_more":bool}` newest first (`id` desc). `limit` defaults to 100 and must be an integer 1–500; `before_id` must be a positive integer and returns only entries with a smaller id.
+
 ## Agent-side identity (gRPC mutual TLS)
 
 The gRPC ingest service (`control-plane/internal/ingest`) authenticates agents by certificate, not by a shared secret:
@@ -177,15 +208,17 @@ Certificate material is issued by the internal CA (`control-plane/internal/ca`):
 
 ## Secrets
 
-The admin token is an environment value or a `0600` file; session tokens exist in clear only on the client (sessionStorage or memory) and as SHA-256 at rest; the LDAP bind password is sealed with the master key. The complete inventory of secrets and their storage is in [data classification](data-classification.md); transport and exposure risks are in the [threat model](threat-model.md).
+The admin token is an environment value or a `0600` file; session tokens and scoped API token secrets exist in clear only on the client (sessionStorage or memory, and only at creation/rotation for API tokens) and as SHA-256 at rest; the LDAP bind password is sealed with the master key. Session management exposes only a 16-hex digest-derived id, and `admin_audit` stores no query string, body or secret. The complete inventory of secrets and their storage is in [data classification](data-classification.md); transport and exposure risks are in the [threat model](threat-model.md).
 
 ## Not implemented
 
 - No MFA, SSO/OIDC, or password policy: the directory owns the password.
 - No per-instance or per-database authorization; both roles see all data.
 - No expiry or rotation for the admin token, and no throttle on API requests other than login.
-- No session rotation or idle timeout: a session is valid until `expires_at`.
+- Scoped API tokens have optional expiry, rotation and revocation but only the two scopes (`read` maps to `viewer`, `admin` maps to `admin`); there is no finer permission model.
+- No session rotation or idle timeout: a session is valid until `expires_at` unless logged out or revoked by an admin; session listing/revocation exists, but sessions cannot be rotated.
 - No RBAC beyond the two fixed roles; groups map to exactly `admin`/`viewer`.
+- The admin audit trail is a local SQLite table, fail-open and only for admin mutations (no `GET`, failed viewer attempts or public login); no external tamper-evident audit sink or export exists.
 
 ## Open questions
 

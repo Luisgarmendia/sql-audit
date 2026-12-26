@@ -3,7 +3,7 @@ title: Control-plane HTTP API
 owner: TBD
 sources:
   - control-plane/internal/api/**
-verified: 9f718a2
+verified: 527a043
 status: current
 ---
 
@@ -15,9 +15,9 @@ the configuration rejects non-loopback listen addresses, and every request is
 Host-checked to defend against DNS rebinding (`control-plane/internal/api/doc.go:1`).
 
 All routes are registered in one place, `(*server).routes`
-(`control-plane/internal/api/handler.go:187`), and the mux and the policy table
+(`control-plane/internal/api/handler.go:304`), and the mux and the policy table
 are both built from that list, so no route exists without an access policy
-(`handler.go:223` `newMux`). This document is generated from that registration
+(`handler.go:388` `newMux`). This document is generated from that registration
 and the handlers behind it; nothing here is a promise the code does not make.
 
 ## Access model
@@ -25,55 +25,75 @@ and the handlers behind it; nothing here is a promise the code does not make.
 ### Credentials
 
 Every `/api` request except `/api/auth/login` must carry
-`Authorization: Bearer <token>` (`auth.go:79` `isAPIPath`, `auth.go:162`
-`bearerToken`). The token is one of two kinds:
+`Authorization: Bearer <token>` (`auth.go:86` `isAPIPath`, `auth.go:209`
+`bearerToken`). The token is one of three kinds, checked in this order: admin
+token, then scoped API token, then directory session.
 
 | Credential | How it is checked | Principal | Expiry |
 |---|---|---|---|
-| Admin token | SHA-256 compared in constant time with the configured token (`auth.go:126`) | username `admin`, display name `Administrator`, role `admin`, method `admin_token` | none |
-| Directory session | SHA-256 hash looked up in the session store (`auth.go:resolvePrincipal` `SessionByHash`) | the session's username, display name and role (`ldap` method) | the session's `expires_at` |
+| Admin token | SHA-256 compared in constant time with the configured token (`auth.go:140`) | username `admin`, display name `Administrator`, role `admin`, method `admin_token` | none |
+| Scoped API token | SHA-256 hash looked up in `api_tokens` (`auth.go:147` `APITokenByHash`) | token `name` as username and display name, role from scope (`read`→`viewer`, `admin`→`admin`), method `api_token` | token's `expires_at`, or none when unset |
+| Directory session | SHA-256 hash looked up in `auth_sessions` (`auth.go:180` `SessionByHash`) | the session's username, display name and role (`ldap` method) | the session's `expires_at` |
 
 The admin token is break-glass: it is not a session, so it cannot be logged out
-or listed. When no admin token is configured, only sessions can authenticate
-(`auth.go:83-84` comment). Expired sessions are deleted on access and rejected with
-401; a session whose role is neither `admin` nor `viewer` is rejected with 401
-(`auth.go:142-151`). `last_seen_at` is touched at most once per minute
-(`auth.go:152`, `sessionTouchEvery` in `auth.go:23`).
+or listed. When no admin token is configured, API tokens and sessions can still
+authenticate (`auth.go:90-91` comment). API tokens that are revoked, expired,
+unknown or carry an invalid scope are rejected with 401 (`auth.go:151-161`).
+Expired sessions are deleted on access and rejected with 401; a session whose
+role is neither `admin` nor `viewer` is rejected with 401
+(`auth.go:189-197`). `last_seen_at` and an API token's `last_used_at` are
+touched at most once per minute (`auth.go:163-167`, `auth.go:198-202`,
+`sessionTouchEvery` in `auth.go:24`).
+
+### Admin action audit trail
+
+Requests authenticated as role `admin` with method `POST`, `PUT`, `PATCH` or
+`DELETE` under `/api/` are recorded after the handler finishes
+(`auth.go:122-126`, `admin_security.go:363` `recordAdminAudit`). Each row in
+`admin_audit` stores `id`, `at` (UTC RFC3339), `actor` (`token de administrador`
+for the admin token, session display name/username, or API token name),
+`method`, URL `path` only and final HTTP `status`. Query strings, headers,
+bodies and secrets are never stored; `GET`, public login and requests rejected
+before an admin principal is accepted are not recorded. The insert is
+fail-open (failure only logs `record admin audit failed`). Retention deletes
+entries older than 90 days and keeps the newest 10,000 in the 10-minute purge
+loop (`runSessionPurgeLoop`).
 
 ### Route policies
 
-Each route declares one policy (`auth.go:47-61`):
+Each route declares one policy (`auth.go:49-68`):
 
 | Policy | Value | Who may call |
 |---|---|---|
-| `accessPublic` | `access{public: true}` (`auth.go:47`) | anyone, no token |
-| `accessAdmin` | `access{}` (`auth.go:48`) | admin only (zero value; viewer predicate nil) |
-| `accessReadOnly` | viewer only when `r.Method == GET` (`auth.go:49`) | viewer for GET, admin always |
-| `accessAnyRole` | viewer always (`auth.go:52`) | any authenticated role |
-| `accessInstances` | viewer only for GET on `/api/instances/{id}` or `/api/instances/{id}/scripts` (`auth.go:55-61`) | viewer for those two reads, admin always |
+| `accessPublic` | `access{public: true}` (`auth.go:50`) | anyone, no token |
+| `accessAdmin` | `access{}` (`auth.go:51`) | admin only (zero value; viewer predicate nil) |
+| `accessReadOnly` | viewer only when `r.Method == GET` (`auth.go:52`) | viewer for GET, admin always |
+| `accessAnyRole` | viewer always (`auth.go:55`) | any authenticated role |
+| `accessAgentSub` | viewer only for GET ending in `/orders` (`auth.go:57-59`) | viewer for that read, admin always |
+| `accessInstances` | viewer only for GET on `/api/instances/{id}` or `/api/instances/{id}/scripts` (`auth.go:62-68`) | viewer for those two reads, admin always |
 
 An `admin` principal is always allowed; a `viewer` is allowed only when the
-policy's viewer predicate accepts the request (`auth.go:110`). Because
+policy's viewer predicate accepts the request (`auth.go:117`). Because
 `accessReadOnly` keys on the HTTP method, every POST, PUT, PATCH and DELETE
 under a `read-only` pattern is admin-only even when the handler itself would
 accept the method for any role.
 
 ### Middleware and errors
 
-The chain is `withHSTS(requireAllowedHosts(authenticate(...)))` (`handler.go:175`).
+The chain is `withHSTS(requireAllowedHosts(authenticate(...)))` (`handler.go:289`).
 
 | Condition | Response |
 |---|---|
-| Host header is neither loopback nor in the configured allowlist | 403 `{"error":"host not allowed"}` (`handler.go:256`) |
-| Missing, malformed, unknown or expired credential | 401, `WWW-Authenticate: Bearer`, `{"error":"unauthorized"}` (`auth.go:106-107`) |
-| Authenticated but the role/policy denies the request | 403 `{"error":"forbidden"}` (`auth.go:111`) |
-| Session store failure while resolving a token | 500 `{"error":"internal server error"}` (`auth.go:103`) |
-| Request over TLS | adds `Strict-Transport-Security: max-age=31536000` (`handler.go:235` `withHSTS`) |
+| Host header is neither loopback nor in the configured allowlist | 403 `{"error":"host not allowed"}` (`handler.go:420-421`) |
+| Missing, malformed, unknown, expired or revoked credential (admin token, API token or session) | 401, `WWW-Authenticate: Bearer`, `{"error":"unauthorized"}` (`auth.go:112-114`) |
+| Authenticated but the role/policy denies the request | 403 `{"error":"forbidden"}` (`auth.go:117-119`) |
+| API token or session store failure while resolving a token | 500 `{"error":"internal server error"}` (`auth.go:109-110`) |
+| Request over TLS | adds `Strict-Transport-Security: max-age=31536000` (`handler.go:400` `withHSTS`) |
 
 If `mux.Handler` resolves a request to a pattern with no policy entry, the zero
 `access` value applies, which is admin-only; the code comments name mux
-redirects as such a case (`auth.go:92-94`). The static UI is not under `/api/`
-and therefore skips authentication entirely (`auth.go:88`).
+redirects as such a case (`auth.go:99-101`). The static UI is not under `/api/`
+and therefore skips authentication entirely (`auth.go:95`).
 
 ### Login throttling
 
@@ -81,7 +101,7 @@ and therefore skips authentication entirely (`auth.go:88`).
 (`login.go:98` `handleLogin`). A locked key gets 429 with a `Retry-After` header
 and `{"error":"too many failed login attempts; try again later"}`
 (`login.go:123-124`). Failed logins are padded to a timing floor
-(`defaultLoginFailureDelay`, 750 ms in `handler.go:89`). The throttle limits
+(`defaultLoginFailureDelay`, 750 ms in `handler.go:143`). The throttle limits
 and windows live in the `control-plane/internal/auth` package
 (`auth.NewThrottle`, `auth.ThrottleIPMaxFailures`) and are not restated here.
 
@@ -95,10 +115,17 @@ in the row.
 
 | Method | Path | Access | Handler |
 |---|---|---|---|
-| POST | `/api/auth/login` | public | `handler.go:189` → `login.go:98` `handleLogin` |
-| GET | `/api/auth/me` | any role | `handler.go:190` → `login.go:195` `handleMe` |
-| POST | `/api/auth/logout` | any role | `handler.go:191` → `login.go:207` `handleLogout` |
-| GET | `/api/session` | read-only | `handler.go:192` → `auth.go:169` `handleSession` |
+| POST | `/api/auth/login` | public | `handler.go:306` → `login.go:98` `handleLogin` |
+| GET | `/api/auth/me` | any role | `handler.go:307` → `login.go:195` `handleMe` |
+| POST | `/api/auth/logout` | any role | `handler.go:308` → `login.go:207` `handleLogout` |
+| GET | `/api/auth/tokens` | admin | `handler.go:309` → `admin_security.go:81` `handleAPITokens` |
+| POST | `/api/auth/tokens` | admin | `handler.go:309` → `admin_security.go:81` `handleAPITokens` → `admin_security.go:101` `createAPIToken` |
+| POST | `/api/auth/tokens/{id}/rotate` | admin | `handler.go:310` → `admin_security.go:151` `handleAPITokenSub` → `admin_security.go:176` `rotateAPIToken` |
+| DELETE | `/api/auth/tokens/{id}` | admin | `handler.go:310` → `admin_security.go:151` `handleAPITokenSub` → `admin_security.go:197` `revokeAPIToken` |
+| GET | `/api/auth/sessions` | admin | `handler.go:311` → `admin_security.go:225` `handleSessions` |
+| DELETE | `/api/auth/sessions/{id}` | admin | `handler.go:312` → `admin_security.go:259` `handleSessionSub` |
+| GET | `/api/auth/audit` | admin | `handler.go:313` → `admin_security.go:295` `handleAdminAudit` |
+| GET | `/api/session` | read-only | `handler.go:314` → `auth.go:216` `handleSession` |
 
 - **Login.** The directory must be enabled, otherwise 503
   `{"error":"directory login is not configured"}` (`login.go:105`). The body is
@@ -111,17 +138,57 @@ in the row.
   the stored directory `session_hours`, defaulting to 8
   (`defaultSessionHours`, `login.go:17`).
 - **Me.** Returns `{"user", "expires_at", "method"}` (`meResponse`);
-  `expires_at` is `null` for the admin token and `method` is `ldap` or
-  `admin_token`.
-- **Logout.** Deletes the caller's session when the caller is a session and
-  returns `{"ok": true}`; for the admin token it only returns `{"ok": true}`
-  (`login.go:207-225`).
+  `expires_at` is `null` for the admin token (and for an API token without
+  expiry), the token expiry for an expiring API token, or the session expiry;
+  `method` is `ldap`, `admin_token` or `api_token`.
+- **Logout.** Deletes the caller's session when the caller is a directory
+  session and returns `{"ok": true}`; for the admin token and an API token it
+  only returns `{"ok": true}` (API tokens are revoked through
+  `/api/auth/tokens/{id}`, not logout) (`login.go:207-225`).
 - **Session probe.** `GET /api/session` returns `{"ok": true}`; it exists so the
-  UI can validate a candidate token (`auth.go:169`).
+  UI can validate a candidate token (`auth.go:216`).
+- **API tokens.** `GET /api/auth/tokens` (`admin_security.go:81`) returns
+  `{"tokens":[{id, name, scope, created_at, expires_at, revoked_at, last_used_at}]}`
+  newest `created_at` first (`id` desc tie-break), metadata only: no secret,
+  secret hash or `created_by` is returned. `id` is 16 lowercase hex characters.
+  `POST /api/auth/tokens` (`admin_security.go:101`) takes
+  `{name, scope, expires_at?}` as strict `application/json`: wrong content type
+  is 415 `{"error":"content type must be application/json"}`, malformed or
+  unknown-field JSON is 400 `{"error":"invalid JSON body"}`, a body over the
+  64 KiB cap is 413 `request body too large`. Validation errors are 400:
+  `name is required` (after trimming), `name must be at most 100 characters`
+  (runes), `scope must be read or admin`, and
+  `expires_at must be a future RFC3339 timestamp` (when provided; absent means
+  no expiry). Success is 201 `{"token":{...},"secret":"sqlaudit_pat_..."}`;
+  the secret is returned only here and on rotate and only its SHA-256 is
+  stored. `POST /api/auth/tokens/{id}/rotate` (`admin_security.go:176`) takes no
+  body, returns 200 `{"token":{...},"secret":"..."}` (new secret, metadata
+  preserved, `last_used_at` cleared, old secret immediately rejected), 404
+  `{"error":"token not found"}` or 409 `{"error":"token is revoked"}`.
+  `DELETE /api/auth/tokens/{id}` (`admin_security.go:197`) revokes idempotently
+  and returns 200 `{"token":{...}}` with the token metadata; unknown id is 404
+  `{"error":"token not found"}`.
+- **Sessions.** `GET /api/auth/sessions` (`admin_security.go:225`) returns
+  `{"sessions":[{id, username, display_name, role, created_at, expires_at, last_seen_at, current}]}`
+  ordered `created_at` desc then `token_hash` asc. `id` is the first 16 lowercase
+  hex characters of SHA-256(token_hash), never the token or full hash; `current`
+  is true only for the requesting LDAP session. `DELETE /api/auth/sessions/{id}`
+  (`admin_security.go:259`) deletes the exactly matching session and returns 200
+  `{"revoked":true}`; unknown or malformed id is 404
+  `{"error":"session not found"}`. The admin token and API tokens cannot be
+  listed or revoked here.
+- **Admin audit list.** `GET /api/auth/audit?limit=&before_id=`
+  (`admin_security.go:295`) returns
+  `{"entries":[{id, at, actor, method, path, status}], "has_more": bool}`
+  newest first (`id` desc). `limit` defaults to 100 and must be an integer 1–500
+  (otherwise 400 `limit must be an integer between 1 and 500`); `before_id` must
+  be a positive integer (otherwise 400 `before_id must be a positive integer`)
+  and returns older entries. See the admin action audit trail semantics above;
+  entries contain no query string, body or secret.
 
-All four handlers enforce their own method and answer 405 with an `Allow`
-header when it is wrong (`requireGET`, `handler.go:294`; `methodNotAllowed`,
-`alarms.go:184`).
+All these handlers enforce their own method and answer 405 with an `Allow`
+header when it is wrong (`requireGET`, `handler.go:459`; `methodNotAllowed`,
+`alarms.go:299`).
 
 ### Events
 

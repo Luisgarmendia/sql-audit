@@ -11,6 +11,9 @@ sources:
   - control-plane/internal/store/certificates.go
   - control-plane/internal/store/renewal.go
   - control-plane/internal/store/sessions.go
+  - control-plane/internal/store/api_tokens.go
+  - control-plane/internal/store/admin_audit.go
+  - control-plane/internal/store/migrations/0047_console_security.sql
   - control-plane/internal/rules/notify.go
   - control-plane/cmd/controld/**
   - agent/crates/agent-core/src/client.rs
@@ -18,7 +21,7 @@ sources:
   - agent/crates/agent-core/src/sqlserver.rs
   - agent/crates/agent-bin/src/config.rs
   - proto/audit/v1/audit.proto
-verified: 1769dc3
+verified: 527a043
 status: current
 ---
 
@@ -31,7 +34,8 @@ Scope: the `controld` control plane and the Rust agent, as implemented in this r
 - Agent certificate identities and the internal CA that issues them.
 - The master key and everything sealed with it (CA key, SQL passwords, LDAP/SMTP passwords).
 - Audit events, including statement text.
-- Operator sessions and the admin token.
+- Operator sessions, scoped API tokens and the admin token.
+- The admin action audit trail.
 - Backup archives, which contain the database, the CA key and the master key.
 
 ## Trust boundaries and entry points
@@ -99,7 +103,8 @@ S Spoofing · T Tampering · R Repudiation · I Information disclosure · D Deni
 | Agent → gRPC | R | Disputed event origin | Server logs identity, accepted/duplicates/rejected; registry records issued serials | Log retention is TBD (owner: operator) |
 | Agent → gRPC | I | Events read on the wire | TLS 1.3 minimum | None observed |
 | Agent → gRPC | D | Oversized streams | 4 MiB gRPC receive limit (`grpcMaxRecvMsgSize`); inventory caps 50,000 tables / 2,000,000 columns; keepalive parameters | No per-agent request rate limit |
-| Client → HTTP API | S | Stolen or guessed bearer token | Admin token compared in constant time; sessions stored as SHA-256; expired sessions rejected | No MFA, no token binding; a stolen token works until expiry |
+| Client → HTTP API | S | Stolen or guessed bearer token | Admin token compared in constant time; API tokens and sessions stored as SHA-256 hashes; revoked/expired API tokens and expired sessions rejected; admin can list and revoke active sessions | No MFA, no token binding; a stolen token works until expiry or revocation; API token expiry is optional; session revocation is a manual admin action |
+| Client → HTTP API | R | Admin mutation disputed or repudiated | `admin_audit` records `at`, `actor`, `method`, URL `path` and final `status` for admin-role mutations; query strings, bodies and secrets are excluded; admin-only `GET /api/auth/audit` | Local SQLite table, fail-open and admin mutations only (`GET`, public login and failed viewer attempts not recorded); no external tamper-evident sink |
 | Client → HTTP API | S, D | Password guessing | `auth.Throttle`: 5 failures per user, 20 per IP, 5 → 30 min lockout, `429` + `Retry-After`; 750 ms failure floor | The throttle is an in-memory map (`auth.Throttle`), so lockout is per process and not shared across nodes |
 | Client → HTTP API | E | Viewer performs an admin action | Per-route `access` policy, viewer `403 forbidden`; unknown patterns are admin-only | No per-instance authorization |
 | Client → HTTP API | T | Malformed or cross-site request body | Strict JSON decode with unknown-field rejection; 64 KiB body cap; `application/json` required so a cross-site form cannot post | None observed |
@@ -130,6 +135,8 @@ S Spoofing · T Tampering · R Repudiation · I Information disclosure · D Deni
 - **TLS configuration.** gRPC ingest TLS 1.3; HTTP API TLS 1.2+; LDAP TLS 1.2+; SMTP TLS 1.2+.
 - **Loopback-first deployment.** The HTTP API binds to loopback unless an operator configures otherwise, and a non-loopback bind without TLS is refused.
 - **Encrypted backup and sealed secrets.** Backup archives are passphrase-encrypted; CA key, SQL, LDAP and SMTP passwords are sealed with the master key.
+- **Scoped API tokens and session management.** API token secrets (`sqlaudit_pat_…`) are stored only as SHA-256 (`api_tokens.token_hash`), returned only on create/rotate, have a `read` or `admin` scope, optional expiry, rotation and idempotent revocation; admins can list active directory sessions (derived 16-hex public id) and revoke them. The admin token and API tokens are not sessions and cannot be listed or revoked through `/api/auth/sessions`.
+- **Admin action audit trail.** Every admin-role `POST`/`PUT`/`PATCH`/`DELETE` under `/api/` inserts `at`, actor, method, URL path and status into `admin_audit` (fail-open, no query/body/secrets), readable by admins only, pruned to 90 days and the newest 10,000 entries.
 
 ## Unproven mitigations and gaps
 
@@ -142,6 +149,8 @@ These are marked TBD rather than assumed:
 - SQL Server certificate trust: `SQL_TRUST_CERT` disables validation. `TBD (owner: operator)`.
 - Windows ACL of the data directory under the service account: not expressed in code. `TBD (owner: deployment)`.
 - Log retention and off-host log integrity: not enforced in code. `TBD (owner: operator)`.
+- Admin audit trail tamper resistance: local SQLite table, fail-open, admin mutations only; no off-host sink or export. `TBD (owner: security maintainer)`.
+- API token lifecycle policy: expiry is optional and scopes are only `read`/`admin`; operators must issue short expiries and rotate/revoke manually. `TBD (owner: operator)`.
 - Key/CA rotation and HSM-backed CA key: no procedure in code. `TBD (owner: security maintainer)`.
 
 ## Open questions

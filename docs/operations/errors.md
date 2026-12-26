@@ -48,9 +48,9 @@ Every `/api` request passes `requireAllowedHosts` and then `authenticate`
 | HTTP | Message | Extra headers | Raised in | When |
 |---|---|---|---|---|
 | 403 | `host not allowed` | - | `control-plane/internal/api/handler.go:requireAllowedHosts` | `Host` is neither a loopback host nor listed in `--http-hosts` |
-| 401 | `unauthorized` | `WWW-Authenticate: Bearer` | `control-plane/internal/api/auth.go:authenticate` | missing or malformed `Authorization: Bearer`, unknown session, expired session, session role other than admin/viewer, or no admin token configured and no session |
+| 401 | `unauthorized` | `WWW-Authenticate: Bearer` | `control-plane/internal/api/auth.go:authenticate` | missing or malformed `Authorization: Bearer`, unknown/expired/revoked API token, unknown session, expired session, session role other than admin/viewer, or no admin token configured and no API token/session |
 | 403 | `forbidden` | - | `control-plane/internal/api/auth.go:authenticate` | the authenticated role may not call the route (see the policy table in `control-plane/internal/api/handler.go:routes`) |
-| 500 | `internal server error` | - | `control-plane/internal/api/auth.go:authenticate` (`resolvePrincipal` returned 500) | loading the session from the store fails |
+| 500 | `internal server error` | - | `control-plane/internal/api/auth.go:authenticate` (`resolvePrincipal` returned 500) | loading an API token or session from the store fails |
 | 404 | `not found` | - | `control-plane/internal/api/handler.go:handleNotFound` | unknown `/api/...` path, `/api`, or `GET /api/events/` without an id |
 | 405 | `method not allowed` | `Allow` | `control-plane/internal/api/handler.go:requireGET`, `control-plane/internal/api/alarms.go:methodNotAllowed` | wrong HTTP method for the route |
 
@@ -201,7 +201,7 @@ sealed URL cannot be opened. Details are in the controld log (`notify failed`,
 | 403 | `user is not in an allowed group` | - | user matched no admin/viewer group | `control-plane/internal/api/login.go:handleLogin` |
 | 502 | `directory unavailable` | - | directory bind/search failed or returned an unknown role | `control-plane/internal/api/login.go:handleLogin` |
 | 401 | `unauthorized` | - | `/api/auth/me` or `/api/auth/logout` without a principal | `control-plane/internal/api/login.go` |
-| 500 | `internal server error` | - | session token generation, session creation or deletion failed | `control-plane/internal/api/login.go` |
+| 500 | `internal server error` | - | session/API token generation, creation, rotation, revocation or deletion failed | `control-plane/internal/api/login.go`, `control-plane/internal/api/admin_security.go` |
 
 Failed and locked logins are logged as `login failed`, `login rejected` or `login lockout`
 with `event`, `username`, `client_ip` and `reason` attributes
