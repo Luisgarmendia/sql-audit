@@ -14,3 +14,5 @@
 ## Log
 - L1 User report verbatim (S1); diagnosis S2; requirements S3-S4 and tasks T1-T3.
 - L2 T1 web done f482a56 + bundle 3b7c085 (505 web tests); T2 desktop done cb? latest commit (lib 393, bin 403); notes/bump/publish pending.
+
+- L3 v0.1.68 published: commits deda81d (spec), f482a56 + 3b7c085 (web fix + bundle), 3cd3194 (desktop fix), c0900ec (tracking), fd4679d/d113993/b4953e5 (notes/bump/docs); ci-linux green on b4953e5; tag v0.1.68; Release success 12m34s; gh release v0.1.68 9 assets verified.
