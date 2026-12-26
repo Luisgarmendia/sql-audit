@@ -15,10 +15,11 @@ prost = "0.13"
 prost-types = "0.13"
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring", "pem"] }
 ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "1"
-tiberius = { version = "0.12", default-features = false, features = ["rustls", "tds73", "chrono"] }
+tiberius = { version = "0.13", default-features = false, features = ["rustls", "tds73", "chrono"] }
 tokio = { version = "1", features = ["rt", "time", "sync", "macros", "fs", "net", "io-util"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 tokio-stream = "0.1"
@@ -29,7 +30,7 @@ x509-parser = "0.18"
 
 # Windows integrated authentication (SQL_AUTH=windows).
 [target.'cfg(windows)'.dependencies]
-tiberius = { version = "0.12", default-features = false, features = ["winauth"] }
+tiberius = { version = "0.13", default-features = false, features = ["winauth"] }
 
 [dev-dependencies]
 tempfile = "3"

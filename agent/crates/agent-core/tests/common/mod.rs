@@ -111,6 +111,8 @@ impl Pki {
 
     /// mTLS server settings: this CA's server cert, client certs must chain to this CA.
     pub fn server_tls(&self) -> ServerTlsConfig {
+        // tonic enables rustls/ring, tiberius enables rustls/aws_lc_rs: set one process default.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let (cert, key) = self.issue(
             &["localhost", "127.0.0.1"],
             ExtendedKeyUsagePurpose::ServerAuth,

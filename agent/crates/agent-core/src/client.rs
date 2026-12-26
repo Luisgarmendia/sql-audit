@@ -258,6 +258,8 @@ async fn read_file(path: &Path) -> Result<Vec<u8>, ClientError> {
 }
 
 pub(crate) async fn open_channel(endpoint: &str, tls: &TlsConfig) -> Result<Channel, ClientError> {
+    // tonic enables rustls/ring, tiberius enables rustls/aws_lc_rs: set one process default.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let tls = tls.load().await?;
     Ok(Endpoint::from_shared(endpoint.to_string())?
         .tls_config(tls)?
