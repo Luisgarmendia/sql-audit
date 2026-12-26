@@ -13,6 +13,7 @@ pub mod certificates;
 pub mod certificates_view;
 pub mod channels_model;
 pub mod channels_view;
+pub mod evidence;
 pub mod format;
 pub mod handoff;
 pub mod health_detail;
@@ -65,6 +66,11 @@ pub static TABLES: &[Table] = &[
         name: "maintenance",
         es: maintenance::ES,
         en: maintenance::EN,
+    },
+    Table {
+        name: "evidence",
+        es: evidence::ES,
+        en: evidence::EN,
     },
     Table {
         name: "main",

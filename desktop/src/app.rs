@@ -41,6 +41,7 @@ mod auth_view;
 mod certificates_view;
 mod channels_model;
 mod channels_view;
+mod evidence_model;
 mod health_detail;
 mod health_view;
 mod incident_view;
@@ -1798,6 +1799,13 @@ enum PendingSave {
     ReportExport {
         path: String,
     },
+    Evidence {
+        bytes: Vec<u8>,
+        generation: u64,
+    },
+    IncidentEvidence {
+        bytes: Vec<u8>,
+    },
 }
 
 impl View {
@@ -2293,6 +2301,7 @@ pub struct ControlPlane {
     noise: noise_view::NoiseState,
     logs: logs_view::LogsState,
     reports: reports_view::ReportsState,
+    evidence: evidence_model::EvidenceState,
     integrity: integrity_view::IntegrityState,
     tables: tables_view::TablesState,
     scripts: Option<scripts_view::ScriptsState>,
@@ -2416,6 +2425,7 @@ impl ControlPlane {
             noise: noise_view::NoiseState::new(),
             logs: logs_view::LogsState::new(),
             reports: reports_view::ReportsState::new(),
+            evidence: evidence_model::EvidenceState::default(),
             integrity: integrity_view::IntegrityState::new(),
             tables: tables_view::TablesState::new(),
             scripts: None,
@@ -3792,6 +3802,10 @@ impl ControlPlane {
     }
 
     fn escape(&mut self, cx: &mut Context<Self>) {
+        if self.evidence.is_open() {
+            self.close_evidence(cx);
+            return;
+        }
         if std::mem::take(&mut self.account_menu_open) {
             cx.notify();
             return;
@@ -3874,6 +3888,7 @@ impl ControlPlane {
             self.revoke_form = None;
             self.certificate_panel = None;
             self.remote_panel = None;
+            self.evidence.close();
             self.retention_focused = false;
             self.backup_form = None;
             if previous == View::Agents {
@@ -4567,6 +4582,10 @@ impl ControlPlane {
             self.login_key(event, cx);
             return;
         }
+        if self.evidence.is_open() && self.evidence.focused {
+            self.evidence_key(event, cx);
+            return;
+        }
         if self.view == View::Logs && self.logs_key(event, cx) {
             return;
         }
@@ -4829,6 +4848,7 @@ impl ControlPlane {
                 self.open_remote_selected(Some(remote_view::RemoteAction::ReadInventory), cx)
             }
             "l" if self.view == View::Audit => self.open_timeline(cx),
+            "v" if self.view == View::Audit => self.open_evidence(cx),
             "j" | "down" => self.move_selection(1, cx),
             "k" | "up" => self.move_selection(-1, cx),
             "enter" => self.activate_selection(cx),
@@ -5639,6 +5659,9 @@ impl ControlPlane {
                         if matches!(pending, PendingSave::PlatformInstaller { .. }) {
                             this.installer_save.cancelled();
                         }
+                        if let PendingSave::Evidence { generation, .. } = &pending {
+                            this.evidence.cancel_download(*generation);
+                        }
                     }
                     Ok(Err(err)) => {
                         if matches!(pending, PendingSave::Backup) {
@@ -5650,14 +5673,26 @@ impl ControlPlane {
                                 &[("error", &err.to_string())],
                             ));
                         }
-                        this.set_notice(
-                            i18n::t_fmt(
-                                "app.save_dialog.open_error",
-                                &[("error", &err.to_string())],
-                            ),
-                            theme().danger,
-                            cx,
+                        let open_error = i18n::t_fmt(
+                            "app.save_dialog.open_error",
+                            &[("error", &err.to_string())],
                         );
+                        match &pending {
+                            PendingSave::Evidence { generation, .. } => {
+                                this.evidence.fail_download(*generation, &open_error);
+                            }
+                            PendingSave::IncidentEvidence { .. } => {
+                                this.set_notice(
+                                    format!(
+                                        "{}: {open_error}",
+                                        i18n::t("evidence.incident_failed")
+                                    ),
+                                    theme().danger,
+                                    cx,
+                                );
+                            }
+                            _ => this.set_notice(open_error, theme().danger, cx),
+                        }
                     }
                 }
                 cx.notify();
@@ -5702,7 +5737,39 @@ impl ControlPlane {
             PendingSave::ReportExport { path: report_path } => {
                 self.start_report_export(report_path, path, cx);
             }
+            PendingSave::Evidence { bytes, generation } => {
+                self.start_evidence_save(bytes, generation, path, cx);
+            }
+            PendingSave::IncidentEvidence { bytes } => {
+                self.start_incident_evidence_save(bytes, path, cx);
+            }
         }
+    }
+
+    fn start_evidence_save(
+        &mut self,
+        bytes: Vec<u8>,
+        generation: u64,
+        path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { api::save_to_path(&path, &bytes) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(saved) => {
+                        let file = evidence_model::saved_filename(&saved);
+                        this.evidence.finish_download(generation, &file);
+                    }
+                    Err(message) => this.evidence.fail_download(generation, &message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn start_agent_download(
@@ -7037,6 +7104,326 @@ impl ControlPlane {
         tab.into_any_element()
     }
 
+    /// Opens (or focuses) the signed-evidence dialog of the Audit view.
+    pub(super) fn open_evidence(&mut self, cx: &mut Context<Self>) {
+        if self.view != View::Audit {
+            return;
+        }
+        self.dropdown.close();
+        self.search_focused = false;
+        self.label_focused = false;
+        self.statement_focused = false;
+        if self.evidence.is_open() {
+            self.evidence.focus();
+        } else {
+            self.evidence.open(&self.filters, Utc::now());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_evidence(&mut self, cx: &mut Context<Self>) {
+        if self.evidence.is_open() {
+            self.evidence.close();
+            cx.notify();
+        }
+    }
+
+    fn evidence_click_field(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.evidence.set_active(index);
+        self.dropdown.close();
+        cx.notify();
+    }
+
+    fn evidence_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let (primary, alt) = key_modifiers(&event.keystroke);
+        if event.is_held && !matches!(key, "up" | "down" | "tab") {
+            return;
+        }
+        if primary || alt {
+            return;
+        }
+        match key {
+            "escape" => self.close_evidence(cx),
+            "tab" => {
+                self.evidence.move_field(event.keystroke.modifiers.shift);
+                cx.notify();
+            }
+            "up" | "down" => {
+                self.evidence.move_field(key == "up");
+                cx.notify();
+            }
+            "enter" if !event.is_held => self.submit_evidence(cx),
+            _ => {}
+        }
+    }
+
+    fn submit_evidence(&mut self, cx: &mut Context<Self>) {
+        if !self.evidence.is_open() || self.evidence.is_busy() {
+            return;
+        }
+        let (from, to) = match evidence_model::range_from_inputs(
+            &self.evidence.from_local,
+            &self.evidence.to_local,
+        ) {
+            Ok(range) => range,
+            Err(key) => {
+                self.evidence.error = Some(i18n::t(key).to_string());
+                cx.notify();
+                return;
+            }
+        };
+        if self.save_dialog_open {
+            return;
+        }
+        let Some(generation) = self.evidence.begin_download() else {
+            return;
+        };
+        let Some(token) = self.token.clone() else {
+            self.evidence
+                .fail_download(generation, api::unauthorized_message());
+            cx.notify();
+            return;
+        };
+        let path = api::evidence_range_path(&self.filters, &from, &to);
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { api::fetch_evidence(&api_base, &token, &tls, &path) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(download) => {
+                        if !this.evidence.is_current(generation) {
+                            return;
+                        }
+                        if this.save_dialog_open {
+                            this.evidence.fail_download(
+                                generation,
+                                i18n::t("app.save_dialog.already_open"),
+                            );
+                        } else {
+                            this.open_save_chooser(
+                                download.filename,
+                                PendingSave::Evidence {
+                                    bytes: download.bytes,
+                                    generation,
+                                },
+                                cx,
+                            );
+                        }
+                    }
+                    Err(message) if message == api::unauthorized_message() => {
+                        this.evidence.close();
+                        this.on_unauthorized();
+                    }
+                    Err(message) => this.evidence.fail_download(generation, &message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_evidence_panel(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let state = &self.evidence;
+        let busy = state.is_busy();
+        let zone = format::zone_label();
+        let context = filters_summary_text(&self.filters);
+        let mut panel = div()
+            .id("evidence-panel")
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .p(px(10.0))
+            .mb(px(6.0))
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(theme().line2))
+            .bg(rgb(theme().bg2))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme().accent))
+                            .child(i18n::t("evidence.title")),
+                    )
+                    .child(
+                        action_button("evidence-close", i18n::t("evidence.close"), theme().muted)
+                            .on_click(cx.listener(|this, _, _, cx| this.close_evidence(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().muted))
+                    .whitespace_normal()
+                    .child(i18n::t("evidence.desc")),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().muted))
+                    .whitespace_normal()
+                    .child(i18n::t("evidence.filtersNote")),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().faint))
+                    .whitespace_normal()
+                    .child(i18n::t_fmt(
+                        "evidence.filtersContext",
+                        &[("filters", &context)],
+                    )),
+            );
+        if let Some(error) = &state.error {
+            panel = panel.child(
+                div()
+                    .p(px(6.0))
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(theme().danger))
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme().danger))
+                    .whitespace_normal()
+                    .child(error.clone()),
+            );
+        }
+        if let Some(notice) = &state.notice {
+            panel = panel.child(
+                div()
+                    .p(px(6.0))
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(theme().success))
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme().success))
+                    .whitespace_normal()
+                    .child(notice.clone()),
+            );
+        }
+        let from_active = state.focused && state.active == evidence_model::FROM_FIELD;
+        let to_active = state.focused && state.active == evidence_model::TO_FIELD;
+        panel
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_end()
+                    .gap(px(12.0))
+                    .child(self.evidence_text_input(
+                        evidence_model::FROM_FIELD,
+                        i18n::t("evidence.from"),
+                        from_active,
+                        cx,
+                    ))
+                    .child(self.evidence_text_input(
+                        evidence_model::TO_FIELD,
+                        i18n::t("evidence.to"),
+                        to_active,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(rgb(theme().faint))
+                    .child(i18n::t_fmt("evidence.zoneNote", &[("zone", &zone)])),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        gated_button(
+                            !busy,
+                            "evidence-download",
+                            if busy {
+                                i18n::t("evidence.downloading")
+                            } else {
+                                i18n::t("evidence.download")
+                            },
+                            theme().accent,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.submit_evidence(cx))),
+                    )
+                    .child(
+                        action_button("evidence-cancel", i18n::t("evidence.cancel"), theme().muted)
+                            .on_click(cx.listener(|this, _, _, cx| this.close_evidence(cx))),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(10.0))
+                            .text_color(rgb(theme().faint))
+                            .child(i18n::t("evidence.key_hints")),
+                    ),
+            )
+    }
+
+    fn evidence_text_input(
+        &self,
+        index: usize,
+        label: &'static str,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().muted))
+                    .child(label.to_string()),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("evidence-field-{index}")))
+                    .flex()
+                    .items_center()
+                    .h(px(28.0))
+                    .w(px(210.0))
+                    .px(px(8.0))
+                    .border_1()
+                    .border_color(rgb(if active {
+                        theme().sel_bar
+                    } else {
+                        theme().line2
+                    }))
+                    .rounded_sm()
+                    .bg(rgb(if active {
+                        theme().selection
+                    } else {
+                        theme().bg3
+                    }))
+                    .cursor_text()
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme().text))
+                    .child(self.text_field(
+                        FieldId::Evidence(index),
+                        i18n::t("evidence.datetimePlaceholder"),
+                        cx,
+                    ))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&this.focus_handle, cx);
+                        this.evidence_click_field(index, cx);
+                    })),
+            )
+    }
+
     fn render_audit(&self, snapshot: &Snapshot, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
         let overview = &snapshot.overview;
         let events = &snapshot.events;
@@ -7124,6 +7511,17 @@ impl ControlPlane {
                     .flex()
                     .items_center()
                     .gap(px(6.0))
+                    .child(
+                        action_button(
+                            "audit-evidence",
+                            i18n::t("evidence.action_shortcut"),
+                            theme().text,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            window.focus(&this.focus_handle, cx);
+                            this.open_evidence(cx);
+                        })),
+                    )
                     .child(
                         action_button("audit-timeline", i18n::t("app.audit.timeline"), theme().text)
                             .on_click(cx.listener(|this, _, _, cx| this.open_timeline(cx))),
@@ -7474,7 +7872,7 @@ impl ControlPlane {
             scroll = scroll.children(rows);
         }
 
-        div()
+        let mut content = div()
             .flex()
             .flex_col()
             .flex_1()
@@ -7486,7 +7884,11 @@ impl ControlPlane {
             })
             .child(filter_row)
             .child(label_note)
-            .child(tabs_row)
+            .child(tabs_row);
+        if self.evidence.is_open() {
+            content = content.child(self.render_evidence_panel(cx));
+        }
+        content
             .child(list_head)
             .child(table_head)
             .child(scroll)
@@ -8978,6 +9380,9 @@ impl ControlPlane {
     }
 
     fn key_hints(&self) -> &'static str {
+        if self.evidence.is_open() {
+            return i18n::t("evidence.key_hints");
+        }
         if self.revoke_form.is_some() {
             return i18n::t("app.hint.revoke");
         }
@@ -9274,6 +9679,10 @@ impl Render for ControlPlane {
                     }
                     if this.zone.focused {
                         this.zone.focused = false;
+                        cx.notify();
+                    }
+                    if this.evidence.focused {
+                        this.evidence.focused = false;
                         cx.notify();
                     }
                     if this.smtp.focused

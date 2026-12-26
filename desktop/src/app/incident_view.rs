@@ -684,6 +684,105 @@ impl ControlPlane {
         .detach();
     }
 
+    /// Downloads the signed evidence ZIP of this incident through the save
+    /// dialog.
+    pub(super) fn download_incident_evidence(&mut self, cx: &mut Context<Self>) {
+        if !self.incident_panel_open() {
+            return;
+        }
+        let Some(id) = self.incident_panel.as_ref().map(|panel| panel.id.clone()) else {
+            return;
+        };
+        let Some(token) = self.token.clone() else {
+            self.set_notice(api::unauthorized_message(), theme().danger, cx);
+            return;
+        };
+        let path = api::evidence_incident_path(&id);
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { api::fetch_evidence(&api_base, &token, &tls, &path) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(download) => {
+                        if !this
+                            .incident_panel
+                            .as_ref()
+                            .is_some_and(|panel| panel.id == id)
+                        {
+                            return;
+                        }
+                        if this.save_dialog_open {
+                            this.set_notice(
+                                format!(
+                                    "{}: {}",
+                                    i18n::t("evidence.incident_failed"),
+                                    i18n::t("app.save_dialog.already_open")
+                                ),
+                                theme().danger,
+                                cx,
+                            );
+                        } else {
+                            this.open_save_chooser(
+                                download.filename,
+                                PendingSave::IncidentEvidence {
+                                    bytes: download.bytes,
+                                },
+                                cx,
+                            );
+                        }
+                    }
+                    Err(message) if message == api::unauthorized_message() => {
+                        this.on_unauthorized();
+                    }
+                    Err(message) => this.set_notice(
+                        format!("{}: {message}", i18n::t("evidence.incident_failed")),
+                        theme().danger,
+                        cx,
+                    ),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn start_incident_evidence_save(
+        &mut self,
+        bytes: Vec<u8>,
+        path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { api::save_to_path(&path, &bytes) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(saved) => {
+                        let file = super::evidence_model::saved_filename(&saved);
+                        this.set_notice(
+                            i18n::t_fmt("evidence.done", &[("file", &file)]),
+                            theme().success,
+                            cx,
+                        );
+                    }
+                    Err(message) => this.set_notice(
+                        format!("{}: {message}", i18n::t("evidence.incident_failed")),
+                        theme().danger,
+                        cx,
+                    ),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     // ---- notes -------------------------------------------------------------
 
     pub(super) fn clear_incident_note_error(&mut self) {
@@ -1079,6 +1178,14 @@ impl ControlPlane {
                 theme().text,
             )
             .on_click(cx.listener(|this, _, _, cx| this.export_incident_events(cx))),
+        )
+        .child(
+            action_button(
+                "incident-evidence",
+                i18n::t("evidence.incident_action"),
+                theme().text,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.download_incident_evidence(cx))),
         )
         .child(
             action_button(

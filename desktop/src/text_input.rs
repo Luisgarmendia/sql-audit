@@ -62,6 +62,8 @@ pub enum FieldId {
     NoiseValueFilter,
     /// Alarms maintenance-window form: start, end or note.
     Maintenance(usize),
+    /// Audit signed-evidence dialog: from or to datetime-local bound.
+    Evidence(usize),
 }
 
 /// What [`TextField`] needs to draw a field. Offsets are into `shown`, which

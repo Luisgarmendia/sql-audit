@@ -5517,6 +5517,74 @@ pub fn fetch_backup(
     })
 }
 
+// ---- signed evidence downloads (S2c) ------------------------------------
+
+pub const EVIDENCE_PATH: &str = "/api/evidence";
+pub const EVIDENCE_DEFAULT_FILENAME: &str = "evidence.zip";
+
+/// `GET /api/evidence?incident_id=<id>`.
+pub fn evidence_incident_path(incident_id: &str) -> String {
+    format!(
+        "{EVIDENCE_PATH}?incident_id={}",
+        encode_query_value(incident_id.trim())
+    )
+}
+
+/// Range-mode path with only the parameters the evidence endpoint accepts.
+pub fn evidence_range_path(filters: &Filters, from: &str, to: &str) -> String {
+    let mut query = Vec::new();
+    push_param(&mut query, "from", Some(from));
+    push_param(&mut query, "to", Some(to));
+    push_param(&mut query, "instance_id", filters.instance.as_deref());
+    push_param(&mut query, "principal", filters.principal.as_deref());
+    push_param(&mut query, "client_host", filters.client_host.as_deref());
+    push_param(&mut query, "category", filters.category.as_deref());
+    push_param(&mut query, "action", filters.action.as_deref());
+    push_param(&mut query, "object", filters.object.as_deref());
+    push_param(&mut query, "database", filters.database.as_deref());
+    if filters.include_batches {
+        query.push("include_batches=1".to_string());
+    }
+    path_with_query(EVIDENCE_PATH, query)
+}
+
+/// Suggested evidence filename from `Content-Disposition`, else `evidence.zip`.
+pub fn evidence_filename(disposition: Option<&str>) -> String {
+    disposition
+        .and_then(crate::backup::filename_from_disposition)
+        .unwrap_or_else(|| EVIDENCE_DEFAULT_FILENAME.to_string())
+}
+
+/// Evidence ZIP bytes plus its suggested filename.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceDownload {
+    pub bytes: Vec<u8>,
+    pub filename: String,
+}
+
+/// `GET /api/evidence`: the signed evidence ZIP.
+pub fn fetch_evidence(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    path: &str,
+) -> Result<EvidenceDownload, String> {
+    let response = send_request_full(
+        base,
+        token,
+        tls,
+        "GET",
+        path,
+        None,
+        Duration::from_secs(120),
+    )
+    .map_err(String::from)?;
+    Ok(EvidenceDownload {
+        bytes: response.bytes,
+        filename: evidence_filename(response.disposition.as_deref()),
+    })
+}
+
 // ---- management reports (S2-S7) -----------------------------------------
 
 /// Longest decision comment the control plane stores.
@@ -10796,6 +10864,190 @@ mod maintenance_api_tests {
         )]);
         let err = delete_maintenance_window(&base, "tok", &tls, "w1").unwrap_err();
         assert!(err.contains("maintenance window not found"), "{err}");
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod evidence_api_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    fn request_complete(request: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(request);
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+            return false;
+        };
+        let length = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())?
+            })
+            .unwrap_or(0);
+        body.len() >= length
+    }
+
+    fn serve(
+        answers: Vec<(u16, Option<&'static str>, &'static str)>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (code, disposition, body) in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut buf = [0u8; 4096];
+                let mut n = stream.read(&mut buf).unwrap();
+                while !request_complete(&buf[..n]) {
+                    let more = stream.read(&mut buf[n..]).unwrap();
+                    if more == 0 {
+                        break;
+                    }
+                    n += more;
+                }
+                let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                let line = text.lines().next().unwrap_or("").to_string();
+                seen.push(line);
+                let disposition = disposition
+                    .map(|value| format!("Content-Disposition: {value}\r\n"))
+                    .unwrap_or_default();
+                let response = format!(
+                    "HTTP/1.1 {code} X\r\nContent-Type: application/octet-stream\r\n{disposition}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+            seen
+        });
+        (format!("http://127.0.0.1:{port}"), handle)
+    }
+
+    #[test]
+    fn evidence_paths_encode_only_the_query_params_the_endpoint_accepts() {
+        assert_eq!(EVIDENCE_PATH, "/api/evidence");
+        assert_eq!(EVIDENCE_DEFAULT_FILENAME, "evidence.zip");
+        assert_eq!(evidence_incident_path("n1"), "/api/evidence?incident_id=n1");
+        assert_eq!(
+            evidence_incident_path(" n/1 x "),
+            "/api/evidence?incident_id=n%2F1%20x"
+        );
+
+        let from = "2026-05-01T00:00:00Z";
+        let to = "2026-05-01T01:00:00Z";
+        assert_eq!(
+            evidence_range_path(&Filters::cleared(), from, to),
+            "/api/evidence?from=2026-05-01T00%3A00%3A00Z&to=2026-05-01T01%3A00%3A00Z"
+        );
+        assert_eq!(
+            evidence_range_path(&Filters::cleared(), "", ""),
+            "/api/evidence"
+        );
+
+        let filters = Filters {
+            instance: Some("i 1".into()),
+            database: Some("ventas".into()),
+            object: Some("dbo.T".into()),
+            action: Some("LOGIN_FAILED".into()),
+            label: Some("sensitive".into()),
+            category: Some("ddl".into()),
+            principal: Some("ana maria&co".into()),
+            client_host: Some("10.0.0.9".into()),
+            q: "ignored search".into(),
+            statement_q: "drop".into(),
+            success: Some(false),
+            range: RangePreset::Last24h,
+            include_batches: true,
+            ..Filters::cleared()
+        };
+        let path = evidence_range_path(&filters, from, to);
+        assert_eq!(
+            path,
+            "/api/evidence?from=2026-05-01T00%3A00%3A00Z&to=2026-05-01T01%3A00%3A00Z&instance_id=i%201&principal=ana%20maria%26co&client_host=10.0.0.9&category=ddl&action=LOGIN_FAILED&object=dbo.T&database=ventas&include_batches=1"
+        );
+        for excluded in [
+            "q=",
+            "statement_q=",
+            "label=",
+            "success=",
+            "range=",
+            "outcome=",
+            "instance=",
+        ] {
+            assert!(!path.contains(excluded), "{excluded} in {path}");
+        }
+
+        let without_batches = Filters {
+            include_batches: false,
+            ..filters.clone()
+        };
+        assert!(!evidence_range_path(&without_batches, from, to).contains("include_batches"));
+        let empty_values = Filters {
+            instance: Some(String::new()),
+            principal: Some(String::new()),
+            ..Filters::cleared()
+        };
+        assert_eq!(
+            evidence_range_path(&empty_values, from, to),
+            "/api/evidence?from=2026-05-01T00%3A00%3A00Z&to=2026-05-01T01%3A00%3A00Z"
+        );
+    }
+
+    #[test]
+    fn evidence_filename_uses_disposition_and_falls_back_to_evidence_zip() {
+        assert_eq!(
+            evidence_filename(Some(
+                "attachment; filename=\"evidence-2026-05-01-2026-05-02.zip\""
+            )),
+            "evidence-2026-05-01-2026-05-02.zip"
+        );
+        assert_eq!(
+            evidence_filename(Some("attachment; filename=evidence-incident-n1.zip")),
+            "evidence-incident-n1.zip"
+        );
+        assert_eq!(evidence_filename(None), "evidence.zip");
+        assert_eq!(evidence_filename(Some("attachment")), "evidence.zip");
+        assert_eq!(
+            evidence_filename(Some("attachment; filename=\"../evil.zip\"")),
+            "evidence.zip"
+        );
+    }
+
+    #[test]
+    fn fetch_evidence_reads_bytes_filename_and_maps_errors() {
+        let tls = TlsConfig::default();
+        let (base, server) = serve(vec![(
+            200,
+            Some("attachment; filename=\"evidence-incident-n1.zip\""),
+            "PK\x03\x04zip",
+        )]);
+        let download = fetch_evidence(&base, "tok", &tls, "/api/evidence?incident_id=n1")
+            .unwrap();
+        assert_eq!(download.filename, "evidence-incident-n1.zip");
+        assert_eq!(download.bytes, b"PK\x03\x04zip");
+        assert_eq!(
+            server.join().unwrap(),
+            vec!["GET /api/evidence?incident_id=n1 HTTP/1.1"]
+        );
+
+        let (base, server) = serve(vec![(200, None, "PK")]);
+        let download = fetch_evidence(&base, "tok", &tls, "/api/evidence?from=a&to=b").unwrap();
+        assert_eq!(download.filename, "evidence.zip");
+        assert_eq!(download.bytes, b"PK");
+        assert_eq!(server.join().unwrap().len(), 1);
+
+        let (base, server) = serve(vec![(401, None, r#"{"error":"unauthorized"}"#)]);
+        let err = fetch_evidence(&base, "tok", &tls, "/api/evidence?incident_id=n1").unwrap_err();
+        assert_eq!(err, unauthorized_message());
+        assert_eq!(server.join().unwrap().len(), 1);
+
+        let (base, server) = serve(vec![(400, None, r#"{"error":"incident not found"}"#)]);
+        let err = fetch_evidence(&base, "tok", &tls, "/api/evidence?incident_id=n1").unwrap_err();
+        assert!(err.contains("incident not found"), "{err}");
         assert_eq!(server.join().unwrap().len(), 1);
     }
 }

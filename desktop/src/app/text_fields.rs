@@ -230,6 +230,19 @@ macro_rules! field_slot {
                     _ => None,
                 }
             }),
+            FieldId::Evidence(index) => match index {
+                evidence_model::FROM_FIELD => Some((
+                    &$($m)? $this.evidence.from_local,
+                    &$($m)? $this.evidence.from_edit,
+                    EditOpts::default(),
+                )),
+                evidence_model::TO_FIELD => Some((
+                    &$($m)? $this.evidence.to_local,
+                    &$($m)? $this.evidence.to_edit,
+                    EditOpts::default(),
+                )),
+                _ => None,
+            },
         }
     };
 }
@@ -287,6 +300,9 @@ impl ControlPlane {
                 .then(|| editable(&self.login.form))
                 .flatten()
                 .map(FieldId::Login);
+        }
+        if self.evidence.is_open() && self.evidence.focused {
+            return Some(FieldId::Evidence(self.evidence.active));
         }
         if self.view == View::Logs && self.logs.search_focused {
             return Some(FieldId::LogSearch);
@@ -634,6 +650,7 @@ impl ControlPlane {
             FieldId::TimelinePrincipal | FieldId::TimelineHost => {}
             FieldId::NoiseValueFilter => self.noise.value_filter_changed(),
             FieldId::Maintenance(index) => self.maintenance_edited(index),
+            FieldId::Evidence(_) => self.evidence.edited(),
         }
         cx.notify();
     }

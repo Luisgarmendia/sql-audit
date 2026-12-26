@@ -1,0 +1,71 @@
+pub static ES: &[(&str, &str)] = &[
+    ("evidence.action", "Evidencia firmada"),
+    ("evidence.action_shortcut", "Evidencia firmada (v)"),
+    ("evidence.incident_action", "Descargar evidencia firmada"),
+    ("evidence.incident_failed", "No se pudo descargar la evidencia firmada"),
+    ("evidence.title", "Evidencia firmada"),
+    (
+        "evidence.desc",
+        "Descarga un paquete ZIP firmado con los eventos que coinciden, el manifiesto y su firma. Verifícalo sin conexión con controld verify-evidence.",
+    ),
+    ("evidence.from", "Desde"),
+    ("evidence.to", "Hasta"),
+    ("evidence.zoneNote", "Horas en {zone}"),
+    ("evidence.filtersContext", "Filtros actuales: {filters}"),
+    (
+        "evidence.filtersNote",
+        "Se aplican los filtros actuales de la auditoría (instancia, base, objeto, categoría, usuario, host y lotes). La búsqueda de texto y el resultado no se incluyen.",
+    ),
+    ("evidence.download", "Descargar ZIP"),
+    ("evidence.downloading", "Descargando…"),
+    ("evidence.done", "Evidencia descargada: {file}"),
+    ("evidence.failed", "No se pudo descargar la evidencia"),
+    ("evidence.close", "Cerrar (Esc)"),
+    ("evidence.cancel", "Cancelar"),
+    (
+        "evidence.err.range",
+        "Indica desde y hasta para la evidencia.",
+    ),
+    ("evidence.err.order", "Hasta debe ser posterior a Desde."),
+    ("evidence.datetimePlaceholder", "AAAA-MM-DDTHH:MM"),
+    (
+        "evidence.key_hints",
+        "Tab/↑↓ campo · Enter descargar · Esc cerrar",
+    ),
+];
+
+pub static EN: &[(&str, &str)] = &[
+    ("evidence.action", "Signed evidence"),
+    ("evidence.action_shortcut", "Signed evidence (v)"),
+    ("evidence.incident_action", "Download signed evidence"),
+    ("evidence.incident_failed", "Could not download the signed evidence"),
+    ("evidence.title", "Signed evidence"),
+    (
+        "evidence.desc",
+        "Downloads a signed ZIP package with the matching events, the manifest and its signature. Verify it offline with controld verify-evidence.",
+    ),
+    ("evidence.from", "From"),
+    ("evidence.to", "To"),
+    ("evidence.zoneNote", "Times in {zone}"),
+    ("evidence.filtersContext", "Current filters: {filters}"),
+    (
+        "evidence.filtersNote",
+        "The current audit filters are applied (instance, database, object, category, user, host and batches). The text search and the outcome are not included.",
+    ),
+    ("evidence.download", "Download ZIP"),
+    ("evidence.downloading", "Downloading…"),
+    ("evidence.done", "Evidence downloaded: {file}"),
+    ("evidence.failed", "Could not download the evidence"),
+    ("evidence.close", "Close (Esc)"),
+    ("evidence.cancel", "Cancel"),
+    (
+        "evidence.err.range",
+        "Choose both the from and to bounds of the evidence.",
+    ),
+    ("evidence.err.order", "To must be after From."),
+    ("evidence.datetimePlaceholder", "YYYY-MM-DDTHH:MM"),
+    (
+        "evidence.key_hints",
+        "Tab/↑↓ field · Enter download · Esc close",
+    ),
+];
