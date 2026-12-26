@@ -117,15 +117,15 @@ sequenceDiagram
     alt invalid grouped
         API-->>App: 400 {"error":"grouped must be 0 or 1"}
     else valid grouped
-        API->>St: QueryEventGroups(EventFilter)
-        St->>DB: all rows matching the filters
-        St->>St: statementRuns collapses split statement runs
-        St->>DB: bounded batch context (2000 batch rows per instance/database)
-        St->>St: link access rows to logical batches, build parents/children, order groups
-        St-->>API: groups, total (groups)
-        API->>St: AnnotateEventQueryResults (row counts)
-        API-->>App: 200 {items, total, limit, offset}
-        App-->>Op: parent rows + expandable children (or flat rows); split mark only from split_part
+        API->>St: QueryEventGroupsPage(EventFilter)
+        St->>DB: bounded recent window matching filters (cap = min(max(5000, (offset+limit)*4), 20000), LIMIT cap+1)
+        St->>St: parse cache; split-part lookup only for candidates; statementRuns collapses split runs
+        St->>DB: bounded batch context around window (max(2000, 2*events) capped 20000 per instance/database and phase; up to 24h lookahead)
+        St->>St: build link catalog once; link accesses, build parents/children, order groups
+        St->>St: reuse catalog and raw cache for page query results
+        St-->>API: groups, total, scan_capped
+        API-->>App: 200 {items, total, limit, offset, scan_capped}
+        App-->>Op: parent rows + expandable children (or flat rows); split mark only from split_part; notice when scan_capped
     end
     Op->>App: open an event or a child row
     App->>API: GET /api/events/{id}
@@ -155,19 +155,32 @@ sequenceDiagram
   chronological children labelled as the batch's statements/actions (never
   "subqueries"); standalone rows stay single. The `⋯` marker is shown only for
   a true split statement, from API `split_part` (the desktop no longer uses a
-  local occurred_at+session_id heuristic). Detail shows the complete SQL as
-  the primary block by default with a **Copiar SQL** button, explicit
-  truncation badge (`Truncada` / `[truncated]`), numbered parts (`Parte 1/N`)
-  with byte offsets/first lines and missing-range warnings, and expandable
-  children with full SQL/copy for a batch parent. Web copy uses the clipboard
-  with fallback/feedback; desktop uses its clipboard pattern with feedback.
-- **Read-time bounds.** Grouping loads the filtered rows plus a batch context
-  of at most 2000 batch rows per instance/database from the oldest matched
-  time (detail child lookup caps candidate access rows at 5000 per window and
-  reloads batches with the same 2000-row bound), and reconstructs at most 64
-  parts / 256 KiB. Large unfiltered historical grouped queries are expensive
-  and may miss older batches beyond the bound; legacy split rows without
-  `sequence_group_id` rely on `statementRuns`. No schema change is involved.
+  local occurred_at+session_id heuristic). Both consoles show a localized
+  non-blocking notice when the grouped response has `scan_capped: true`
+  (hidden in flat mode and when the flag is absent or false). Detail shows the
+  complete SQL as the primary block by default with a **Copiar SQL** button,
+  explicit truncation badge (`Truncada` / `[truncated]`), numbered parts
+  (`Parte 1/N`) with byte offsets/first lines and missing-range warnings, and
+  expandable children with full SQL/copy for a batch parent. Web copy uses the
+  clipboard with fallback/feedback; desktop uses its clipboard pattern with
+  feedback.
+- **Read-time bounds.** Grouping scans a bounded recent window of matching
+  events (`min(max(5000, (offset+limit)*4), 20000)`, newest first, read with
+  `LIMIT cap+1` to detect truncation) instead of all filtered rows. When the
+  window is truncated, `scan_capped` is true and `total` is `offset +
+  len(items)`, so groups straddling the window boundary, their children and
+  totals reflect only the scanned window; otherwise `scan_capped` is false and
+  `total` is exact. The batch context is bounded per instance/database to the
+  window range plus up to 24 hours of lookahead, with two phases of at most
+  `max(2000, 2 * window events)` rows capped at 20000 each; older batches
+  beyond those bounds remain unlinked (standalone). The link catalog and
+  parsed raw cache are reused for query-result annotations, and split-part
+  lookup is skipped when no window event is a candidate. Detail child lookup
+  caps candidate access rows at 5000 per window and reloads batches with the
+  same bounds; statements reconstruct at most 64 parts / 256 KiB. Legacy split
+  rows without `sequence_group_id` rely on `statementRuns`. Migration 0049
+  adds only indexes (no new tables or columns); flat mode keeps its indexed
+  `LIMIT`/`OFFSET` query.
 
 ## Event detail
 

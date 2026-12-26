@@ -8,6 +8,8 @@ sources:
   - control-plane/cmd/controld/*.go
   - control-plane/internal/svc/*.go
   - agent/crates/agent-bin/src/*.rs
+  - desktop/src/api.rs
+  - desktop/src/i18n/tables/api.rs
 verified: c748dff
 status: current
 ---
@@ -542,6 +544,26 @@ when neither the service is running nor the API is up
 Uninstall errors: `data directory must not be empty`, `refusing to remove unsafe data
 directory "<path>"`, `remove data directory <path>: <err>`
 (`control-plane/internal/svc/commands.go:UninstallService`).
+
+## Desktop console (API client)
+
+Transport failures of the desktop API client (`desktop/src/api.rs`) are classified as a
+timeout or a connection failure and logged redacted (`logging::redact_path`,
+`logging::redact`/`short_error`, 300-character limit):
+
+| Surface | Spanish (default) | English (`SQLAUDIT_LANG=en`) |
+|---|---|---|
+| Timeout message | `El plano de control no respondió a tiempo en {base}` | `The control plane did not respond in time at {base}` |
+| Timeout log line | `API {method} {path} -> tiempo de espera agotado: {error}` | `API {method} {path} -> timeout: {error}` |
+| Connection failure message | `El plano de control no está accesible en {base} — en este host inicia el servicio: sc start SqlAuditPlatformControl` | `The control plane is not reachable at {base} — on this host start the service: sc start SqlAuditPlatformControl` |
+| Connection failure log line | `API {method} {path} -> sin conexión: {error}` | `API {method} {path} -> offline: {error}` |
+
+The timeout classification inspects the ureq transport error text and source chain for
+timeout/deadline markers (including `TimedOut`/`WouldBlock`); `{error}` is the actual
+redacted ureq error. A real connection failure keeps the unreachable message and the
+`sc start` hint. HTTP 401 and other HTTP status errors keep their own messages and log
+lines. Audit event list reads (flat, grouped and snapshot events) use a 20 s timeout
+(`AUDIT_READ_TIMEOUT`); other desktop calls keep their existing timeouts.
 
 ## Open questions
 

@@ -132,6 +132,8 @@ and the two timestamps are parsed back from `timeLayout`
 | `idx_audit_events_instance_occurred` | `(instance_id, occurred_at DESC, sequence_no DESC)` | Instance-scoped pages | `0005_perf.sql:5` |
 | `idx_audit_events_failed` | `(occurred_at) WHERE success = 0` | Failed-event pages | `0005_perf.sql:6` |
 | `idx_audit_events_category_occurred` | `(category, occurred_at)` | Category plus time range | `0005_perf.sql:7` |
+| `idx_audit_events_occurred_seq_id` | `(occurred_at DESC, sequence_no DESC, id DESC)` | Bounded grouped list window order | `0049_grouped_perf.sql:4` |
+| `idx_audit_events_instance_occurred_session` | `(instance_id, session_id, occurred_at)` | Split-statement candidate lookup | `0049_grouped_perf.sql:11` |
 
 ### Write invariants
 
@@ -198,24 +200,28 @@ applied, so the overview total always matches the scoped event list
 ### Query grouping read models
 
 `QueryEventGroups` (selected by `Grouped`) reuses `EventFilter` and read-time
-projections, with no schema change or migration. `EventGroup` is one logical
-list row: `ID`, `Role` (`parent` or `standalone`; a child appears only inside
-its parent's `Children`), optional `ParentID`, `Link` (`linked`, `ambiguous`
-or `missing`), the base `Event`, `Statement` (joined/full for a split run or
-batch parent), `SplitPart`, `StatementIncomplete`, `MissingParts`,
-`MissingEnd`, `Children`, and `ChildrenTotal`. `EventGroupChild` is one child
-summary: the access `Event`, `Statement` (joined when that child was itself a
-split run), `SplitPart`, `StatementIncomplete`, `MissingParts`, `MissingEnd`,
-`Link` (`linked`) and derived query annotations; the JSON child omits `raw`.
+projections, without new tables or columns; migration 0049 adds the two
+indexes below. `EventGroupPage` (returned by `QueryEventGroupsPage`) carries
+the page `Groups`, `Total`, `ScanCapped`, and `QueryResults`; `QueryEventGroups`
+wraps it. `EventGroup` is one logical list row: `ID`, `Role` (`parent` or
+`standalone`; a child appears only inside its parent's `Children`), optional
+`ParentID`, `Link` (`linked`, `ambiguous` or `missing`), the base `Event`,
+`Statement` (joined/full for a split run or batch parent), `SplitPart`,
+`StatementIncomplete`, `MissingParts`, `MissingEnd`, `Children`, and
+`ChildrenTotal`. `EventGroupChild` is one child summary: the access `Event`,
+`Statement` (joined when that child was itself a split run), `SplitPart`,
+`StatementIncomplete`, `MissingParts`, `MissingEnd`, `Link` (`linked`) and
+derived query annotations; the JSON child omits `raw`.
 
 | Bound or rule | Value | Source |
 |---|---|---|
 | Children returned per group | at most 100 (`MaxGroupChildren`); `ChildrenTotal` keeps the real count and `children_truncated` flags the cut | `store/event_groups.go` |
 | Split statement reconstruction | at most 64 parts and 256 KiB joined SQL (`MaxStatementParts`, `MaxJoinedStatementBytes`); missing ranges or a full last record set `StatementIncomplete` | `store/event_parts.go` |
 | Child order | chronological ascending by audit file position when available, then `occurred_at`, `sequence_no`, `id` | `store/event_groups.go:sortLogicalUnitsAsc` |
-| Group order and paging | latest matched occurrence descending (`sequence_no` desc, `id` asc ties); `total` counts groups, `limit`/`offset` page groups, never splitting a group | `store/event_groups.go:QueryEventGroups` |
-| Batch context bound | at most 2000 batch/RPC rows per `(instance_id, database_name)` from the oldest matched time; detail child lookup caps candidate access rows at 5000 per instance/database window | `store/link.go:loadBatchEventsFor`, `linkedAccessEventsForTargets` |
-| Split-statement rule | shared `statementRuns`: `sequence_group_id` + increasing `sequence_number`, else the conservative legacy fallback; time+session alone never joins | `store/statement_parts.go`, `store/event_parts.go` |
+| Group order and paging | latest matched occurrence descending (`occurred_at` desc, `sequence_no` desc, `id` asc ties); `limit`/`offset` page groups, never splitting a group; `total` is exact unless the scan is capped, then `offset + len(page)` | `store/event_groups.go:QueryEventGroupsPage` |
+| Bounded scan window | newest matching events, `scan_cap = min(max(5000, (offset+limit)*4), 20000)`, read with `LIMIT scan_cap+1` to detect truncation; only this window is grouped/counted | `store/event_groups.go:groupScanCap`, `recentEventsForWhere` |
+| Batch context bound | per `(instance_id, database_name)`: batches ending in `[oldestWindowEvent, newestWindowEvent]` newest first plus batches ending up to 24 h after the newest event nearest first; each phase loads `max(2000, 2 * window events)` capped at 20000 (up to 2x per pair); detail child lookup caps candidate access rows at 5000 per instance/database window and reloads batches with the same bounds | `store/link.go:loadBatchEventsFor`, `batchLoadLimitFor`, `linkedAccessEventsForTargets` |
+| Split-statement rule | shared `statementRuns`: `sequence_group_id` + increasing `sequence_number`, else the conservative legacy fallback; time+session alone never joins; part lookup is skipped when no window event has `sequence_group_id` or a full statement record | `store/statement_parts.go`, `store/event_parts.go` |
 | Batch link | same `connection_id` + `database_name`, duration window, smallest `batch_end`, statement containment tie-break; `ambiguous`/`missing` stay standalone; `session_id` never links | `store/link.go` |
 
 The detail `EventGroupForEvent` returns the same `EventGroup` context for one

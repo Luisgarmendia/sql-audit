@@ -114,7 +114,9 @@ Who uses it:
   `ambiguous`/`missing` links are surfaced and never silently merge rows.
   A group carries its stable id, role, parent id, link state, child count,
   and parent/child SQL; paging pages groups, so a group never splits across
-  pages.
+  pages. The grouped list scans a bounded recent window of matching events
+  (5000 to 20000) and reports `scan_capped`; both consoles show a localized
+  non-blocking notice when the window was truncated.
 - **Detail and UI.** The event detail (`GET /api/events/{id}`) returns
   `split_part`, the reconstructed `joined_statement`, bounded `parts` with
   UTF-8 byte `offset`/`length`, incomplete/missing-part warnings and the
@@ -139,12 +141,18 @@ Who uses it:
   time and session alone never group or join rows. A hidden batch row can
   still act as the parent of its matched children, and in the list the child
   count reflects only children matching the request filter. Grouping is
-  derived at read time (no schema change); a grouped request loads the
-  filtered rows plus a batch context bounded to 2000 batch rows per
-  instance/database from the oldest matched time, so large unfiltered
-  historical queries are expensive and may miss older batches. Legacy split
-  rows without `sequence_group_id` rely on the conservative `statementRuns`
-  fallback; detail reconstructs at most 64 parts / 256 KiB. See
+  derived at read time without new tables or columns; migration 0049 adds
+  indexes for the window order and split-part lookups. A grouped request scans
+  only a bounded recent window of matching events (`min(max(5000,
+  (offset+limit)*4), 20000)`, newest first) instead of the full table, plus a
+  batch context bounded per instance/database to the window range and up to 24
+  hours of lookahead (limits scaled from 2000 to 20000 per phase). When the
+  window is truncated, `scan_capped` is true and `total` reflects the scanned
+  window (`offset + len(items)`); groups straddling the window and older
+  batches beyond the context bounds may be omitted (their access events stay
+  standalone). Legacy split rows without `sequence_group_id` rely on the
+  conservative `statementRuns` fallback; detail reconstructs at most 64 parts
+  / 256 KiB. See
   [HTTP API § Grouped audit list](../../api/http.md#grouped-audit-list).
 
 ## Components (C4 level 3)
@@ -199,7 +207,7 @@ flowchart TB
 | `App.svelte` | Builds the `/api` query strings, keeps filters and page in the URL, loads events, overview and options, aborts superseded requests and reports errors | `web/src/App.svelte` |
 | `TimelineView.svelte` | Account/client IP timeline across instances: stable URL filters, platform-zone day groups, chronological rows, inline event detail, paging/truncated indicator | `web/src/lib/TimelineView.svelte`, `web/src/lib/timeline.js` |
 | `Filters.svelte` | Filter bar: category tabs with counts, search, label, time range, instance, database, outcome, the off-by-default advanced batch filter and the grouped/flat view toggle | `web/src/lib/Filters.svelte` |
-| `EventsTable.svelte` | Renders one page of logical groups (parent rows with count badge and expandable child rows) or the flat rows, the `⋯` split marker only from `split_part`, the rows chip on linked access rows, empty and error states | `web/src/lib/EventsTable.svelte`, `web/src/lib/QueryChip.svelte` |
+| `EventsTable.svelte` | Renders one page of logical groups (parent rows with count badge and expandable child rows) or the flat rows, the `⋯` split marker only from `split_part`, the rows chip on linked access rows, the bounded-scan notice when `scan_capped` is true in grouped mode, empty and error states | `web/src/lib/EventsTable.svelte`, `web/src/lib/QueryChip.svelte` |
 | `EventDrawer.svelte` | Expanded event detail: full SQL primary block with copy and truncation badge, numbered parts with offsets and missing/incomplete warnings, group children for a batch, "Resultado de la consulta" block (rows, duration, tables touched in order), raw JSON | `web/src/lib/EventDrawer.svelte`, `web/src/lib/rowCounts.js` |
 | `InstancesTable.svelte` / `DatabasesView.svelte` | Instance and database summaries; drill into the log | `web/src/lib/InstancesTable.svelte`, `web/src/lib/DatabasesView.svelte` |
 | `NoiseView.svelte` | Exclusion suggestions, preview, rule create/edit/enable/delete | `web/src/lib/NoiseView.svelte` |

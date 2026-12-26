@@ -271,11 +271,21 @@ exposed in `eventResponse`.
 
 `GET /api/events?grouped=1` is additive: `grouped=0` or absent keeps the flat
 per-event response unchanged. Grouped mode pages logical query groups, not raw
-rows, so a group never splits across pages. `total` counts matching groups
-ignoring `limit`/`offset`; `limit` defaults to 50 and is clamped to 500;
-`offset` skips groups and an empty page is `"items":[]`. Groups are ordered by
-their latest matched occurrence descending (`sequence_no` descending, then `id`
-ascending on ties).
+rows, so a group never splits across pages. `limit` defaults to 50 and is
+clamped to 500; `offset` skips groups and an empty page is `"items":[]`.
+
+A grouped request scans a bounded recent window of matching events sized
+`scan_cap = min(max(5000, (offset+limit)*4), 20000)`, selected newest first with
+`ORDER BY occurred_at DESC, sequence_no DESC, id DESC LIMIT scan_cap+1`
+(`scan_cap+1` detects truncation). Only that window is collapsed into groups,
+linked to batches, counted and paged. Grouped responses always include the
+additive top-level boolean `scan_capped` (flat responses never include it):
+`false` means the scan was not truncated and `total` is the exact count of
+matching groups ignoring `limit`/`offset`; `true` means the window was
+truncated, so only groups from that window are returned and `total` is
+`offset + len(items)` (no false next page). Groups are ordered by their latest
+matched occurrence descending (`occurred_at` descending, `sequence_no`
+descending, then `id` ascending on ties).
 
 Each item is the `eventResponse` of its base/parent event plus additive group
 fields:
@@ -335,15 +345,27 @@ A child summary carries `id`, `occurred_at`, `received_at`, `instance_id`,
   summaries keep the same derived row-count annotation as the flat list; batch
   parent items carry none (they are not access events).
 
-Grouping is derived at read time with no schema or migration. A grouped
-request loads the rows matching the filters to build and count groups before
-paging, plus a bounded batch context of at most 2000 batch/RPC rows per
-`(instance_id, database_name)` from the oldest matched time. Large unfiltered
-historical grouped queries are therefore expensive and may miss older batches
-beyond that bound (their access events stay standalone). Legacy split rows
-without `sequence_group_id` rely on the conservative `statementRuns` fallback.
-Detail child lookup also caps candidate access rows (at most 5000 per
-instance/database window) and reloads batches with the same 2000-row bound.
+Grouping is derived at read time, without new tables or columns; migration
+`0049_grouped_perf.sql` adds the indexes `idx_audit_events_occurred_seq_id`
+`(occurred_at DESC, sequence_no DESC, id DESC)` and
+`idx_audit_events_instance_occurred_session`
+`(instance_id, session_id, occurred_at)` for the window order and split-part
+lookups. There is no full-table scan: a grouped request analyzes only the
+bounded recent window above and a batch context around it. Per
+`(instance_id, database_name)`, the context loads batch/RPC rows ending in
+`[oldestWindowEvent, newestWindowEvent]` newest first and batch/RPC rows ending
+up to 24 hours after the newest window event nearest first; each of the two
+phases loads up to `max(2000, 2 * window events)` rows, capped at 20000, so the
+context for one pair can hold up to twice that limit. The catalog and parsed
+raw cache built for grouping are reused for the page's query-result
+annotations. This bounded context can miss older batches beyond the range,
+lookahead or limit (their access events stay standalone); when `scan_capped`
+is `true`, groups straddling the window boundary, their children and totals
+reflect only the scanned window. Legacy split rows without `sequence_group_id`
+rely on the conservative `statementRuns` fallback, and split-part lookup is
+skipped when no window event carries `sequence_group_id` or a full statement
+record. Detail child lookup also caps candidate access rows (at most 5000 per
+instance/database window) and reloads batches with the same scaled bounds.
 
 #### Timeline
 
@@ -1491,9 +1513,9 @@ All admin-only. Operations guide: [Archive runbook](../operations/runbooks/archi
   `GET /api/events` (filters, `limit`, `offset`, same 400 messages), over the loaded archive only, plus `"archived": true`
   and `"session"`, and the header `X-Archived-Data: true`. `q` is a case-insensitive substring match (LIKE), without the
   search index. With `grouped=1` it returns the same [Grouped audit list](#grouped-audit-list) contract over the archived rows
-  (validation, logical group counting/pagination, collapsed split statements and batch parents with linked children); as
-  with the flat archive response, the live row-count annotation pass is not run, so `query_rows`/`query_ms`/`query_unlinked`
-  are absent. Every call resets the 30-minute idle timer; 404 `archive consult session not found or expired`.
+  (validation, bounded recent window and `scan_capped`, logical group counting/pagination, collapsed split statements and
+  batch parents with linked children); as with the flat archive response, the live row-count annotation pass is not run,
+  so `query_rows`/`query_ms`/`query_unlinked` are absent. Every call resets the 30-minute idle timer; 404 `archive consult session not found or expired`.
 - **`DELETE /api/archive/consult/{session}`** drops the session and its temporary file (204, or 404 as above). Idle sessions
   expire after 30 minutes (a background task checks every minute), all are dropped when controld shuts down, and leftovers are removed at startup.
 
