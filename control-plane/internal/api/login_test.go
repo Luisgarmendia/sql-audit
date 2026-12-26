@@ -219,6 +219,18 @@ func TestLoginSuccessAndMe(t *testing.T) {
 	}
 }
 
+func TestLoginResponseIsNotCacheable(t *testing.T) {
+	e := newLoginEnv(t)
+	e.enable(t)
+	w := e.call("POST", "/api/auth/login", loginBody("alice", "pw-alice"), "", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("login = %d %s", w.Code, w.Body)
+	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("login Cache-Control = %q, want no-store", got)
+	}
+}
+
 func TestMeForAdminToken(t *testing.T) {
 	e := newLoginEnv(t)
 	w := e.admin("GET", "/api/auth/me", "")

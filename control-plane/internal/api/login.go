@@ -231,6 +231,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	s.throttle.Reset(userKey)
 	s.log.Info("login succeeded", "event", "login_success", "username", user.Username, "client_ip", ip, "role", user.Role)
+	noStore(w)
 	writeJSON(w, http.StatusOK, loginResponse{Token: token, ExpiresAt: formatTime(expires), User: user})
 }
 

@@ -145,6 +145,7 @@ func (s *server) createAPIToken(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "create api token failed", err)
 		return
 	}
+	noStore(w)
 	writeJSON(w, http.StatusCreated, apiTokenSecretResponse{Token: toAPITokenResponse(tok), Secret: secret})
 }
 
@@ -191,6 +192,7 @@ func (s *server) rotateAPIToken(w http.ResponseWriter, r *http.Request, id strin
 		s.internalError(w, "rotate api token failed", err)
 		return
 	}
+	noStore(w)
 	writeJSON(w, http.StatusOK, apiTokenSecretResponse{Token: toAPITokenResponse(tok), Secret: secret})
 }
 
