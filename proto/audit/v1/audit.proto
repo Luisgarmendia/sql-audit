@@ -56,6 +56,10 @@ message AuditEvent {
   // bytes on a character boundary, with a " [truncated]" marker appended only
   // when it was cut. Absent when the engine reported no statement.
   optional string statement = 18;
+  // True when the event was emitted by the safe recovery pass
+  // (<cursor>.recover) re-reading existing audit files; old agents default
+  // false.
+  bool recovered = 19;
 }
 
 // ReportSummary acknowledges a ReportEvents stream.

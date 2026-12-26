@@ -445,7 +445,11 @@ type AuditEvent struct {
 	// Statement text captured by the engine, truncated to at most 4096 UTF-8
 	// bytes on a character boundary, with a " [truncated]" marker appended only
 	// when it was cut. Absent when the engine reported no statement.
-	Statement     *string `protobuf:"bytes,18,opt,name=statement,proto3,oneof" json:"statement,omitempty"`
+	Statement *string `protobuf:"bytes,18,opt,name=statement,proto3,oneof" json:"statement,omitempty"`
+	// True when the event was emitted by the safe recovery pass
+	// (<cursor>.recover) re-reading existing audit files; old agents default
+	// false.
+	Recovered     bool `protobuf:"varint,19,opt,name=recovered,proto3" json:"recovered,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -604,6 +608,13 @@ func (x *AuditEvent) GetStatement() string {
 		return *x.Statement
 	}
 	return ""
+}
+
+func (x *AuditEvent) GetRecovered() bool {
+	if x != nil {
+		return x.Recovered
+	}
+	return false
 }
 
 // ReportSummary acknowledges a ReportEvents stream.
@@ -2860,7 +2871,7 @@ var File_audit_v1_audit_proto protoreflect.FileDescriptor
 
 const file_audit_v1_audit_proto_rawDesc = "" +
 	"\n" +
-	"\x14audit/v1/audit.proto\x12\baudit.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xed\x05\n" +
+	"\x14audit/v1/audit.proto\x12\baudit.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\x8b\x06\n" +
 	"\n" +
 	"AuditEvent\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12;\n" +
@@ -2888,7 +2899,8 @@ const file_audit_v1_audit_proto_rawDesc = "" +
 	"sequenceNo\x12\x10\n" +
 	"\x03raw\x18\x10 \x01(\tR\x03raw\x12.\n" +
 	"\x10application_name\x18\x11 \x01(\tH\x03R\x0fapplicationName\x88\x01\x01\x12!\n" +
-	"\tstatement\x18\x12 \x01(\tH\x04R\tstatement\x88\x01\x01B\x10\n" +
+	"\tstatement\x18\x12 \x01(\tH\x04R\tstatement\x88\x01\x01\x12\x1c\n" +
+	"\trecovered\x18\x13 \x01(\bR\trecoveredB\x10\n" +
 	"\x0e_database_nameB\x0e\n" +
 	"\f_client_hostB\x0e\n" +
 	"\f_object_nameB\x13\n" +
