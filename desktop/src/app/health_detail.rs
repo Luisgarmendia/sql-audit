@@ -17,6 +17,7 @@ pub fn reason_severity(code: &str) -> HealthStatus {
         "exclusions_degraded"
         | "coverage_at_risk"
         | "reading_degraded"
+        | "audit_notice"
         | "audit_drift_extra"
         | "drift_unknown"
         | "lag"
@@ -63,6 +64,19 @@ pub fn reading_mode_line(mode: &str) -> Option<String> {
         "health_view.reading_mode_line",
         &[("value", &label)],
     ))
+}
+
+/// "aviso: ..." line for the audit detail; `None` when empty (old agents).
+pub fn notice_line(notice: &str) -> Option<String> {
+    let notice = notice.trim();
+    if notice.is_empty() {
+        None
+    } else {
+        Some(i18n::t_fmt(
+            "health_view.notice_line",
+            &[("value", notice)],
+        ))
+    }
 }
 
 /// Reason codes that come from the configuration-drift comparison.
@@ -217,6 +231,28 @@ mod tests {
         assert!(reason_label("reading_degraded", "").contains("lectura degradada"));
         assert_eq!(reason_label("reading_degraded", "Mensaje propio"), "Mensaje propio");
         assert_eq!(reason_label("new_thing", "Algo nuevo"), "Algo nuevo");
+    }
+
+    #[test]
+    fn audit_notice_is_a_warn_reason_with_a_localized_fallback() {
+        assert_eq!(reason_severity("audit_notice"), HealthStatus::Warn);
+        assert!(reason_label("audit_notice", "").contains("aviso"));
+        assert_eq!(
+            reason_label("audit_notice", "Mensaje del servidor"),
+            "Mensaje del servidor"
+        );
+        assert_eq!(
+            super::super::health_view::audit_detail(&crate::api::AuditHealth {
+                notice: "Registros ilegibles".into(),
+                ..Default::default()
+            })
+            .last()
+            .map(String::as_str),
+            Some("aviso: Registros ilegibles")
+        );
+        assert!(super::super::health_view::audit_detail(&crate::api::AuditHealth::default())
+            .iter()
+            .all(|line| !line.contains("aviso:")));
     }
 
     #[test]

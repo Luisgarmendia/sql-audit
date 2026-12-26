@@ -7,6 +7,7 @@ pub static ES: &[(&str, &str)] = &[
     ("health_view.audit_disabled", "auditoría deshabilitada"),
     ("health_view.audit_stopped", "auditoría detenida"),
     ("health_view.read_error", "error de lectura"),
+    ("health_view.audit_notice", "aviso de lectura de auditoría"),
     ("health_view.script_outdated", "script de auditoría desactualizado"),
     ("health_view.lag", "atraso {value}"),
     ("health_view.disk_low", "disco {value} libres"),
@@ -30,6 +31,7 @@ pub static ES: &[(&str, &str)] = &[
     ("health_view.reading_whole_pattern", "Patrón completo"),
     ("health_view.reading_full_scan_fallback", "Respaldo de lectura completa"),
     ("health_view.reading_degraded", "lectura degradada de auditoría"),
+    ("health_view.notice_line", "aviso: {value}"),
     (
         "health_view.status_both",
         "estado: {enabled} · {status}",
@@ -92,6 +94,7 @@ pub static EN: &[(&str, &str)] = &[
     ("health_view.audit_disabled", "audit disabled"),
     ("health_view.audit_stopped", "audit stopped"),
     ("health_view.read_error", "read error"),
+    ("health_view.audit_notice", "audit reading notice"),
     ("health_view.script_outdated", "audit script outdated"),
     ("health_view.lag", "lag {value}"),
     ("health_view.disk_low", "{value} free disk"),
@@ -115,6 +118,7 @@ pub static EN: &[(&str, &str)] = &[
     ("health_view.reading_whole_pattern", "Whole pattern"),
     ("health_view.reading_full_scan_fallback", "Full-scan fallback"),
     ("health_view.reading_degraded", "degraded audit reading"),
+    ("health_view.notice_line", "notice: {value}"),
     (
         "health_view.status_both",
         "status: {enabled} · {status}",

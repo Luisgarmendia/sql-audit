@@ -581,6 +581,7 @@ mod tests {
                         message: Some("acceso denegado".into()),
                     }),
                     reading_mode: String::new(),
+                    notice: String::new(),
                 }],
                 reported_at: Some("2024-03-04T09:59:00Z".into()),
                 followed_coverage: vec![

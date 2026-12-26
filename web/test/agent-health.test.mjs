@@ -307,3 +307,20 @@ test("reading mode helpers label known modes and hide an empty one", () => {
   assert.equal(readingModeSeverity(""), "unknown");
   assert.equal(readingModeSeverity("future_mode"), "unknown");
 });
+
+test("audit_notice is a warn reason with a localized title and the server detail", () => {
+  assert.equal(reasonSeverity("audit_notice"), "warn");
+  const notice = reasonDescriptor({
+    code: "audit_notice",
+    message: "Algunos registros de auditoría no se pudieron leer",
+    path: "D:\\a",
+  }, []);
+  assert.equal(notice.key, "health.reason.audit_notice");
+  assert.equal(notice.text, "Algunos registros de auditoría no se pudieron leer");
+  assert.equal(notice.detail, "Algunos registros de auditoría no se pudieron leer");
+  const empty = reasonDescriptor({ code: "audit_notice", message: "" }, []);
+  assert.equal(empty.key, "health.reason.audit_notice");
+  assert.equal(empty.detail, undefined);
+  const h = { reasons: [{ code: "audit_notice", message: "aviso" }, { code: "read_error", message: "error" }] };
+  assert.equal(mainReason(h).key, "health.reason.read_error");
+});

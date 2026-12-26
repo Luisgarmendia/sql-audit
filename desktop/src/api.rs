@@ -902,6 +902,10 @@ pub struct AuditHealth {
     /// How the agent reads this path; empty when unknown or on old agents.
     #[serde(default, deserialize_with = "null_as_empty_string")]
     pub reading_mode: String,
+    /// Informational reading notice for this path; empty when none or on old
+    /// control planes.
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub notice: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -924,6 +928,7 @@ impl Agent {
 /// message; empty for codes without one.
 pub fn health_reason_fallback(code: &str) -> &'static str {
     match code {
+        "audit_notice" => i18n::t("health_view.audit_notice"),
         "exclusions_degraded" => i18n::t("api.health_exclusions_degraded"),
         "coverage_at_risk" => i18n::t("api.health_coverage_at_risk"),
         "coverage_exceeded" => i18n::t("api.health_coverage_exceeded"),

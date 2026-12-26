@@ -304,6 +304,13 @@
                           {/if}
                           <td>{audit.last_error ? (audit.last_error.code ? audit.last_error.code + ": " : "") + (audit.last_error.message || "") : t("health.audit.unmeasured")}</td>
                         </tr>
+                        {#if typeof audit.notice === "string" && audit.notice.trim() !== ""}
+                          <tr class="audit-notice">
+                            <td colspan={showReadingMode ? 8 : 7}>
+                              <b>{t("health.notice")}:</b> {audit.notice.trim()}
+                            </td>
+                          </tr>
+                        {/if}
                       {/each}
                     </tbody>
                   </table>

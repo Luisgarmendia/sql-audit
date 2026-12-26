@@ -108,7 +108,9 @@ pub fn reason_text(agent: &Agent) -> String {
             }
         }
         "no_data" => no_data,
-        "reading_degraded" => super::health_detail::reason_label(&reason.code, &reason.message).to_string(),
+        "reading_degraded" | "audit_notice" => {
+            super::health_detail::reason_label(&reason.code, &reason.message).to_string()
+        }
         code if super::health_detail::is_drift(code) => {
             let others = health
                 .reasons
@@ -342,6 +344,9 @@ pub fn audit_detail(audit: &AuditHealth) -> Vec<String> {
         ));
     }
     if let Some(line) = health_detail::reading_mode_line(&audit.reading_mode) {
+        lines.push(line);
+    }
+    if let Some(line) = health_detail::notice_line(&audit.notice) {
         lines.push(line);
     }
     if let Some(error) = &audit.last_error {
@@ -1060,5 +1065,30 @@ mod tests {
                 "old agents hide the reading mode"
             );
         }
+    }
+
+    #[test]
+    fn audit_notice_reason_and_notice_line_are_localized_and_hidden_when_empty() {
+        let with_message = json!({"status":"warn","reasons":[
+            {"code":"audit_notice","message":"Algunos registros no se pudieron leer","path":"D:/a"}],
+            "audits":[
+                {"path":"D:/a","audit_name":"x","enabled":true,"status_desc":"STARTED",
+                 "notice":"Registros ilegibles en audit_7"},
+                {"path":"E:/b","audit_name":"y","enabled":true,"status_desc":"STARTED"}]});
+        let with_notice_agent = agent("a", "i", Some(with_message));
+        assert_eq!(
+            reason_text(&with_notice_agent),
+            "Algunos registros no se pudieron leer"
+        );
+        let audits = &with_notice_agent.health.as_ref().unwrap().audits;
+        assert!(audit_detail(&audits[0])
+            .contains(&"aviso: Registros ilegibles en audit_7".to_string()));
+        assert!(!audit_detail(&audits[1])
+            .iter()
+            .any(|line| line.contains("aviso:")));
+
+        let without_message = json!({"status":"warn","reasons":[
+            {"code":"audit_notice","message":"","path":"D:/a"}],"audits":[]});
+        assert!(reason_text(&agent("a", "i", Some(without_message))).contains("aviso"));
     }
 }

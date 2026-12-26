@@ -7,6 +7,7 @@ const KNOWN_CODES = [
   "audit_disabled",
   "audit_stopped",
   "read_error",
+  "audit_notice",
   "lag",
   "disk_low",
   "no_data",
@@ -29,6 +30,7 @@ const DETAIL_CODES = [
   "coverage_at_risk",
   "coverage_exceeded",
   "reading_degraded",
+  "audit_notice",
 ];
 // Severity of a reason code. lag and disk_low can also be critical past the
 // server thresholds; the status chip stays the source for the final status.
@@ -46,6 +48,7 @@ const SEVERITY = {
   coverage_at_risk: "warn",
   coverage_exceeded: "critical",
   reading_degraded: "warn",
+  audit_notice: "warn",
   audit_script_outdated: "info",
 };
 

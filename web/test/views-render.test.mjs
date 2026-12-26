@@ -605,6 +605,54 @@ test("agents view shows the reading mode only when the agent reports it", async 
   lacks(oldHtml, "Modo de lectura", "reading_mode");
 });
 
+test("agents view shows the audit notice line only when the audit reports one", async () => {
+  const current = {
+    rows: [{
+      id: "a1", instance_id: "i1", online: true, version: "0.1.0", last_seen_at: "2026-05-01T10:00:00Z",
+      health: {
+        status: "warn", reported_at: "2026-05-01T10:00:00Z",
+        reasons: [{ code: "audit_notice", message: "Aviso del servidor de lectura", path: "D:\\a" }],
+        audits: [{
+          path: "D:\\a", audit_name: "x", enabled: true, status_desc: "STARTED", lag_seconds: 30,
+          notice: "Registros ilegibles en audit_7.sqlaudit",
+        }],
+      },
+    }],
+    loading: false, now: testNow,
+  };
+  const html = await renderView("AgentsTable.svelte", { expanded: { a1: true } }, current);
+  has(html, "aviso de lectura de auditoría", "Aviso del servidor de lectura",
+    "Aviso:", "Registros ilegibles en audit_7.sqlaudit");
+
+  const old = {
+    rows: [{
+      id: "a1", instance_id: "i1", online: true, version: "0.1.0", last_seen_at: "2026-05-01T10:00:00Z",
+      health: {
+        status: "ok", reported_at: "2026-05-01T10:00:00Z", reasons: [],
+        audits: [{ path: "D:\\a", audit_name: "x", enabled: true, status_desc: "STARTED", lag_seconds: 30 }],
+      },
+    }],
+    loading: false, now: testNow,
+  };
+  const oldHtml = await renderView("AgentsTable.svelte", { expanded: { a1: true } }, old);
+  has(oldHtml, "D:\\a");
+  lacks(oldHtml, "Aviso:", "Registros ilegibles");
+});
+
+test("audit notice strings exist in ES and EN with key parity", () => {
+  assert.deepEqual(Object.keys(dictionaries.en).sort(), Object.keys(dictionaries.es).sort());
+  for (const locale of ["es", "en"]) {
+    for (const key of ["health.reason.audit_notice", "health.notice"]) {
+      assert.equal(typeof dictionaries[locale][key], "string", locale + " missing " + key);
+      assert.ok(dictionaries[locale][key].length > 0, locale + " empty " + key);
+    }
+  }
+  assert.equal(dictionaries.es["health.reason.audit_notice"], "aviso de lectura de auditoría");
+  assert.equal(dictionaries.en["health.reason.audit_notice"], "audit reading notice");
+  assert.equal(dictionaries.es["health.notice"], "Aviso");
+  assert.equal(dictionaries.en["health.notice"], "Notice");
+});
+
 test("observability strings exist in ES and EN", () => {
   const keys = [
     "health.reason.reading_degraded",
