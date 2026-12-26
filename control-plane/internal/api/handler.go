@@ -68,6 +68,7 @@ type Store interface {
 	ReportStore
 	EvidenceStore
 	ReportScheduleStore
+	BackupScheduleStore
 	MaintenanceWindowStore
 	RowCountStore
 	IntegrityStore
@@ -348,6 +349,9 @@ func (s *server) routes() []route {
 		{"/api/exclusions/", s.handleExclusionSub, accessReadOnly},
 		{"/api/storage", s.handleStorage, accessReadOnly},
 		{"/api/backup", s.handleBackup, accessAdmin},
+		{"/api/backup-schedule", s.handleBackupSchedule, accessAdmin},
+		{"/api/backups", s.handleBackups, accessAdmin},
+		{"/api/backups/run", s.handleBackupRun, accessAdmin},
 		{"/api/settings/smtp", s.handleSMTPSettings, accessAdmin},
 		{"/api/settings/smtp/test", s.handleSMTPTest, accessAdmin},
 		{"/api/settings/health", s.handleHealthSettings, accessAdmin},

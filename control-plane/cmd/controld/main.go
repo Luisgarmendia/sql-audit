@@ -345,6 +345,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		defer close(reportSchedDone)
 		runReportSchedulerLoop(reportSchedCtx, reportSched, reportScheduleInterval)
 	}()
+	backupSched := &backupScheduler{Store: st, DataDir: cfg.DataDir, Log: log, Now: time.Now}
+	backupSchedCtx, stopBackupSched := context.WithCancel(ctx)
+	backupSchedDone := make(chan struct{})
+	defer func() { stopBackupSched(); <-backupSchedDone }()
+	go func() {
+		defer close(backupSchedDone)
+		runBackupSchedulerLoop(backupSchedCtx, backupSched, backupScheduleInterval)
+	}()
 	engine := rules.NewEngine(st, router)
 	if err := engine.LoadCoverageState(ctx); err != nil {
 		return fmt.Errorf("rules engine: %w", err)

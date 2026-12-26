@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"github.com/sqlaudit/control-plane/internal/backup"
 	"github.com/sqlaudit/control-plane/internal/config"
 	"github.com/sqlaudit/control-plane/internal/store"
+	"github.com/sqlaudit/control-plane/internal/version"
 )
 
 // StorageStore is the retention and backup persistence the API needs.
@@ -209,7 +211,7 @@ func (s *server) handleBackup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "passphrase must be at most 1024 characters")
 		return
 	}
-	zipData, err := s.buildBackup(r.Context())
+	zipData, err := BuildBackupArchive(r.Context(), s.store, s.dataDir, s.log)
 	if errors.Is(err, errBackupTooLarge) {
 		writeError(w, http.StatusRequestEntityTooLarge, "database too large for an in-memory backup; stop the service and copy the data directory")
 		return
@@ -276,21 +278,30 @@ func removeStaleBackupStaging(dataDir string, now time.Time) {
 	}
 }
 
-func (s *server) buildBackup(ctx context.Context) ([]byte, error) {
-	if strings.TrimSpace(s.dataDir) == "" {
+// BackupArchiveStore is the persistence BuildBackupArchive needs.
+type BackupArchiveStore interface {
+	StorageStats(ctx context.Context) (events int64, dbBytes, walBytes int64, oldest, newest *time.Time, err error)
+	SnapshotTo(path string) error
+}
+
+// BuildBackupArchive builds the unencrypted backup ZIP shared by the download
+// endpoint and scheduled/run-now backups: a consistent database snapshot, the
+// CA key files and the allow-listed data-directory files with a manifest.
+func BuildBackupArchive(ctx context.Context, st BackupArchiveStore, dataDir string, log *slog.Logger) ([]byte, error) {
+	if strings.TrimSpace(dataDir) == "" {
 		return nil, errors.New("data directory is not configured")
 	}
-	_, dbBytes, walBytes, _, _, err := s.store.StorageStats(ctx)
+	_, dbBytes, walBytes, _, _, err := st.StorageStats(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read database size: %w", err)
 	}
 	if dbBytes+walBytes > maxBackupDBBytes.Load() {
 		return nil, errBackupTooLarge
 	}
-	removeStaleBackupStaging(s.dataDir, time.Now())
+	removeStaleBackupStaging(dataDir, time.Now())
 
 	manifest := backupManifest{
-		Version:   s.version,
+		Version:   version.Current(),
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		Files:     map[string]backupFileMD{},
 	}
@@ -321,17 +332,17 @@ func (s *server) buildBackup(ctx context.Context) ([]byte, error) {
 		return addFile(name, f, true)
 	}
 
-	if err := s.addSnapshot(addPath); err != nil {
+	if err := addBackupSnapshot(st, dataDir, addPath); err != nil {
 		return nil, err
 	}
 	for _, name := range []string{"ca.crt", "ca.key.enc"} {
-		if err := addPath(name, filepath.Join(s.dataDir, name)); err != nil {
+		if err := addPath(name, filepath.Join(dataDir, name)); err != nil {
 			return nil, fmt.Errorf("add %s to backup: %w", name, err)
 		}
 	}
 	// The sealed archive signing key exists once archiving was set up or
 	// controld started with it; older data directories simply lack it.
-	switch err := addPath(archive.KeyFileName, filepath.Join(s.dataDir, archive.KeyFileName)); {
+	switch err := addPath(archive.KeyFileName, filepath.Join(dataDir, archive.KeyFileName)); {
 	case err == nil, errors.Is(err, os.ErrNotExist):
 	default:
 		return nil, fmt.Errorf("add %s to backup: %w", archive.KeyFileName, err)
@@ -340,7 +351,7 @@ func (s *server) buildBackup(ctx context.Context) ([]byte, error) {
 	// on another machine works. It is read through config because on Windows
 	// it is stored DPAPI-protected; the machine-bound .dpapi file is never
 	// included.
-	switch key, err := config.ReadMasterKeyFile(s.dataDir); {
+	switch key, err := config.ReadMasterKeyFile(dataDir); {
 	case err == nil:
 		if err := addFile("master.key", bytes.NewReader(key), true); err != nil {
 			return nil, fmt.Errorf("add master.key to backup: %w", err)
@@ -361,11 +372,11 @@ func (s *server) buildBackup(ctx context.Context) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// addSnapshot snapshots the database into a private 0700 staging directory
-// inside the data directory (same location and ACL as controld.db), adds it
-// to the archive, and removes the plaintext copy on every path.
-func (s *server) addSnapshot(addPath func(name, path string) error) error {
-	stage, err := os.MkdirTemp(s.dataDir, backupStagingPrefix)
+// addBackupSnapshot snapshots the database into a private 0700 staging
+// directory inside the data directory (same location and ACL as controld.db),
+// adds it to the archive, and removes the plaintext copy on every path.
+func addBackupSnapshot(st BackupArchiveStore, dataDir string, addPath func(name, path string) error) error {
+	stage, err := os.MkdirTemp(dataDir, backupStagingPrefix)
 	if err != nil {
 		return fmt.Errorf("create staging dir: %w", err)
 	}
@@ -374,7 +385,7 @@ func (s *server) addSnapshot(addPath func(name, path string) error) error {
 		return fmt.Errorf("secure staging dir: %w", err)
 	}
 	snapPath := filepath.Join(stage, "controld.db")
-	if err := s.store.SnapshotTo(snapPath); err != nil {
+	if err := st.SnapshotTo(snapPath); err != nil {
 		return fmt.Errorf("snapshot database: %w", err)
 	}
 	if err := addPath("controld.db", snapPath); err != nil {
