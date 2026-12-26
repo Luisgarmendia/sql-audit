@@ -10,8 +10,11 @@ sources:
   - agent/crates/agent-bin/src/recovery.rs
   - agent/crates/agent-bin/src/platform_windows.rs
   - agent/crates/agent-bin/src/platform_unix.rs
+  - agent/crates/agent-bin/src/runner.rs
+  - agent/crates/agent-bin/src/main.rs
+  - agent/crates/agent-bin/src/service.rs
   - scripts/ci/agent-service.mjs
-verified: db5df24
+verified: 8b945da
 status: current
 ---
 
@@ -51,11 +54,15 @@ returns the reason in `update_blocked`. It is applied once the settings are fixe
 ### Windows services installed by a script
 
 At each start the service repairs its own recovery settings and logs what it
-changed: it creates restart actions only when none are configured, and sets the
-failure flag only when every action is a restart. Reboot, run-command, "Take no
-action" and mixed lists are an administrator's choice: nothing is changed and the
-flag is not set. It needs the rights to repair (LocalSystem has them) and never
-touches another service.
+changed: it creates restart actions only when none are configured **and the
+non-crash failure flag is not set** (an older install that never configured
+recovery), and sets the failure flag only when every action is a restart. An
+empty action list with the failure flag is a deliberate operator choice: it is
+left empty, and the agent then reports `recovery_not_configured`, does not
+offer restart and blocks self-update (`update_blocked`) instead of silently
+re-adding restarts. Reboot, run-command, "Take no action" and mixed lists are
+an administrator's choice: nothing is changed and the flag is not set. It needs
+the rights to repair (LocalSystem has them) and never touches another service.
 
 An agent **older than this repair** cannot do it. If its service has no failure flag,
 its self-update stops it and nothing starts it again. Before updating such an agent,
@@ -74,9 +81,14 @@ older script registered without the `service` subcommand (see
 
 After three starts without reaching the control plane, the new version puts the
 previous binary back **first**, even if the recovery is not verified: a version that
-crashes on start must not stay on disk. It then exits only when it will be started
-again; otherwise it keeps running and the previous version takes effect at the next
-start.
+crashes on start must not stay on disk. The startup rollback check runs before
+configuration validation and logging initialization in both the foreground and
+service paths, so a version that reaches the threshold and also fails during
+config or log startup is still rolled back; a verified rollback writes its
+notice before logging is initialized (stderr in foreground/journal, `agent.log`
+in the Windows service). It then exits
+only when it will be started again; otherwise it keeps running and the previous
+version takes effect at the next start.
 
 The `agent-service` workflow checks these rules against the Windows service manager
 and systemd on disposable CI runners (`scripts/ci/agent-service.mjs`). It is opt-in: it

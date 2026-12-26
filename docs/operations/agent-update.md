@@ -7,7 +7,10 @@ sources:
   - control-plane/internal/ingest/update.go
   - agent/crates/agent-core/src/update.rs
   - agent/crates/agent-core/src/apply.rs
-verified: db5df24
+  - agent/crates/agent-bin/src/main.rs
+  - agent/crates/agent-bin/src/runner.rs
+  - agent/crates/agent-bin/src/service.rs
+verified: 8b945da
 status: current
 ---
 
@@ -141,7 +144,17 @@ This is expected, not a crash.
 ## Confirmation and automatic rollback
 
 On start, when `pending.json` targets the running version, the agent
-increments `attempts` before connecting. The first successful heartbeat
+increments `attempts` before connecting. This check runs before configuration
+validation and logging/tracing initialization, in both the foreground and
+Windows service paths, using the data directory derived from `BUFFER_PATH` and
+the config file path without requiring a valid configuration. An update that
+reaches the rollback threshold and also fails during config or logging startup
+is therefore rolled back first; a verified rollback writes its notice before
+exiting to stderr in a foreground/journal run or to `agent.log` in the Windows
+service (for example `previous agent version restored; the restart guard
+verified that service recovery will start the agent again`). The applier is
+reused for the rest of
+the run, so a process start is counted once. The first successful heartbeat
 confirms the update: `pending.json` is removed and `agent-bin.exe.previous` is
 kept.
 
@@ -150,7 +163,8 @@ fails, it is retried on later heartbeats and the 10-minute timeout does not
 apply any more.
 
 The agent rolls back when `attempts` exceeds 3, or when 10 minutes pass after
-start without a successful heartbeat while unconfirmed. It records the
+start without a successful heartbeat while unconfirmed. The same rollback runs
+at the early startup check when `attempts` already exceeds 3. It records the
 version in `rejected.json`, copies `agent-bin.exe.previous` to a temp name,
 renames the running binary to `agent-bin.exe.failed` and the copy to
 `agent-bin.exe` (if that rename fails it falls back to copying `.previous`,

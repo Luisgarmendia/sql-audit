@@ -21,7 +21,10 @@ sources:
   - desktop/src/bin/setup/quiet.rs
   - agent/crates/agent-bin/src/install.rs
   - agent/crates/agent-bin/src/plan.rs
-verified: 1769dc3
+  - agent/crates/agent-bin/src/platform_windows.rs
+  - agent/crates/agent-bin/src/platform_unix.rs
+  - control-plane/internal/factory/install_templates.go
+verified: 8b945da
 status: current
 ---
 
@@ -277,8 +280,9 @@ agent-bin uninstall [--instance <id>] [--quiet] [--keep-data]
 - `install` requires privileges, checks that the TLS files named by `agent.conf` exist,
   stages the files under `<dir>.staging`, runs the configuration check against the staged
   copy unless `--skip-check`, stops an owned service, moves the files into place, and
-  registers and starts the service (`agent/crates/agent-bin/src/install.rs:install`). A
-  failed check leaves the existing installation untouched.
+  registers and starts the service (`agent/crates/agent-bin/src/install.rs:install`). The
+  service must stay Running/active for about 4 s after starting (bounded polls) or the
+  install fails. A failed check leaves the existing installation untouched.
 - Default install directories are per instance: `C:\Program Files\SQL Audit Platform\agent\<suffix>` on
   Windows and `/opt/sql-audit-platform/agent/<suffix>` on Linux; the service is `SqlAuditAgent$<suffix>` or
   `sqlaudit-agent-<suffix>.service`, so several instances can share one host
@@ -294,7 +298,10 @@ agent binary) and run it again, or re-run `agent-bin install` against an owned i
 `install` replaces the service only when it belongs to this agent (`install.rs:ensure_owned`).
 
 The manual bundle's `install-windows.ps1` registers the service with the same command line (`agent-bin.exe service
---config <agent.conf>`) and recovery actions, including restart after an exit with an error. A service registered by
+--config <agent.conf>`) and recovery actions, including restart after an exit with an error. Both
+`install-windows.ps1` and `install-systemd.sh` require the new service to stay Running/active for about 4 s
+before accepting the install; if it stops during that hold they roll back the partial new install and restart
+a migrated legacy service. A service registered by
 an older script lacks the `service` subcommand and does not start: run the `install-windows.ps1` of a fresh bundle
 again, which deletes and recreates that instance's service.
 

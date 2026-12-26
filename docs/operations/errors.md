@@ -8,7 +8,7 @@ sources:
   - control-plane/cmd/controld/*.go
   - control-plane/internal/svc/*.go
   - agent/crates/agent-bin/src/*.rs
-verified: 1769dc3
+verified: 8b945da
 status: current
 ---
 
@@ -320,6 +320,15 @@ On non-Windows platforms `agent-bin service` simply runs in the foreground
 (`agent/crates/agent-bin/src/service.rs`, the non-Windows `run`), so it logs to stderr like
 the foreground mode.
 
+On Linux the pipeline takes an abstract Unix socket lock per canonical data directory before
+opening the buffer. A second pipeline run (foreground or `service`) fails fast with
+`An agent is already running for the data directory <dir>.`
+(`Ya hay un agente en ejecución para el directorio de datos <dir>.` in Spanish), or
+`Could not lock the agent instance (<error>)`
+(`No se pudo bloquear la instancia del agente (<error>)`). Management commands are not
+blocked. A verified startup update rollback writes its notice before tracing initialization
+to the same sink: stderr in a foreground/journal run, `agent.log` in the Windows service.
+
 `<dir>` is the directory of the file given by `--config`, else the executable's directory
 (`agent/crates/agent-bin/src/service.rs:log_path`). The log file is capped at
 `MAX_LOG_BYTES = 5 * 1024 * 1024`; when the cap is reached it is renamed to `agent.log.1`
@@ -400,7 +409,13 @@ Configuration rejections surface as `invalid configuration: <cause>` (context ad
 `stopping the service`, `deleting the service`, and on Unix `this command requires root
 privileges: re-run it with sudo`
 (`agent/crates/agent-bin/src/install.rs`, `agent/crates/agent-bin/src/platform_windows.rs`,
-`agent/crates/agent-bin/src/platform_unix.rs`).
+`agent/crates/agent-bin/src/platform_unix.rs`). Starting a service also fails if it does not
+stay Running/active for 4 seconds:
+`the service did not stay Running for 4 seconds after starting; see <log>` (Windows) or
+``the service did not stay active for 4 seconds after starting; see `journalctl -u <unit>` `` (Linux).
+The factory bundle scripts fail with
+`service <name> stopped within N seconds of starting` (Windows) or
+`<name> stopped within N seconds of starting` (Linux).
 
 ## Service control (controld)
 

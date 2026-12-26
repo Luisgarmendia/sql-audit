@@ -6,8 +6,10 @@ sources:
   - control-plane/internal/factory/install_templates.go
   - agent/crates/agent-bin/src/plan.rs
   - agent/crates/agent-bin/src/install.rs
+  - agent/crates/agent-bin/src/platform_unix.rs
+  - agent/crates/agent-bin/src/main.rs
   - agent/crates/agent-bin/src/secret.rs
-verified: db5df24
+verified: 8b945da
 status: current
 ---
 
@@ -30,11 +32,20 @@ sudo ./agent-bin install --config ./agent.conf        # add --skip-check to skip
 1. creates the `sqlaudit` group and system user (no login shell, home = install dir) when missing;
 2. copies the files into `/opt/sql-audit-platform/agent/<instance>` (or `--install-dir`);
 3. hands the directory and everything in it to `sqlaudit:sqlaudit` (the executable stays `root`, mode 0755);
-4. writes `/etc/systemd/system/<unit>.service`, enables it and restarts it, failing unless it becomes active.
+4. writes `/etc/systemd/system/<unit>.service`, enables it and restarts it, requiring it to stay active for
+   about 4 s; if it stops during that hold the install fails (the rollback removes a partial new install and
+   restarts a migrated legacy service).
 
 Check with `systemctl status <unit>` or `sudo sqlaudit-agent status`; logs are in `journalctl -u <unit>`.
 Remove with `sudo sqlaudit-agent uninstall [--keep-data]` (add `--instance <id>` when the host has
 several).
+
+Only one agent pipeline runs per instance/data directory on Linux, whether started in the foreground or by
+systemd. A second `agent-bin` (or `agent-bin service`) against the same data directory fails fast before
+opening the buffer with `Ya hay un agente en ejecución para el directorio de datos <dir>.`
+(`An agent is already running for the data directory <dir>.` with `--lang en`). The lock is an abstract Unix
+socket per canonical data directory, released by the kernel when the process exits or crashes. Management
+commands (`console`, `status`, `check`, `config …`, `discover`, `peek`) are not blocked.
 
 Manage the installed agent only with `sudo sqlaudit-agent ...`, never `sudo <install dir>/agent-bin`:
 the install directory is writable by the `sqlaudit` account, so that would run as root a file the
@@ -95,6 +106,9 @@ the executable's folder are inside `ReadWritePaths`). The staged file is made ex
 probed with `--version`.
 
 The restart is done by systemd, not by the agent: after the swap the agent exits with an error and
-`Restart=always` starts the new binary after `RestartSec=5`. A new binary that does not confirm a heartbeat
+`Restart=always` starts the new binary after `RestartSec=5`. At startup the rollback check runs before
+configuration validation and logging initialization, so once `attempts` exceeds 3 the previous binary is
+restored even if the new one fails to load its configuration or start logging; a verified rollback writes
+its notice to stderr (journal) before exiting. A new binary that does not confirm a heartbeat
 (3 starts or 10 minutes) is rolled back to `agent-bin.previous` the same way. See
 [agent-update.md](agent-update.md) and [update-troubleshooting.md](update-troubleshooting.md).

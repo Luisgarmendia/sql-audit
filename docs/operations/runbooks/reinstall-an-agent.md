@@ -7,6 +7,7 @@ sources:
   - agent/crates/agent-bin/src/instance_suffix.rs
   - control-plane/internal/factory/service_name.go
   - control-plane/internal/factory/install_scripts.go
+  - control-plane/internal/factory/install_templates.go
   - agent/crates/agent-bin/src/main.rs
   - agent/crates/agent-bin/src/check.rs
   - agent/crates/agent-bin/src/platform_windows.rs
@@ -18,7 +19,7 @@ sources:
   - desktop/src/bin/setup/args.rs
   - desktop/src/bin/setup/core.rs
   - desktop/src/bin/setup/quiet.rs
-verified: da83a80
+verified: 8b945da
 status: current
 ---
 
@@ -129,8 +130,9 @@ agent-bin status [--instance <id>]
    prints `the configuration failed the check; nothing was installed or changed (fix
    agent.conf or pass --skip-check)` and leaves the old installation untouched.
 5. Stops and removes the owned service, renames the staged files into place, registers and
-   starts the service, then prints the service name, directory, config path, version and the
-   uninstall command (`install`).
+   starts the service, requires it to stay Running/active for about 4 s (the install fails if
+   it stops during the hold), then prints the service name, directory, config path, version
+   and the uninstall command (`install`).
 
 ### Service, directories and config file
 
@@ -205,7 +207,8 @@ Run each instance's installer or bundle; they do not replace each other.
   1. stop the legacy service (it stays registered, its files stay);
   2. copy its buffer, cursor, rules (`exclusions.json`) and logs into the new directory,
      never overwriting a file the new instance already has and merging directories;
-  3. stage the new files, create and start the new service and confirm it is running;
+  3. stage the new files, create and start the new service and confirm it stays running for
+     about 4 s;
   4. only then delete the legacy service and its old files (if a legacy file was kept
      because the new instance already had one, that state stays in the old directory and a
      note says so).
@@ -259,6 +262,7 @@ Run each instance's installer or bundle; they do not replace each other.
 | `config file <path> not found` / `install needs --config <path>` | Wrong `--config` (`parse_install_args`) | Pass the extracted `agent.conf` |
 | `this command requires administrator privileges: run this command from an elevated prompt (Run as administrator)` / `this command requires root privileges: re-run it with sudo` | Not elevated (`platform_windows.rs`/`platform_unix.rs:require_privileges`) | Rerun elevated |
 | `the service did not reach Running; see <dir>\logs\agent.log` / `the service did not become active; see journalctl -u sqlaudit-agent-<suffix>.service` | The service started but crashed (`platform_windows.rs`/`platform_unix.rs:register_and_start`) | Read the named log |
+| `the service did not stay Running for 4 seconds after starting; see <dir>\logs\agent.log` / `the service did not stay active for 4 seconds after starting; see journalctl -u sqlaudit-agent-<suffix>.service` | The service reached Running/active and then stopped during the installer's 4-second hold (`platform_windows.rs`/`platform_unix.rs:register_and_start`) | Read the named log; fix the cause and reinstall. The factory scripts fail similarly (`service <name> stopped within N seconds of starting` / `<name> stopped within N seconds of starting`) and roll back a partial new install, restarting a migrated legacy service |
 | `unknown or incomplete option: <name>` / `unrecognised argument: ...` | Bad installer argument (`desktop/src/bin/setup/args.rs:parse`) | Use `/quiet`, `/installdir=`, `/extract=` or `KEY=VALUE` |
 | `this installer must run as root` | Linux `.run` without root and without `--extract` (`installer.go:linuxRunHeader`) | Use `sudo`, or `--extract <dir>` only to unpack |
 | `unknown variable: <KEY>` | Override key not present in `agent.conf` (`installer.go:linuxRunHeader`) | Use a documented key ([configuration](../config.md)) |
