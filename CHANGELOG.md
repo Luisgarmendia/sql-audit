@@ -5,6 +5,46 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.64] - 2026-12-26
+
+### Antes de actualizar
+
+- Haga una copia de seguridad.
+- Actualice el servidor y las dos consolas; esta versión cambia el servidor (incluye la migración
+  automática de base de datos 0048, que agrega la tabla de inscripciones de MFA) y las consolas
+  web y de escritorio (agregan el paso de verificación MFA al iniciar sesión y la subsección
+  MFA en Ajustes › Seguridad).
+- Los inicios de sesión existentes sin MFA siguen funcionando sin cambios.
+- El token de administrador `admin.token` sigue siendo el acceso de emergencia sin MFA.
+
+### Novedades
+
+- Autenticación en dos pasos (TOTP) opcional para los inicios de sesión de directorio (LDAP):
+  inscríbala desde Ajustes › Seguridad (MFA) en la consola web o de escritorio, que muestra una
+  sola vez el secreto, un URI `otpauth://` y diez códigos de recuperación de un solo uso.
+- Confirme la inscripción con un código para activarla; después, el inicio de sesión pide un
+  código de 6 dígitos o un código de recuperación.
+- Desactive la MFA con un código vigente y, si pierde el dispositivo, restablezca la cuenta
+  localmente con `controld mfa-reset -username <user>`.
+- Compatible con aplicaciones de autenticación de Android y de escritorio (SHA1, 6 dígitos,
+  30 s).
+
+### Mejoras
+
+- Se rechaza la repetición de un código ya usado, los códigos de recuperación se consumen al
+  usarse y se guardan como hash, y el secreto TOTP se guarda cifrado con la clave maestra de la
+  plataforma.
+- El inicio de sesión muestra un paso claro de verificación y errores `mfa_required` o
+  `mfa_invalid`.
+- Las cuentas de directorio con perfil de solo lectura también pueden inscribir MFA.
+- Las sesiones de token de administrador y de token de API no pueden gestionar MFA (el acceso
+  de emergencia queda sin inscripción).
+
+### Correcciones
+
+- El acceso administrativo por directorio ya puede exigir un segundo factor; la consola muestra
+  el paso de verificación cuando la cuenta lo tiene activo.
+
 ## [0.1.63] - 2026-12-26
 
 ### Antes de actualizar
