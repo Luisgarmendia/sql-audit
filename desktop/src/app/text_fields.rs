@@ -206,6 +206,30 @@ macro_rules! field_slot {
                 &$($m)? $this.noise.filter_edit,
                 EditOpts::default(),
             )),
+            FieldId::Maintenance(index) => $this.maintenance.form.$as().and_then(|form| {
+                match index {
+                    maintenance_model::STARTS_FIELD => Some((
+                        &$($m)? form.starts_local,
+                        &$($m)? form.starts_edit,
+                        EditOpts::default(),
+                    )),
+                    maintenance_model::ENDS_FIELD => Some((
+                        &$($m)? form.ends_local,
+                        &$($m)? form.ends_edit,
+                        EditOpts::default(),
+                    )),
+                    maintenance_model::NOTE_FIELD => Some((
+                        &$($m)? form.note,
+                        &$($m)? form.note_edit,
+                        EditOpts {
+                            multiline: true,
+                            normalize_newlines: true,
+                            ..EditOpts::default()
+                        },
+                    )),
+                    _ => None,
+                }
+            }),
         }
     };
 }
@@ -319,6 +343,9 @@ impl ControlPlane {
                 self.label_focused,
                 self.statement_focused,
             );
+        }
+        if let Some(field) = self.maintenance_focused_field() {
+            return Some(field);
         }
         if self.view == View::Alarms
             && self
@@ -606,6 +633,7 @@ impl ControlPlane {
             }
             FieldId::TimelinePrincipal | FieldId::TimelineHost => {}
             FieldId::NoiseValueFilter => self.noise.value_filter_changed(),
+            FieldId::Maintenance(index) => self.maintenance_edited(index),
         }
         cx.notify();
     }

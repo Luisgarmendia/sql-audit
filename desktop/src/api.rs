@@ -5995,6 +5995,172 @@ pub fn delete_report_decision(
     send_action(base, token, tls, "DELETE", &report_decision_path(id), None)
 }
 
+// ---- maintenance windows --------------------------------------------------
+
+pub const MAINTENANCE_NOTE_MAX: usize = 2000;
+
+/// One maintenance window of `/api/maintenance-windows`. Missing or null fields
+/// fall back to their zero value; `instance_id` is `None` for all instances.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct MaintenanceWindow {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub id: String,
+    #[serde(default)]
+    pub instance_id: Option<String>,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub starts_at: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub ends_at: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub note: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub created_by: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub created_at: String,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub active: bool,
+}
+
+pub fn maintenance_windows_path() -> &'static str {
+    "/api/maintenance-windows"
+}
+
+pub fn maintenance_window_path(id: &str) -> String {
+    format!(
+        "{}/{}",
+        maintenance_windows_path(),
+        encode_query_value(id)
+    )
+}
+
+pub fn parse_maintenance_windows(body: &[u8]) -> Result<Vec<MaintenanceWindow>, String> {
+    serde_json::from_slice::<Option<Vec<MaintenanceWindow>>>(body)
+        .map(Option::unwrap_or_default)
+        .map_err(|err| {
+            i18n::t_fmt(
+                "api.invalid_response",
+                &[("err", &err.to_string())],
+            )
+        })
+}
+
+/// Body of the maintenance window payload after the localized form already
+/// checked its fields. The single owner of the wire shape.
+pub fn maintenance_window_body_value(
+    instance_id: Option<&str>,
+    starts_at: &str,
+    ends_at: &str,
+    note: &str,
+) -> Value {
+    let instance = instance_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    json!({
+        "instance_id": instance,
+        "starts_at": starts_at,
+        "ends_at": ends_at,
+        "note": note,
+    })
+}
+
+/// Validates and builds the JSON body of `POST`/`PUT /api/maintenance-windows`.
+/// Timestamps are normalized to RFC 3339 UTC; the server requires `ends_at`
+/// after `starts_at` and a note of at most 2000 characters.
+pub fn maintenance_window_body(
+    instance_id: Option<&str>,
+    starts_at: &str,
+    ends_at: &str,
+    note: &str,
+) -> Result<Value, String> {
+    let starts = format::parse_time(starts_at.trim())
+        .ok_or_else(|| i18n::t("maintenance.err.startInvalid").to_string())?;
+    let ends = format::parse_time(ends_at.trim())
+        .ok_or_else(|| i18n::t("maintenance.err.endInvalid").to_string())?;
+    if ends <= starts {
+        return Err(i18n::t("maintenance.err.order").to_string());
+    }
+    let note = note.trim();
+    if note.chars().count() > MAINTENANCE_NOTE_MAX {
+        return Err(i18n::t("maintenance.err.noteLong").to_string());
+    }
+    let rfc = |time: DateTime<Utc>| time.to_rfc3339_opts(SecondsFormat::Secs, true);
+    Ok(maintenance_window_body_value(
+        instance_id,
+        &rfc(starts),
+        &rfc(ends),
+        note,
+    ))
+}
+
+/// `GET /api/maintenance-windows` (viewer readable).
+pub fn fetch_maintenance_windows(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+) -> Result<Vec<MaintenanceWindow>, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    let rows: Option<Vec<MaintenanceWindow>> =
+        get_json(&agent, base, token, maintenance_windows_path())?;
+    Ok(rows.unwrap_or_default())
+}
+
+/// `POST /api/maintenance-windows` (admin only).
+pub fn create_maintenance_window(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    body: &Value,
+) -> Result<(), String> {
+    send_request(
+        base,
+        token,
+        tls,
+        "POST",
+        maintenance_windows_path(),
+        Some(body),
+        ACTION_TIMEOUT,
+    )
+    .map(|_| ())
+}
+
+/// `PUT /api/maintenance-windows/{id}` (admin only).
+pub fn update_maintenance_window(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+    body: &Value,
+) -> Result<(), String> {
+    let path = maintenance_window_path(id);
+    send_request(
+        base,
+        token,
+        tls,
+        "PUT",
+        &path,
+        Some(body),
+        ACTION_TIMEOUT,
+    )
+    .map(|_| ())
+}
+
+/// `DELETE /api/maintenance-windows/{id}` (admin only).
+pub fn delete_maintenance_window(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+) -> Result<(), String> {
+    send_action(
+        base,
+        token,
+        tls,
+        "DELETE",
+        &maintenance_window_path(id),
+        None,
+    )
+}
+
 #[cfg(test)]
 mod alert_rule_tests {
     use super::*;
@@ -10381,5 +10547,255 @@ mod integrity_api_tests {
         );
         assert_eq!(filter_key_label("object"), "objeto");
         assert_eq!(filter_key_label("statement"), "sentencia");
+    }
+}
+
+#[cfg(test)]
+mod maintenance_api_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    fn request_complete(request: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(request);
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+            return false;
+        };
+        let length = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())?
+            })
+            .unwrap_or(0);
+        body.len() >= length
+    }
+
+    fn serve(
+        answers: Vec<(u16, &'static str)>,
+    ) -> (String, std::thread::JoinHandle<Vec<(String, String)>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (code, body) in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut buf = [0u8; 4096];
+                let mut n = stream.read(&mut buf).unwrap();
+                while !request_complete(&buf[..n]) {
+                    let more = stream.read(&mut buf[n..]).unwrap();
+                    if more == 0 {
+                        break;
+                    }
+                    n += more;
+                }
+                let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                let head = text.split("\r\n\r\n").next().unwrap_or("");
+                let line = head.lines().next().unwrap_or("").to_string();
+                let sent_body = text
+                    .split_once("\r\n\r\n")
+                    .map(|(_, body)| body.to_string())
+                    .unwrap_or_default();
+                seen.push((line, sent_body));
+                let response = format!(
+                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+            seen
+        });
+        (format!("http://127.0.0.1:{port}"), handle)
+    }
+
+    #[test]
+    fn maintenance_paths_and_encoded_ids_match_the_api() {
+        assert_eq!(maintenance_windows_path(), "/api/maintenance-windows");
+        assert_eq!(
+            maintenance_window_path("w/1"),
+            "/api/maintenance-windows/w%2F1"
+        );
+        assert_eq!(
+            maintenance_window_path("a b"),
+            "/api/maintenance-windows/a%20b"
+        );
+    }
+
+    #[test]
+    fn maintenance_window_struct_tolerates_missing_and_null_fields() {
+        let rows = parse_maintenance_windows(
+            br#"[{"id":"w1","instance_id":null,"starts_at":"2026-05-01T16:00:00Z","ends_at":"2026-05-01T17:00:00Z","note":null,"created_by":null,"created_at":null,"active":true},{"id":"w2"}]"#,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].instance_id, None);
+        assert_eq!(rows[0].note, "");
+        assert_eq!(rows[0].created_by, "");
+        assert!(rows[0].active);
+        assert_eq!(rows[1], MaintenanceWindow {
+            id: "w2".into(),
+            ..MaintenanceWindow::default()
+        });
+        assert!(parse_maintenance_windows(b"null").unwrap().is_empty());
+        let err = parse_maintenance_windows(b"nope").unwrap_err();
+        assert!(err.starts_with("Respuesta no válida"), "{err}");
+    }
+
+    #[test]
+    fn maintenance_body_trims_normalizes_and_validates_like_the_server() {
+        assert_eq!(
+            maintenance_window_body(
+                Some("  "),
+                "2026-05-01T10:00:00-06:00",
+                "2026-05-01T11:30:00-06:00",
+                " Ventana ",
+            )
+            .unwrap(),
+            json!({
+                "instance_id": null,
+                "starts_at": "2026-05-01T16:00:00Z",
+                "ends_at": "2026-05-01T17:30:00Z",
+                "note": "Ventana",
+            })
+        );
+        assert_eq!(
+            maintenance_window_body(
+                Some(" i1 "),
+                "2026-05-01T10:00:00Z",
+                "2026-05-01T11:00:00Z",
+                "",
+            )
+            .unwrap()["instance_id"],
+            "i1"
+        );
+        assert_eq!(
+            maintenance_window_body(None, "junk", "2026-05-01T11:00:00Z", "")
+                .unwrap_err(),
+            "El inicio no es una fecha válida."
+        );
+        assert_eq!(
+            maintenance_window_body(None, "2026-05-01T10:00:00Z", "junk", "")
+                .unwrap_err(),
+            "El fin no es una fecha válida."
+        );
+        assert_eq!(
+            maintenance_window_body(
+                None,
+                "2026-05-01T11:00:00Z",
+                "2026-05-01T11:00:00Z",
+                ""
+            )
+            .unwrap_err(),
+            "El fin debe ser posterior al inicio."
+        );
+        let long = "x".repeat(MAINTENANCE_NOTE_MAX + 1);
+        assert_eq!(
+            maintenance_window_body(
+                None,
+                "2026-05-01T10:00:00Z",
+                "2026-05-01T11:00:00Z",
+                &long
+            )
+            .unwrap_err(),
+            "La nota admite como máximo 2000 caracteres."
+        );
+        let max = "x".repeat(MAINTENANCE_NOTE_MAX);
+        assert!(
+            maintenance_window_body(
+                None,
+                "2026-05-01T10:00:00Z",
+                "2026-05-01T11:00:00Z",
+                &max
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn maintenance_requests_send_the_expected_method_path_and_body() {
+        const LIST: &str = r#"[{"id":"w1","instance_id":null,"starts_at":"2026-05-01T16:00:00Z","ends_at":"2026-05-01T17:00:00Z","note":"n","created_by":"ana","created_at":"2026-05-01T10:00:00Z","active":true}]"#;
+        let (base, server) = serve(vec![
+            (200, LIST),
+            (201, r#"{"id":"w2"}"#),
+            (200, r#"{"id":"w2"}"#),
+            (204, ""),
+        ]);
+        let tls = TlsConfig::default();
+        let rows = fetch_maintenance_windows(&base, "tok", &tls).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].created_by, "ana");
+        assert!(rows[0].active);
+        let body = maintenance_window_body(
+            Some("i1"),
+            "2026-05-01T16:00:00Z",
+            "2026-05-01T17:00:00Z",
+            " note ",
+        )
+        .unwrap();
+        create_maintenance_window(&base, "tok", &tls, &body).unwrap();
+        update_maintenance_window(&base, "tok", &tls, "w/2", &body).unwrap();
+        delete_maintenance_window(&base, "tok", &tls, "w/2").unwrap();
+        let seen = server.join().unwrap();
+        assert_eq!(
+            seen[0].0,
+            "GET /api/maintenance-windows HTTP/1.1"
+        );
+        assert_eq!(
+            seen[1].0,
+            "POST /api/maintenance-windows HTTP/1.1"
+        );
+        assert_eq!(
+            seen[2].0,
+            "PUT /api/maintenance-windows/w%2F2 HTTP/1.1"
+        );
+        assert_eq!(
+            seen[3].0,
+            "DELETE /api/maintenance-windows/w%2F2 HTTP/1.1"
+        );
+        let sent: Value = serde_json::from_str(&seen[1].1).unwrap();
+        assert_eq!(sent["instance_id"], "i1");
+        assert_eq!(sent["note"], "note");
+        let updated: Value = serde_json::from_str(&seen[2].1).unwrap();
+        assert_eq!(updated, sent);
+    }
+
+    #[test]
+    fn maintenance_errors_map_unauthorized_forbidden_and_server_details() {
+        let tls = TlsConfig::default();
+        let (base, server) = serve(vec![(401, r#"{"error":"unauthorized"}"#)]);
+        let err = fetch_maintenance_windows(&base, "tok", &tls).unwrap_err();
+        assert_eq!(err, FetchError::Unauthorized);
+        assert_eq!(server.join().unwrap().len(), 1);
+
+        let body = maintenance_window_body(
+            None,
+            "2026-05-01T16:00:00Z",
+            "2026-05-01T17:00:00Z",
+            "",
+        )
+        .unwrap();
+        let (base, server) = serve(vec![(403, r#"{"error":"forbidden"}"#)]);
+        let err = create_maintenance_window(&base, "tok", &tls, &body).unwrap_err();
+        assert_eq!(err, crate::auth::viewer_hint());
+        assert_eq!(server.join().unwrap().len(), 1);
+
+        let (base, server) = serve(vec![(
+            400,
+            r#"{"error":"ends_at must be after starts_at"}"#,
+        )]);
+        let err = update_maintenance_window(&base, "tok", &tls, "w1", &body).unwrap_err();
+        assert!(err.contains("ends_at must be after starts_at"), "{err}");
+        assert_eq!(server.join().unwrap().len(), 1);
+
+        let (base, server) = serve(vec![(
+            404,
+            r#"{"error":"maintenance window not found"}"#,
+        )]);
+        let err = delete_maintenance_window(&base, "tok", &tls, "w1").unwrap_err();
+        assert!(err.contains("maintenance window not found"), "{err}");
+        assert_eq!(server.join().unwrap().len(), 1);
     }
 }

@@ -3,7 +3,9 @@
 use std::cell::RefCell;
 use std::time::SystemTime;
 
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDateTime, NaiveTime, Utc};
+use chrono::{
+    DateTime, Datelike, Duration as ChronoDuration, NaiveDateTime, NaiveTime, SecondsFormat, Utc,
+};
 
 use crate::i18n;
 
@@ -40,6 +42,75 @@ impl Zone {
         let (_, offset) = self.periods[index.saturating_sub(1)];
         at.naive_utc() + ChronoDuration::seconds(offset)
     }
+
+    /// Instant of a wall clock in this zone. A repeated time is the first of
+    /// the two; a skipped one moves forward by the size of the gap.
+    fn wall_to_utc(&self, wall: NaiveDateTime) -> DateTime<Utc> {
+        let wall_utc = DateTime::<Utc>::from_naive_utc_and_offset(wall, Utc);
+        let offset_at = |at: DateTime<Utc>| {
+            self.local(at)
+                .signed_duration_since(at.naive_utc())
+                .num_seconds()
+        };
+        // Offsets on both sides of any change near that time.
+        let before =
+            wall_utc - ChronoDuration::seconds(offset_at(wall_utc - ChronoDuration::days(1)));
+        let after =
+            wall_utc - ChronoDuration::seconds(offset_at(wall_utc + ChronoDuration::days(1)));
+        [before, after]
+            .into_iter()
+            .filter(|instant| self.local(*instant) == wall)
+            .min()
+            .unwrap_or(before)
+    }
+}
+
+fn parse_zone_input(value: &str) -> Option<NaiveDateTime> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M")
+        .or_else(|_| NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S"))
+        .ok()
+}
+
+/// Instant of a `YYYY-MM-DDTHH:MM` wall clock typed in `zone`, in RFC 3339
+/// UTC. A repeated hour means the first of the two; a skipped one moves
+/// forward by the gap.
+pub fn zone_input_to_rfc3339(value: &str, zone: &Zone) -> Option<String> {
+    let wall = parse_zone_input(value)?;
+    Some(
+        zone.wall_to_utc(wall)
+            .to_rfc3339_opts(SecondsFormat::Secs, true),
+    )
+}
+
+/// `YYYY-MM-DDTHH:MM` wall clock of an RFC 3339 instant in `zone`.
+pub fn zone_rfc3339_to_input(value: &str, zone: &Zone) -> Option<String> {
+    let time = parse_time(value)?;
+    Some(zone.local(time).format("%Y-%m-%dT%H:%M").to_string())
+}
+
+/// [`zone_input_to_rfc3339`] in the platform zone (UTC while unknown).
+pub fn local_input_to_rfc3339(value: &str) -> Option<String> {
+    let wall = parse_zone_input(value)?;
+    ZONE.with(|zone| match zone.borrow().as_ref() {
+        Some(zone) => Some(
+            zone.wall_to_utc(wall)
+                .to_rfc3339_opts(SecondsFormat::Secs, true),
+        ),
+        None => Some(
+            DateTime::<Utc>::from_naive_utc_and_offset(wall, Utc)
+                .to_rfc3339_opts(SecondsFormat::Secs, true),
+        ),
+    })
+}
+
+/// [`zone_rfc3339_to_input`] in the platform zone (UTC while unknown).
+pub fn rfc3339_to_local_input(value: &str) -> Option<String> {
+    let time = parse_time(value)?;
+    Some(local_time(time).format("%Y-%m-%dT%H:%M").to_string())
 }
 
 thread_local! {
@@ -794,6 +865,32 @@ mod day_bucket_tests {
         parse_time(text).unwrap()
     }
 
+    fn zone(name: &str, periods: &[(&str, i64)]) -> Zone {
+        Zone::new(
+            name,
+            periods
+                .iter()
+                .map(|(from, offset)| (at(from), *offset))
+                .collect(),
+        )
+        .unwrap()
+    }
+
+    fn tegucigalpa() -> Zone {
+        zone("America/Tegucigalpa", &[("2000-01-01T00:00:00Z", -21600)])
+    }
+
+    fn new_york() -> Zone {
+        zone(
+            "America/New_York",
+            &[
+                ("2025-11-02T06:00:00Z", -18000),
+                ("2026-03-08T07:00:00Z", -14400),
+                ("2026-11-01T06:00:00Z", -18000),
+            ],
+        )
+    }
+
     #[test]
     fn day_buckets_end_where_the_server_says() {
         // New York skips an hour on 2026-03-08, a day of 23 hours.
@@ -828,6 +925,77 @@ mod day_bucket_tests {
         assert_eq!(format_calendar_day("2026-12-01"), "01 dic 2026");
         assert_eq!(format_calendar_day("pronto"), "pronto");
         assert_eq!(format_calendar_day(""), "");
+        set_zone(None);
+    }
+
+    #[test]
+    fn wall_clock_inputs_round_trip_in_fixed_and_dst_zones() {
+        let hn = tegucigalpa();
+        assert_eq!(
+            zone_input_to_rfc3339("2026-05-01T10:00", &hn).as_deref(),
+            Some("2026-05-01T16:00:00Z")
+        );
+        assert_eq!(
+            zone_rfc3339_to_input("2026-05-01T16:00:00Z", &hn).as_deref(),
+            Some("2026-05-01T10:00")
+        );
+        assert_eq!(
+            zone_input_to_rfc3339("2026-05-01T10:00:30", &hn).as_deref(),
+            Some("2026-05-01T16:00:30Z")
+        );
+        // New York skips 02:00-03:00 on 8 March 2026 and repeats
+        // 01:00-02:00 on 1 November 2026.
+        let ny = new_york();
+        assert_eq!(
+            zone_input_to_rfc3339("2026-03-08T01:30", &ny).as_deref(),
+            Some("2026-03-08T06:30:00Z")
+        );
+        assert_eq!(
+            zone_input_to_rfc3339("2026-03-08T03:30", &ny).as_deref(),
+            Some("2026-03-08T07:30:00Z")
+        );
+        assert_eq!(
+            zone_input_to_rfc3339("2026-03-08T02:30", &ny).as_deref(),
+            Some("2026-03-08T07:30:00Z")
+        );
+        assert_eq!(
+            zone_input_to_rfc3339("2026-11-01T01:30", &ny).as_deref(),
+            Some("2026-11-01T05:30:00Z")
+        );
+        assert_eq!(
+            zone_input_to_rfc3339("2026-11-01T02:30", &ny).as_deref(),
+            Some("2026-11-01T07:30:00Z")
+        );
+        assert_eq!(
+            zone_rfc3339_to_input("2026-03-08T06:30:00Z", &ny).as_deref(),
+            Some("2026-03-08T01:30")
+        );
+        assert_eq!(zone_input_to_rfc3339("", &hn), None);
+        assert_eq!(zone_input_to_rfc3339("junk", &hn), None);
+        assert_eq!(zone_rfc3339_to_input("junk", &hn), None);
+    }
+
+    #[test]
+    fn current_zone_input_helpers_follow_the_platform_zone_or_utc() {
+        set_zone(None);
+        assert_eq!(
+            local_input_to_rfc3339("2026-05-01T10:00").as_deref(),
+            Some("2026-05-01T10:00:00Z")
+        );
+        assert_eq!(
+            rfc3339_to_local_input("2026-05-01T10:00:00Z").as_deref(),
+            Some("2026-05-01T10:00")
+        );
+        set_zone(Some(tegucigalpa()));
+        assert_eq!(
+            local_input_to_rfc3339("2026-05-01T10:00").as_deref(),
+            Some("2026-05-01T16:00:00Z")
+        );
+        assert_eq!(
+            rfc3339_to_local_input("2026-05-01T16:00:00Z").as_deref(),
+            Some("2026-05-01T10:00")
+        );
+        assert_eq!(local_input_to_rfc3339("nope"), None);
         set_zone(None);
     }
 }

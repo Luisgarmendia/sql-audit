@@ -48,6 +48,8 @@ mod instance_help;
 mod integrity_view;
 mod ldap_view;
 mod logs_view;
+mod maintenance_model;
+mod maintenance_view;
 mod noise_view;
 mod notes_view;
 mod recommended_view;
@@ -187,6 +189,7 @@ enum AlarmPane {
     Incidents,
     Rules,
     Recommended,
+    Maintenance,
 }
 
 /// Keyboard-focusable lists of the Panel. Each keeps its own selected row.
@@ -314,6 +317,7 @@ enum Picker {
     ReportInstance,
     TimelineInstance,
     IntegrityInstance,
+    MaintenanceInstance,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -336,6 +340,7 @@ enum PickerValue {
     ReportInstance(Option<String>),
     TimelineInstance(Option<String>),
     IntegrityInstance(Option<String>),
+    MaintenanceInstance(Option<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -377,6 +382,7 @@ fn picker_id(picker: Picker) -> String {
         Picker::ReportInstance => "report-instance".to_string(),
         Picker::TimelineInstance => "timeline-instance".to_string(),
         Picker::IntegrityInstance => "integrity-instance".to_string(),
+        Picker::MaintenanceInstance => "maintenance-instance".to_string(),
     }
 }
 
@@ -2308,6 +2314,8 @@ pub struct ControlPlane {
     retention_focused: bool,
     smtp: smtp::SmtpForm,
     channels: channels_model::ChannelsState,
+    maintenance: maintenance_model::MaintenanceState,
+    maintenance_scroll: ScrollHandle,
     ldap: ldap::LdapForm,
     backup_form: Option<backup::BackupForm>,
     zone: zone_view::ZoneState,
@@ -2428,6 +2436,8 @@ impl ControlPlane {
             retention_focused: false,
             smtp: smtp::SmtpForm::default(),
             channels: channels_model::ChannelsState::default(),
+            maintenance: maintenance_model::MaintenanceState::default(),
+            maintenance_scroll: ScrollHandle::new(),
             ldap: ldap::LdapForm::default(),
             backup_form: None,
             zone: zone_view::ZoneState::default(),
@@ -2971,6 +2981,7 @@ impl ControlPlane {
             self.refresh_alarm_incidents(cx);
             self.load_incident_panel(cx);
             self.refresh_templates(cx);
+            self.refresh_maintenance(cx);
         }
         if self.view == View::Noise {
             self.refresh_noise(cx);
@@ -3266,7 +3277,7 @@ impl ControlPlane {
                 AlarmPane::Incidents => self.incident_count(),
                 AlarmPane::Rules => snapshot.alarms.rules.len(),
                 // The pane keeps its own selection.
-                AlarmPane::Recommended => 0,
+                AlarmPane::Recommended | AlarmPane::Maintenance => 0,
             },
         }
     }
@@ -3789,6 +3800,23 @@ impl ControlPlane {
             cx.notify();
             return;
         }
+        if self.maintenance.confirm_delete.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.view == View::Alarms
+            && self.alarm_pane == AlarmPane::Maintenance
+            && self.maintenance.form.is_some()
+        {
+            self.dropdown.close();
+            self.maintenance.close_form();
+            cx.notify();
+            return;
+        }
+        if self.maintenance.action_error.take().is_some() | self.maintenance.notice.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.view == View::Agents
             && (self.expanded_agent.take().is_some() | self.agents_filter.take().is_some())
         {
@@ -3866,6 +3894,10 @@ impl ControlPlane {
             self.archive.blur();
             self.channels.close_form();
             self.channels.confirm_delete = None;
+            if view != View::Alarms {
+                self.maintenance.leave();
+                self.maintenance_scroll = ScrollHandle::new();
+            }
             self.channels.message = None;
             self.noise.reset_transient();
             if previous == View::Databases || view == View::Databases {
@@ -3877,6 +3909,7 @@ impl ControlPlane {
             if view == View::Alarms {
                 self.refresh_alarm_incidents(cx);
                 self.refresh_templates(cx);
+                self.refresh_maintenance(cx);
             }
             if view == View::Noise {
                 self.refresh_noise(cx);
@@ -4037,6 +4070,25 @@ impl ControlPlane {
                 self.integrity.instance.as_ref(),
                 self.snapshot.as_ref(),
             ),
+            Picker::MaintenanceInstance => {
+                let instances = self
+                    .snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.instances.as_slice())
+                    .unwrap_or(&[]);
+                let current = self
+                    .maintenance
+                    .form
+                    .as_ref()
+                    .and_then(|form| form.instance_id.clone());
+                maintenance_model::instance_choices(current.as_deref(), instances)
+                    .into_iter()
+                    .map(|(value, label)| PickerOption {
+                        value: PickerValue::MaintenanceInstance(value),
+                        label,
+                    })
+                    .collect()
+            }
         }
     }
 
@@ -4144,10 +4196,28 @@ impl ControlPlane {
             Picker::IntegrityInstance => {
                 PickerValue::IntegrityInstance(self.integrity.instance.clone())
             }
+            Picker::MaintenanceInstance => PickerValue::MaintenanceInstance(
+                self.maintenance
+                    .form
+                    .as_ref()
+                    .and_then(|form| form.instance_id.clone()),
+            ),
         }
     }
 
     fn toggle_picker(&mut self, picker: Picker, cx: &mut Context<Self>) {
+        if picker == Picker::MaintenanceInstance {
+            let Some(form) = self
+                .maintenance
+                .form
+                .as_mut()
+                .filter(|form| !form.saving)
+            else {
+                return;
+            };
+            form.active = maintenance_model::FormField::Instance;
+            self.maintenance.focused = true;
+        }
         let options = self.picker_options(picker);
         let current = self.picker_current_value(picker);
         let values: Vec<PickerValue> = options.iter().map(|option| option.value.clone()).collect();
@@ -4340,6 +4410,10 @@ impl ControlPlane {
             }
             (Picker::IntegrityInstance, PickerValue::IntegrityInstance(instance)) => {
                 self.set_integrity_instance(instance, cx);
+                return;
+            }
+            (Picker::MaintenanceInstance, PickerValue::MaintenanceInstance(instance)) => {
+                self.set_maintenance_instance(instance, cx);
                 return;
             }
             _ => {
@@ -4565,6 +4639,14 @@ impl ControlPlane {
             self.incident_note_key(event, cx);
             return;
         }
+        if self.view == View::Alarms
+            && self.alarm_pane == AlarmPane::Maintenance
+            && self.maintenance.focused
+            && self.maintenance.form.is_some()
+        {
+            self.maintenance_key(event, cx);
+            return;
+        }
         if self.view == View::Noise && self.noise.form.is_some() {
             self.noise_form_key(event, cx);
             return;
@@ -4677,8 +4759,9 @@ impl ControlPlane {
                 return;
             }
         }
-        let alarms = self.view == View::Alarms;
-        if alarms
+        let in_alarms = self.view == View::Alarms;
+        let alarms = in_alarms && self.alarm_pane != AlarmPane::Maintenance;
+        if in_alarms
             && self.alarm_pane == AlarmPane::Recommended
             && self.recommended_list_key(pressed, cx)
         {
@@ -4686,13 +4769,14 @@ impl ControlPlane {
         }
         match pressed {
             "/" => self.focus_search(cx),
-            "tab" if alarms => {
-                self.alarm_pane = match self.alarm_pane {
+            "tab" if in_alarms => {
+                let next = match self.alarm_pane {
                     AlarmPane::Incidents => AlarmPane::Rules,
                     AlarmPane::Rules if !self.recommended.unsupported => AlarmPane::Recommended,
-                    AlarmPane::Rules | AlarmPane::Recommended => AlarmPane::Incidents,
+                    AlarmPane::Rules | AlarmPane::Recommended => AlarmPane::Maintenance,
+                    AlarmPane::Maintenance => AlarmPane::Incidents,
                 };
-                cx.notify();
+                self.select_alarm_pane(next, cx);
             }
             "a" if alarms => self.incident_action("ack", cx),
             "x" if alarms => self.incident_action("resolve", cx),
@@ -6943,9 +7027,7 @@ impl ControlPlane {
             .text_color(rgb(if active { theme().text } else { theme().muted }))
             .child(label.into())
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.alarm_pane = pane;
-                this.confirm_delete = None;
-                cx.notify();
+                this.select_alarm_pane(pane, cx);
             }))
             .hover(|style| {
                 style
@@ -7848,7 +7930,14 @@ impl ControlPlane {
                         self.alarm_pane == AlarmPane::Rules,
                         cx,
                     ))
-                    .children(recommended_tab),
+                    .children(recommended_tab)
+                    .child(self.render_pane_tab(
+                        "alarm-pane-maintenance",
+                        i18n::t("maintenance.tab"),
+                        AlarmPane::Maintenance,
+                        self.alarm_pane == AlarmPane::Maintenance,
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -8183,6 +8272,9 @@ impl ControlPlane {
             .min_h_0()
             .child(header)
             .child(actions_row);
+        if self.alarm_pane == AlarmPane::Maintenance {
+            return column.child(self.render_maintenance(snapshot, now, cx));
+        }
         if self.alarm_pane == AlarmPane::Recommended {
             return column.child(self.render_recommended(now, cx));
         }
@@ -14726,6 +14818,10 @@ mod tests {
             "script-form-choice-2"
         );
         assert_eq!(picker_id(Picker::SmtpTls), "smtp-tls");
+        assert_eq!(
+            picker_id(Picker::MaintenanceInstance),
+            "maintenance-instance"
+        );
     }
 
     #[test]

@@ -60,6 +60,8 @@ pub enum FieldId {
     TimelineHost,
     /// Noise view: value filter of the selected field.
     NoiseValueFilter,
+    /// Alarms maintenance-window form: start, end or note.
+    Maintenance(usize),
 }
 
 /// What [`TextField`] needs to draw a field. Offsets are into `shown`, which

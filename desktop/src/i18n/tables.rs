@@ -25,6 +25,7 @@ pub mod ldap_view;
 pub mod logging;
 pub mod logs_view;
 pub mod main;
+pub mod maintenance;
 pub mod notes_view;
 pub mod noise;
 pub mod noise_view;
@@ -59,6 +60,11 @@ pub static TABLES: &[Table] = &[
         name: "app",
         es: app::ES,
         en: app::EN,
+    },
+    Table {
+        name: "maintenance",
+        es: maintenance::ES,
+        en: maintenance::EN,
     },
     Table {
         name: "main",
