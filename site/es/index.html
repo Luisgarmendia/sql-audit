@@ -31,6 +31,7 @@
   <link rel="stylesheet" href="../styles.css">
 </head>
 <body>
+  <div class="scroll-progress" aria-hidden="true"><span class="scroll-progress-bar"></span></div>
   <a class="skip-link" href="#main">Saltar al contenido</a>
 
   <header class="site-header">
@@ -39,16 +40,6 @@
         <img src="../assets/mark.svg" alt="" width="34" height="34">
         <span>SQL Audit<span class="brand-sub">Platform</span></span>
       </a>
-      <nav class="site-nav" aria-label="Principal">
-        <a href="#why">Por qué</a>
-        <a href="#features">Funciones</a>
-        <a href="../es/docs/">Documentación</a>
-        <a href="#screenshots">Capturas</a>
-        <a href="#architecture">Arquitectura</a>
-        <a href="#quickstart">Inicio rápido</a>
-        <a href="#security">Seguridad</a>
-        <a href="#faq">FAQ</a>
-      </nav>
       <div class="header-actions">
         <button class="search-trigger" id="search-trigger" type="button" aria-haspopup="dialog" aria-controls="search-modal" aria-expanded="false" aria-label="Buscar en la documentación" title="Buscar en la documentación (/ o Ctrl+K)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
@@ -58,11 +49,25 @@
           <a href="../" lang="en" hreflang="en">EN</a>
           <span aria-current="true" lang="es">ES</span>
         </div>
-        <a class="btn btn-ghost" href="https://github.com/Luisgarmendia/sql-audit">
+        <a class="btn btn-ghost header-github" href="https://github.com/Luisgarmendia/sql-audit" aria-label="GitHub">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.4 5.4 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></svg>
-          GitHub
+          <span class="btn-label">GitHub</span>
         </a>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-controls="site-nav" aria-expanded="false" aria-label="Alternar menú de navegación">
+          <svg class="nav-icon-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+          <svg class="nav-icon-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
       </div>
+      <nav class="site-nav" id="site-nav" aria-label="Principal">
+        <a href="#why">Por qué</a>
+        <a href="#features">Funciones</a>
+        <a href="../es/docs/">Documentación</a>
+        <a href="#screenshots">Capturas</a>
+        <a href="#architecture">Arquitectura</a>
+        <a href="#quickstart">Inicio rápido</a>
+        <a href="#security">Seguridad</a>
+        <a href="#faq">FAQ</a>
+      </nav>
     </div>
   </header>
 
@@ -88,7 +93,7 @@
           </div>
           <p class="hero-note">La v1 está orientada a Microsoft SQL Server. Gratis y de código abierto bajo licencia MIT.</p>
         </div>
-        <figure class="hero-shot">
+        <figure class="hero-shot" data-parallax="0.05">
           <div class="shot-frame">
             <img src="../assets/screenshots/dashboard.png" width="1920" height="1080" alt="Panel de la consola web de SQL Audit con la vista general de auditoría, conteos por categoría y la tabla del registro de auditoría agrupado" fetchpriority="high">
             <figcaption>Captura real de la consola — panel de la interfaz web.</figcaption>
@@ -99,13 +104,13 @@
 
     <section id="why" aria-labelledby="why-title">
       <div class="wrap">
-        <div class="section-head">
+        <div class="section-head" data-reveal="up">
           <p class="eyebrow">Por qué SQL Audit</p>
           <h2 id="why-title">Evidencia de auditoría que de verdad puedes consultar</h2>
           <p class="lede">SQL Server escribe los datos de auditoría en archivos de cada host. Correlacionar eventos entre instancias a mano es lento, y enviar los registros de auditoría a una nube de terceros muchas veces no es una opción.</p>
         </div>
         <div class="why-grid">
-          <div class="panel panel-problem">
+          <div class="panel panel-problem" data-reveal="left">
             <h3>Trabajar con archivos de auditoría dispersos</h3>
             <ul class="plain-list">
               <li>Los archivos de auditoría viven en cada host de SQL Server, un directorio y un patrón de archivo cada vez.</li>
@@ -114,7 +119,7 @@
               <li>La recolección mediante SaaS externo plantea dudas de residencia de datos y cumplimiento.</li>
             </ul>
           </div>
-          <div class="panel panel-solution">
+          <div class="panel panel-solution" data-reveal="right">
             <h3>Un plano de control autoalojado</h3>
             <ul class="check-list">
               <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Los agentes envían eventos por gRPC con autenticación mutua a tu propio servidor.</li>
@@ -129,53 +134,53 @@
 
     <section id="features" aria-labelledby="features-title">
       <div class="wrap">
-        <div class="section-head">
+        <div class="section-head" data-reveal="up">
           <p class="eyebrow">Funciones</p>
           <h2 id="features-title">Hecho para DBAs y equipos de seguridad de SQL Server</h2>
           <p class="lede">Capacidades reales ya publicadas, sin promesas de hoja de ruta.</p>
         </div>
         <div class="cards">
-          <article class="card">
+          <article class="card" data-reveal="up">
             <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg></div>
             <h3>Recolección centralizada</h3>
             <p>Un agente en Rust se ejecuta en cada host de SQL Server, lee los eventos de auditoría de SQL Server y los envía al plano de control por mTLS gRPC. Un búfer local en disco conserva los eventos si el servidor no está disponible.</p>
           </article>
-          <article class="card">
+          <article class="card" data-reveal="up">
             <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M9 20V9"/></svg></div>
             <h3>Un binario Go con SQLite embebida</h3>
             <p>El plano de control (<code>controld</code>) embebe SQLite y sirve la API JSON y la consola web. No hay base de datos ni caché externa que instalar u operar.</p>
           </article>
-          <article class="card">
+          <article class="card" data-reveal="up">
             <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg></div>
             <h3>Consolas web, de escritorio y terminal</h3>
             <p>Usa la consola web en Svelte 5 en el navegador, la app nativa GPUI en Windows o <code>sqlaudit-tui</code> para triaje solo con teclado desde la terminal.</p>
           </article>
-          <article class="card">
+          <article class="card" data-reveal="up">
             <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg></div>
             <h3>Registro de auditoría agrupado y legible</h3>
             <p>Una fila por consulta o lote con sentencias hijas expandibles, SQL completo, sentencias divididas reconstruidas y copia de SQL. Cambia a la vista plana cuando necesites los eventos en bruto.</p>
           </article>
-          <article class="card">
+          <article class="card" data-reveal="up">
             <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></div>
             <h3>Filtros, línea de tiempo e informes</h3>
             <p>Filtra por instancia, base de datos, categoría, resultado y rango de tiempo, busca en el registro, sigue la actividad en la línea de tiempo y genera informes programados sobre el historial de auditoría almacenado.</p>
           </article>
-          <article class="card">
+          <article class="card" data-reveal="up">
             <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></div>
             <h3>Alarmas, incidentes y exclusiones de ruido</h3>
             <p>Las reglas detectan recurrencia de incidentes entre eventos de auditoría y abren alarmas con incidentes. Las exclusiones y ventanas de mantenimiento dejan fuera de la evaluación de alarmas la actividad ruidosa conocida.</p>
           </article>
-          <article class="card">
+          <article class="card" data-reveal="up">
             <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></div>
             <h3>Sellos de integridad y paquetes de evidencia</h3>
             <p>Los sellos de integridad y un archivo de hashes ayudan a demostrar que el almacén de auditoría no fue alterado. Los paquetes de evidencia firmados se exportan y verifican sin conexión con la clave pública incluida.</p>
           </article>
-          <article class="card">
+          <article class="card" data-reveal="up">
             <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
             <h3>Copias de seguridad cifradas con retención</h3>
             <p>Las copias programadas de la base del plano de control se cifran con AES-256-GCM usando una clave derivada con Argon2id. La retención es configurable y la restauración está disponible desde la CLI.</p>
           </article>
-          <article class="card">
+          <article class="card" data-reveal="up">
             <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M4 9h16"/><path d="M9 20V9"/><path d="M14 13h3"/></svg></div>
             <h3>Notificaciones y seguimiento de entregas</h3>
             <p>Envía notificaciones de alarma por SMTP, webhooks y canales de notificación, con una vista de entregas que registra qué se envió y si tuvo éxito.</p>
@@ -186,25 +191,25 @@
 
     <section id="screenshots" aria-labelledby="screenshots-title">
       <div class="wrap">
-        <div class="section-head">
+        <div class="section-head" data-reveal="up">
           <p class="eyebrow">Capturas</p>
           <h2 id="screenshots-title">Capturas reales de la consola</h2>
           <p class="lede">Tomadas de la aplicación en ejecución durante una sesión de demostración.</p>
         </div>
         <div class="gallery">
-          <figure>
+          <figure data-reveal="scale">
             <img src="../assets/screenshots/dashboard.png" width="1920" height="1080" loading="lazy" alt="Panel de la consola web con conteos generales por categoría, filtros y una tabla de eventos de auditoría agrupados">
             <figcaption><strong>Panel</strong>Resumen general, conteos por categoría, filtros y la tabla del registro de auditoría en la consola web Svelte.</figcaption>
           </figure>
-          <figure>
+          <figure data-reveal="scale">
             <img src="../assets/screenshots/alarms.png" width="1920" height="1080" loading="lazy" alt="Vista de alarmas con reglas, estado de incidentes e incidentes recientes generados a partir de eventos de auditoría">
             <figcaption><strong>Alarmas e incidentes</strong>Reglas de alarma, incidentes y contexto de mantenimiento para el triaje de actividad recurrente.</figcaption>
           </figure>
-          <figure>
+          <figure data-reveal="scale">
             <img src="../assets/screenshots/agents.png" width="1920" height="1080" loading="lazy" alt="Vista de agentes con los agentes de SQL Server conectados, su estado y sus detalles">
             <figcaption><strong>Agentes</strong>Agentes conectados y su estado, según lo reportado al plano de control en Go.</figcaption>
           </figure>
-          <figure>
+          <figure data-reveal="scale">
             <img src="../assets/screenshots/integrity.png" width="1920" height="1080" loading="lazy" alt="Vista de integridad con el estado de sellos y verificación del archivo del almacén de auditoría">
             <figcaption><strong>Integridad</strong>Sellos y verificación del archivo del almacén de auditoría, además de exportación de evidencia.</figcaption>
           </figure>
@@ -214,13 +219,13 @@
 
     <section id="desktop" aria-labelledby="desktop-title">
       <div class="wrap">
-        <div class="section-head">
+        <div class="section-head" data-reveal="up">
           <p class="eyebrow">Consola de escritorio</p>
           <h2 id="desktop-title">Consola de escritorio nativa en GPUI</h2>
           <p class="lede">La misma API de SQL Audit en una ventana nativa de Rust + GPUI. Se incluye con el instalador de Windows y se compila desde el código en Linux; se conecta como cliente a un <code>controld</code> local o remoto, no incorpora el plano de control.</p>
         </div>
         <div class="desktop-grid">
-          <div class="desktop-features">
+          <div class="desktop-features" data-reveal="left">
             <h3>Qué hace</h3>
             <ul class="check-list">
               <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Tabla de auditoría agrupada con filas de consulta/lote expandibles, detalle del SQL completo y copia de SQL.</li>
@@ -230,7 +235,7 @@
               <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Conexión a un plano de control local o remoto por HTTP o HTTPS con archivo de token y lote de CA.</li>
             </ul>
           </div>
-          <div class="desktop-connect">
+          <div class="desktop-connect" data-reveal="right">
             <h3>Conectar a un plano de control</h3>
             <pre><code>sql-audit-desktop --api https://sql-audit.internal:8443 \
   --token-file admin.token --ca-cert ca.pem</code></pre>
@@ -252,20 +257,20 @@
 
     <section id="architecture" aria-labelledby="architecture-title">
       <div class="wrap">
-        <div class="section-head">
+        <div class="section-head" data-reveal="up">
           <p class="eyebrow">Arquitectura</p>
           <h2 id="architecture-title">Cómo funciona</h2>
           <p class="lede">Tres piezas en movimiento: un binario en el host del plano de control y un agente por cada host de SQL Server.</p>
         </div>
         <div class="arch-grid">
-          <figure class="diagram-frame">
+          <figure class="diagram-frame" data-reveal="scale">
             <img src="../assets/c4-containers.svg" width="1200" height="800" loading="lazy" alt="Diagrama C4 de contenedores: el agente Rust lee los archivos de auditoría de SQL Server y reporta por mTLS gRPC al demonio Go controld, que guarda los datos en SQLite embebida y sirve la SPA web, la consola de escritorio y la TUI a través de su API JSON.">
           </figure>
           <ol class="flow">
-            <li><strong>Agente → SQL Server.</strong> El agente Rust lee en modo solo lectura los archivos de auditoría de SQL Server mediante <code>fn_get_audit_file</code>, aplica su filtro de exclusión y guarda eventos en disco si el enlace se cae.</li>
-            <li><strong>Agente → controld.</strong> Los eventos se reportan por mTLS gRPC (<code>ReportEvents</code>, puerto 9443). La identidad del agente está ligada a su certificado de cliente.</li>
-            <li><strong>controld → SQLite.</strong> El demonio Go almacena eventos, aplica reglas de alarma, construye sellos de integridad y firma paquetes de evidencia sobre SQLite embebida.</li>
-            <li><strong>API → consolas.</strong> Los operadores usan la SPA web Svelte embebida, la app de escritorio GPUI o <code>sqlaudit-tui</code> contra la API JSON en el puerto 8080.</li>
+            <li data-reveal="up"><strong>Agente → SQL Server.</strong> El agente Rust lee en modo solo lectura los archivos de auditoría de SQL Server mediante <code>fn_get_audit_file</code>, aplica su filtro de exclusión y guarda eventos en disco si el enlace se cae.</li>
+            <li data-reveal="up"><strong>Agente → controld.</strong> Los eventos se reportan por mTLS gRPC (<code>ReportEvents</code>, puerto 9443). La identidad del agente está ligada a su certificado de cliente.</li>
+            <li data-reveal="up"><strong>controld → SQLite.</strong> El demonio Go almacena eventos, aplica reglas de alarma, construye sellos de integridad y firma paquetes de evidencia sobre SQLite embebida.</li>
+            <li data-reveal="up"><strong>API → consolas.</strong> Los operadores usan la SPA web Svelte embebida, la app de escritorio GPUI o <code>sqlaudit-tui</code> contra la API JSON en el puerto 8080.</li>
           </ol>
         </div>
       </div>
@@ -273,25 +278,25 @@
 
     <section id="quickstart" aria-labelledby="quickstart-title">
       <div class="wrap">
-        <div class="section-head">
+        <div class="section-head" data-reveal="up">
           <p class="eyebrow">Inicio rápido</p>
           <h2 id="quickstart-title">Instálalo en tus propios hosts</h2>
           <p class="lede">SQL Audit Platform es autoalojado: ejecutas <code>controld</code> en un servidor que controlas e instalas un agente en cada host de SQL Server. Los artefactos se publican en GitHub Releases con sumas SHA-256 y un descriptor de actualización firmado.</p>
         </div>
         <div class="quickstart">
-          <div class="step">
+          <div class="step" data-reveal="up">
             <span class="step-tag">Host Windows</span>
             <h3>Instalador de plataforma</h3>
             <p>Un ejecutable de instalación agrupa <code>controld</code>, la consola de escritorio GPUI, la TUI y el agente. Abre la última versión y descarga el instalador <code>sqlaudit-platform-setup-&lt;version&gt;.exe</code>.</p>
             <a class="btn btn-primary" href="https://github.com/Luisgarmendia/sql-audit/releases/latest">Descargar instalador</a>
           </div>
-          <div class="step">
+          <div class="step" data-reveal="up">
             <span class="step-tag">Host Linux</span>
             <h3>Tarballs del plano de control y del agente</h3>
             <p>Descarga los tarballs Linux amd64 de la última versión: <code>sqlaudit-controld-&lt;version&gt;-linux-amd64.tar.gz</code> y <code>sqlaudit-agent-&lt;version&gt;-linux-amd64.tar.gz</code>, cada uno con su archivo <code>.sha256</code>.</p>
             <a class="btn btn-primary" href="https://github.com/Luisgarmendia/sql-audit/releases/latest">Tarballs de Linux</a>
           </div>
-          <div class="step">
+          <div class="step" data-reveal="up">
             <span class="step-tag">Compilar y operar</span>
             <h3>Documentación y código</h3>
             <p>Compila desde el código con el Makefile, lee las notas de arquitectura y sigue la documentación operativa para despliegue, agentes, seguridad y la TUI.</p>
@@ -306,48 +311,48 @@ make test</code></pre>
 
     <section id="security" aria-labelledby="security-title">
       <div class="wrap">
-        <div class="section-head">
+        <div class="section-head" data-reveal="up">
           <p class="eyebrow">Seguridad</p>
           <h2 id="security-title">Seguridad integrada en el protocolo y en la consola</h2>
           <p class="lede">Los datos de auditoría son sensibles por naturaleza. La plataforma está pensada para redes cerradas con valores seguros por defecto.</p>
         </div>
         <div class="security-grid">
-          <div class="sec-item">
+          <div class="sec-item" data-reveal="up">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
             <div>
               <h3>Solo mTLS gRPC</h3>
               <p>El tráfico de los agentes siempre usa TLS con autenticación mutua sobre gRPC. La identidad del agente proviene de su certificado; las discrepancias entre identidad y claims se rechazan.</p>
             </div>
           </div>
-          <div class="sec-item">
+          <div class="sec-item" data-reveal="up">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
             <div>
               <h3>Secretos cifrados en reposo</h3>
               <p>Las credenciales de SQL y las claves de CA se cifran en reposo. Las copias usan AES-256-GCM con una clave derivada con Argon2id y el secreto TOTP se cifra con la clave maestra.</p>
             </div>
           </div>
-          <div class="sec-item">
+          <div class="sec-item" data-reveal="up">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="m16 11 2 2 4-4"/></svg>
             <div>
               <h3>Inicio de sesión LDAP + MFA TOTP</h3>
               <p>Los operadores inician sesión contra LDAP(S) con autenticación en dos pasos TOTP opcional, y las sesiones activas se listan y se pueden revocar.</p>
             </div>
           </div>
-          <div class="sec-item">
+          <div class="sec-item" data-reveal="up">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
             <div>
               <h3>Tokens de API con alcance limitado</h3>
               <p>Crea tokens de API con alcance limitado para automatización en lugar de compartir el token de administrador, y revisa las acciones en el rastro de auditoría de administración.</p>
             </div>
           </div>
-          <div class="sec-item">
+          <div class="sec-item" data-reveal="up">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
             <div>
               <h3>Historial de auditoría a prueba de alteraciones</h3>
               <p>Los sellos de integridad y las comprobaciones del archivo detectan la alteración de eventos almacenados. Los paquetes de evidencia se firman y se verifican sin conexión con la clave pública.</p>
             </div>
           </div>
-          <div class="sec-item">
+          <div class="sec-item" data-reveal="up">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v4l3 2"/></svg>
             <div>
               <h3>Rastro de auditoría de administración</h3>
@@ -360,42 +365,42 @@ make test</code></pre>
 
     <section id="faq" aria-labelledby="faq-title">
       <div class="wrap">
-        <div class="section-head">
+        <div class="section-head" data-reveal="up">
           <p class="eyebrow">FAQ</p>
           <h2 id="faq-title">Preguntas frecuentes</h2>
         </div>
         <div class="faq">
-          <details open>
+          <details open data-reveal="up">
             <summary>¿Qué se audita?</summary>
             <div class="faq-body">
               <p>El agente lee los eventos de auditoría que escribe SQL Server Audit — por ejemplo inicios de sesión, DDL, DML, actividad de permisos y de administración — y los envía al plano de control. Los eventos se agrupan por consulta o lote, con las sentencias hijas y el texto SQL completo disponibles.</p>
             </div>
           </details>
-          <details>
+          <details data-reveal="up">
             <summary>¿Está alojado en la nube? ¿Envía datos a algún sitio?</summary>
             <div class="faq-body">
               <p>No. SQL Audit Platform es autoalojado. Ejecutas el plano de control en tu propio servidor, con una base SQLite embebida, y los agentes se conectan solo a ese servidor por mTLS gRPC. No hay servicio en la nube ni telemetría.</p>
             </div>
           </details>
-          <details>
+          <details data-reveal="up">
             <summary>¿Qué necesito en SQL Server?</summary>
             <div class="faq-body">
               <p>SQL Server Audit debe estar habilitado en cada instancia monitorizada para que el agente pueda leer los archivos de auditoría en modo solo lectura mediante <code>fn_get_audit_file</code>. La versión 1 está orientada a SQL Server; no se soportan otros motores de base de datos.</p>
             </div>
           </details>
-          <details>
+          <details data-reveal="up">
             <summary>¿Qué plataformas son compatibles?</summary>
             <div class="faq-body">
               <p>Windows y Linux. En Windows se distribuye un único instalador de plataforma con <code>controld</code>, la consola de escritorio GPUI, <code>sqlaudit-tui</code> y el instalador del agente. En Linux se distribuyen tarballs amd64 para <code>controld</code> y el agente, con la consola web servida por <code>controld</code>.</p>
             </div>
           </details>
-          <details>
+          <details data-reveal="up">
             <summary>¿Qué licencia tiene? ¿Es gratis?</summary>
             <div class="faq-body">
               <p>MIT. Es gratis y de código abierto: puedes compilarlo desde el código, inspeccionarlo y modificarlo según los términos de la <a href="https://github.com/Luisgarmendia/sql-audit/blob/main/LICENSE">licencia MIT</a>.</p>
             </div>
           </details>
-          <details>
+          <details data-reveal="up">
             <summary>¿Qué idiomas están disponibles?</summary>
             <div class="faq-body">
               <p>La consola web, la app de escritorio y la TUI de terminal se distribuyen en inglés y español (ES/EN). La documentación está disponible en inglés y español, y el README del repositorio también tiene versión en español.</p>
@@ -407,7 +412,7 @@ make test</code></pre>
 
     <section class="cta" aria-labelledby="cta-title">
       <div class="wrap">
-        <div class="cta-box">
+        <div class="cta-box" data-reveal="scale">
           <div>
             <h2 id="cta-title">Empieza a auditar tu SQL Server hoy</h2>
             <p>Descarga la última versión, ejecuta el plano de control en tu propia infraestructura y conecta tu primer agente.</p>
@@ -499,5 +504,6 @@ make test</code></pre>
   <script src="../assets/search-index.js" defer></script>
   <script src="../assets/search-core.js" defer></script>
   <script src="../assets/search-landing.js" defer></script>
+  <script src="../assets/landing.js" defer></script>
 </body>
 </html>
