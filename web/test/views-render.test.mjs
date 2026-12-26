@@ -65,6 +65,22 @@ const SEEDS = {
     runBusy: "runBusy", runError: "runError", runNotice: "runNotice",
     backups: "backups", backupsLoading: "backupsLoading", backupsError: "backupsError",
   },
+  "TokensSettings.svelte": {
+    loaded: "loaded", loadError: "loadError", forbidden: "forbidden", tokens: "tokens",
+    loading: "loading", name: "name", scope: "scope", expiryMode: "expiryMode",
+    expiresDays: "expiresDays", expiresAt: "expiresAt", errors: "errors", busy: "busy",
+    actionError: "actionError", notice: "notice", secret: "secret", copied: "copied",
+    confirmKey: "confirmKey",
+  },
+  "SessionsSettings.svelte": {
+    loaded: "loaded", loadError: "loadError", forbidden: "forbidden", sessions: "sessions",
+    loading: "loading", busy: "busy", actionError: "actionError", notice: "notice",
+    confirmKey: "confirmKey",
+  },
+  "AuditLogSettings.svelte": {
+    loaded: "loaded", loadError: "loadError", forbidden: "forbidden", entries: "entries",
+    hasMore: "hasMore", loading: "loading", loadingMore: "loadingMore",
+  },
 };
 
 // A server render runs no handlers. For the flow tests the components hand
@@ -85,6 +101,9 @@ const EXPOSED = {
   "MaintenanceWindows.svelte": "openNew, openEdit, closeForm, windowSaved, loadWindows, deleteWindow, windows: () => windows, actionError: () => actionError, notice: () => notice, loading: () => loading",
   "MaintenanceWindowForm.svelte": "submit, errors: () => errors, saveError: () => saveError, form: () => ({ instance_id, starts_local, ends_local, note })",
   "BackupSettings.svelte": "loadSchedule, loadBackups, reload, save, runBackup, schedule: () => schedule, form: () => form, errors: () => errors, saveError: () => saveError, saveNotice: () => saveNotice, runError: () => runError, runNotice: () => runNotice, backups: () => backups, backupsError: () => backupsError, forbidden: () => forbidden, loadError: () => loadError",
+  "TokensSettings.svelte": "loadTokens, createToken, rotateToken, revokeToken, copySecret, dismissSecret, askConfirm, cancelConfirm, tokens: () => tokens, loaded: () => loaded, loading: () => loading, errors: () => errors, actionError: () => actionError, notice: () => notice, secret: () => secret, copied: () => copied, confirmKey: () => confirmKey, forbidden: () => forbidden, loadError: () => loadError",
+  "SessionsSettings.svelte": "loadSessions, revokeSession, askConfirm, cancelConfirm, sessions: () => sessions, loaded: () => loaded, actionError: () => actionError, notice: () => notice, confirmKey: () => confirmKey, forbidden: () => forbidden, loadError: () => loadError",
+  "AuditLogSettings.svelte": "loadAudit, refresh, loadMore, entries: () => entries, hasMore: () => hasMore, loaded: () => loaded, loadError: () => loadError, forbidden: () => forbidden, loading: () => loading, loadingMore: () => loadingMore",
   "Dashboard.svelte": "attention: () => attention, activateAttention, openMaintenance",
 };
 
@@ -2459,4 +2478,354 @@ test("backup strings exist in ES and EN with key parity", () => {
   assert.equal(dictionaries.en["backup.runNow"], "Back up now");
   assert.equal(dictionaries.es["backup.err.retention"], "La retención debe ser un número entero entre 1 y 50");
   assert.ok(dictionaries.en["backup.passphraseMissing"].includes("CONTROLD_BACKUP_PASSPHRASE"));
+});
+
+const securityTokensFixture = {
+  tokens: [
+    {
+      id: "t1", name: "ci-key", scope: "read", created_at: "2026-05-01T10:00:00Z",
+      expires_at: "2999-01-01T00:00:00Z", revoked_at: null, last_used_at: "2026-05-02T09:00:00Z",
+    },
+    {
+      id: "t2", name: "ops", scope: "admin", created_at: "2026-04-01T10:00:00Z",
+      expires_at: null, revoked_at: "2026-04-15T10:00:00Z", last_used_at: null,
+    },
+    {
+      id: "t3", name: "old", scope: "read", created_at: "2026-01-01T10:00:00Z",
+      expires_at: "2000-01-01T00:00:00Z", revoked_at: null, last_used_at: null,
+    },
+  ],
+};
+const securitySessionsFixture = {
+  sessions: [
+    {
+      id: "s1", username: "ana", display_name: "Ana Pérez", role: "admin",
+      created_at: "2026-05-01T10:00:00Z", expires_at: "2026-05-01T18:00:00Z",
+      last_seen_at: "2026-05-01T11:00:00Z", current: true,
+    },
+    {
+      id: "s2", username: "luis", display_name: "", role: "viewer",
+      created_at: "2026-05-01T09:00:00Z", expires_at: null, last_seen_at: null, current: false,
+    },
+  ],
+};
+const securityAuditFixture = {
+  entries: [
+    { id: 5, at: "2026-05-01T12:00:00Z", actor: "admin", method: "POST", path: "/api/auth/tokens", status: 201 },
+    { id: 4, at: "2026-05-01T11:00:00Z", actor: "ana", method: "DELETE", path: "/api/auth/sessions/s2", status: 200 },
+  ],
+  has_more: true,
+};
+
+test("token settings list tokens with scope, state and the one-time secret box", async () => {
+  const html = await renderView("TokensSettings.svelte", {
+    loaded: true, tokens: securityTokensFixture, secret: "sqlaudit_pat_abc123",
+  }, {});
+  has(html, "Tokens de API", "ci-key", "ops", "old", "Lectura", "Admin", "activo", "revocado", "caducado",
+    "nunca", "Crear token", "actualizar", "nombre", "ámbito", "caducidad", "último uso", "estado",
+    "acciones", "Rotar", "Revocar", "sqlaudit_pat_abc123", "no se mostrará de nuevo",
+    "Copiar", "Descartar");
+  const noSecret = await renderView("TokensSettings.svelte", {
+    loaded: true, tokens: securityTokensFixture,
+  }, {});
+  lacks(noSecret, "no se mostrará de nuevo", "sqlaudit_pat_abc123");
+  const confirming = await renderView("TokensSettings.svelte", {
+    loaded: true, tokens: securityTokensFixture, confirmKey: "revoke:t1",
+  }, {});
+  has(confirming, "¿Revocar «ci-key»?", "cancelar");
+});
+
+test("token settings are read-only for viewers and hide a forbidden GET", async () => {
+  const html = await renderView("TokensSettings.svelte", {
+    loaded: true, tokens: securityTokensFixture,
+  }, {}, "viewer");
+  has(html, "Tokens de API", "Requiere rol Administrador");
+  lacks(html, "Crear token", "Rotar", "Revocar", "ci-key");
+
+  globalThis.fetch = async () => ({ ok: false, status: 403, json: async () => ({ error: "forbidden" }) });
+  await renderView("TokensSettings.svelte", { loaded: false }, {});
+  const view = globalThis.exposedByComponent["TokensSettings.svelte"];
+  await view.loadTokens();
+  assert.equal(view.forbidden(), true);
+  assert.equal(view.loadError(), "");
+  const blocked = await renderView("TokensSettings.svelte", { loaded: false, forbidden: true }, {});
+  has(blocked, "Requiere rol Administrador");
+  lacks(blocked, "error-banner");
+});
+
+test("token settings validate, create, show the secret once, rotate and revoke", async () => {
+  const calls = [];
+  globalThis.fetch = async (path, { method = "GET", body } = {}) => {
+    calls.push({ method, path, body: body && JSON.parse(body) });
+    if (path === "/api/auth/tokens" && method === "POST") {
+      return {
+        ok: true, status: 201,
+        json: async () => ({ token: securityTokensFixture.tokens[0], secret: "sqlaudit_pat_new" }),
+      };
+    }
+    if (path === "/api/auth/tokens" && method === "GET") {
+      return { ok: true, status: 200, json: async () => securityTokensFixture };
+    }
+    if (path === "/api/auth/tokens/t1/rotate" && method === "POST") {
+      return {
+        ok: true, status: 200,
+        json: async () => ({ token: securityTokensFixture.tokens[0], secret: "sqlaudit_pat_rot" }),
+      };
+    }
+    if (path === "/api/auth/tokens/t1" && method === "DELETE") {
+      return {
+        ok: true, status: 200,
+        json: async () => ({ token: { ...securityTokensFixture.tokens[0], revoked_at: "2026-05-03T10:00:00Z" } }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => [] };
+  };
+
+  await renderView("TokensSettings.svelte", {
+    loaded: true, tokens: { tokens: [] }, name: " ", scope: "root",
+    expiryMode: "days", expiresDays: "0",
+  }, {});
+  const invalid = globalThis.exposedByComponent["TokensSettings.svelte"];
+  await invalid.createToken(click);
+  assert.equal(calls.length, 0);
+  assert.equal(invalid.errors().name, "security.err.nameRequired");
+  assert.equal(invalid.errors().scope, "security.err.scope");
+  assert.equal(invalid.errors().expires_days, "security.err.expiryDays");
+
+  await renderView("TokensSettings.svelte", {
+    loaded: true, tokens: { tokens: [] }, name: " CI ", scope: "admin",
+    expiryMode: "days", expiresDays: "30",
+  }, {});
+  const view = globalThis.exposedByComponent["TokensSettings.svelte"];
+  await view.createToken(click);
+  assert.equal(calls[0].method, "POST");
+  assert.equal(calls[0].path, "/api/auth/tokens");
+  assert.equal(calls[0].body.name, "CI");
+  assert.equal(calls[0].body.scope, "admin");
+  assert.match(calls[0].body.expires_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  const expiryMs = Date.parse(calls[0].body.expires_at);
+  assert.ok(expiryMs > Date.now() + 29 * 86400000 && expiryMs < Date.now() + 31 * 86400000);
+  assert.equal(view.secret(), "sqlaudit_pat_new");
+  assert.match(view.notice(), /Token creado: CI/);
+  assert.ok(calls.some((call) => call.method === "GET" && call.path === "/api/auth/tokens"));
+
+  let copiedText = "";
+  const navDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", {
+    value: { clipboard: { writeText: async (text) => { copiedText = text; } } },
+    configurable: true,
+  });
+  try {
+    await view.copySecret();
+    assert.equal(copiedText, "sqlaudit_pat_new");
+    assert.equal(view.copied(), "ok");
+  } finally {
+    if (navDesc) Object.defineProperty(globalThis, "navigator", navDesc);
+  }
+  view.dismissSecret();
+  assert.equal(view.secret(), "");
+
+  calls.length = 0;
+  await view.rotateToken("t1");
+  assert.equal(calls[0].method, "POST");
+  assert.equal(calls[0].path, "/api/auth/tokens/t1/rotate");
+  assert.equal(view.secret(), "sqlaudit_pat_rot");
+  assert.match(view.notice(), /Token rotado: ci-key/);
+
+  globalThis.fetch = async () => ({ ok: false, status: 409, json: async () => ({ error: "token is revoked" }) });
+  await renderView("TokensSettings.svelte", { loaded: true, tokens: securityTokensFixture }, {});
+  const conflict = globalThis.exposedByComponent["TokensSettings.svelte"];
+  await conflict.rotateToken("t2");
+  assert.match(conflict.actionError(), /revocado/);
+
+  calls.length = 0;
+  globalThis.fetch = async (path, { method = "GET" } = {}) => {
+    calls.push({ method, path });
+    if (method === "DELETE") {
+      return {
+        ok: true, status: 200,
+        json: async () => ({ token: { ...securityTokensFixture.tokens[0], revoked_at: "2026-05-03T10:00:00Z" } }),
+      };
+    }
+    if (path === "/api/auth/tokens") {
+      return { ok: true, status: 200, json: async () => securityTokensFixture };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  await renderView("TokensSettings.svelte", { loaded: true, tokens: securityTokensFixture }, {});
+  const revoker = globalThis.exposedByComponent["TokensSettings.svelte"];
+  revoker.askConfirm("revoke:t1");
+  assert.equal(revoker.confirmKey(), "revoke:t1");
+  revoker.cancelConfirm();
+  assert.equal(revoker.confirmKey(), "");
+  await revoker.revokeToken("t1");
+  assert.deepEqual(calls[0], { method: "DELETE", path: "/api/auth/tokens/t1" });
+  assert.match(revoker.notice(), /Token revocado: ci-key/);
+});
+
+test("token settings show the empty list and a load error", async () => {
+  const empty = await renderView("TokensSettings.svelte", {
+    loaded: true, tokens: { tokens: [] },
+  }, {});
+  has(empty, "Aún no hay tokens de API.");
+  lacks(empty, "Rotar", "Revocar");
+
+  globalThis.fetch = async () => ({ ok: false, status: 500, json: async () => ({ error: "boom" }) });
+  await renderView("TokensSettings.svelte", { loaded: false }, {});
+  const view = globalThis.exposedByComponent["TokensSettings.svelte"];
+  await view.loadTokens();
+  assert.match(view.loadError(), /No se pudieron cargar los tokens: boom/);
+});
+
+test("session settings list active sessions, revoke and gate viewers", async () => {
+  const html = await renderView("SessionsSettings.svelte", {
+    loaded: true, sessions: securitySessionsFixture,
+  }, {});
+  has(html, "Sesiones activas", "Ana Pérez", "ana", "luis", "Administrador", "Lector",
+    "sesión actual", "Revocar", "actualizar", "usuario", "rol", "creada", "caduca",
+    "última actividad");
+  assert.equal((html.match(/sesión actual/g) || []).length, 1);
+
+  const viewerHtml = await renderView("SessionsSettings.svelte", {
+    loaded: true, sessions: securitySessionsFixture,
+  }, {}, "viewer");
+  has(viewerHtml, "Sesiones activas", "Requiere rol Administrador");
+  lacks(viewerHtml, "Revocar", "Ana Pérez");
+
+  globalThis.fetch = async () => ({ ok: false, status: 403, json: async () => ({ error: "forbidden" }) });
+  await renderView("SessionsSettings.svelte", { loaded: false }, {});
+  const blocked = globalThis.exposedByComponent["SessionsSettings.svelte"];
+  await blocked.loadSessions();
+  assert.equal(blocked.forbidden(), true);
+  assert.equal(blocked.loadError(), "");
+
+  const calls = [];
+  globalThis.fetch = async (path, { method = "GET" } = {}) => {
+    calls.push({ method, path });
+    if (method === "DELETE") return { ok: true, status: 200, json: async () => ({ revoked: true }) };
+    return { ok: true, status: 200, json: async () => securitySessionsFixture };
+  };
+  await renderView("SessionsSettings.svelte", { loaded: true, sessions: securitySessionsFixture }, {});
+  const view = globalThis.exposedByComponent["SessionsSettings.svelte"];
+  await view.revokeSession("s2");
+  assert.deepEqual(calls[0], { method: "DELETE", path: "/api/auth/sessions/s2" });
+  assert.match(view.notice(), /Sesión revocada: luis/);
+
+  globalThis.fetch = async (path, { method = "GET" } = {}) => {
+    if (method === "DELETE") return { ok: false, status: 404, json: async () => ({ error: "session not found" }) };
+    return { ok: true, status: 200, json: async () => securitySessionsFixture };
+  };
+  await renderView("SessionsSettings.svelte", { loaded: true, sessions: securitySessionsFixture }, {});
+  const missing = globalThis.exposedByComponent["SessionsSettings.svelte"];
+  await missing.revokeSession("gone");
+  assert.match(missing.actionError(), /ya no existe/);
+});
+
+test("audit settings render entries and load more with before_id cursor", async () => {
+  const page1 = securityAuditFixture;
+  const page2 = {
+    entries: [
+      { id: 3, at: "2026-05-01T10:00:00Z", actor: "admin", method: "GET", path: "/api/auth/audit", status: 200 },
+    ],
+    has_more: false,
+  };
+  const html = await renderView("AuditLogSettings.svelte", {
+    loaded: true, entries: page1.entries, hasMore: true,
+  }, {});
+  has(html, "Registro de auditoría de administración", "admin", "POST", "/api/auth/tokens",
+    "201", "Cargar más", "actualizar", "hora", "actor", "método", "ruta", "estado");
+
+  const calls = [];
+  globalThis.fetch = async (path) => {
+    calls.push(path);
+    if (path === "/api/auth/audit?limit=100") return { ok: true, status: 200, json: async () => page1 };
+    if (path === "/api/auth/audit?limit=100&before_id=4") return { ok: true, status: 200, json: async () => page2 };
+    return { ok: false, status: 404, json: async () => ({ error: "not found" }) };
+  };
+  await renderView("AuditLogSettings.svelte", {
+    loaded: true, entries: page1.entries, hasMore: true,
+  }, {});
+  const view = globalThis.exposedByComponent["AuditLogSettings.svelte"];
+  await view.loadMore();
+  assert.deepEqual(calls, ["/api/auth/audit?limit=100&before_id=4"]);
+  assert.equal(view.entries().length, 3);
+  assert.equal(view.hasMore(), false);
+
+  calls.length = 0;
+  await view.refresh();
+  assert.deepEqual(calls, ["/api/auth/audit?limit=100"]);
+  assert.equal(view.entries().length, 2);
+  assert.equal(view.hasMore(), true);
+
+  const viewerHtml = await renderView("AuditLogSettings.svelte", {
+    loaded: true, entries: page1.entries, hasMore: true,
+  }, {}, "viewer");
+  has(viewerHtml, "Registro de auditoría de administración", "Requiere rol Administrador");
+  lacks(viewerHtml, "Cargar más", "/api/auth/tokens");
+
+  const empty = await renderView("AuditLogSettings.svelte", {
+    loaded: true, entries: [], hasMore: false,
+  }, {});
+  has(empty, "Aún no hay acciones de administración registradas.");
+  lacks(empty, "Cargar más");
+
+  globalThis.fetch = async () => ({ ok: false, status: 500, json: async () => ({ error: "boom" }) });
+  await renderView("AuditLogSettings.svelte", { loaded: false }, {});
+  const failing = globalThis.exposedByComponent["AuditLogSettings.svelte"];
+  await failing.loadAudit();
+  assert.match(failing.loadError(), /No se pudo cargar el registro de auditoría: boom/);
+});
+
+test("settings view includes the security area", async () => {
+  const html = await renderView("SettingsView.svelte", {}, {});
+  has(html, "Seguridad", "Tokens de API", "Sesiones activas", "Registro de auditoría de administración");
+});
+
+test("security strings exist in ES and EN with key parity", () => {
+  assert.deepEqual(Object.keys(dictionaries.en).sort(), Object.keys(dictionaries.es).sort());
+  const keys = [
+    "security.title", "security.intro", "security.refresh", "security.scope.read", "security.scope.admin",
+    "security.tokens.title", "security.tokens.intro", "security.tokens.loadFailed",
+    "security.tokens.listTitle", "security.tokens.empty", "security.tokens.caption",
+    "security.tokens.thName", "security.tokens.thScope", "security.tokens.thCreated",
+    "security.tokens.thExpires", "security.tokens.thLastUsed", "security.tokens.thState",
+    "security.tokens.thActions", "security.tokens.neverUsed", "security.tokens.state.active",
+    "security.tokens.state.revoked", "security.tokens.state.expired", "security.tokens.createTitle",
+    "security.tokens.fName", "security.tokens.fNameHelp", "security.tokens.namePlaceholder",
+    "security.tokens.fScope", "security.tokens.fExpiry", "security.tokens.expiry.never",
+    "security.tokens.expiry.days", "security.tokens.expiry.date", "security.tokens.fExpiryDays",
+    "security.tokens.fExpiryDate", "security.tokens.create", "security.tokens.creating",
+    "security.tokens.created", "security.tokens.createFailed", "security.tokens.rotate",
+    "security.tokens.confirmRotate", "security.tokens.rotated", "security.tokens.rotateFailed",
+    "security.tokens.rotateConflict", "security.tokens.revoke", "security.tokens.confirmRevoke",
+    "security.tokens.revokedNotice", "security.tokens.revokeFailed", "security.secret.title",
+    "security.secret.warning", "security.secret.copy", "security.secret.dismiss",
+    "security.err.nameRequired", "security.err.nameTooLong", "security.err.scope",
+    "security.err.expiryDays", "security.err.expiryInvalid", "security.err.expiryPast",
+    "security.sessions.title", "security.sessions.intro", "security.sessions.loadFailed",
+    "security.sessions.empty", "security.sessions.caption", "security.sessions.thUser",
+    "security.sessions.thRole", "security.sessions.thCreated", "security.sessions.thExpires",
+    "security.sessions.thLastSeen", "security.sessions.never", "security.sessions.thActions", "security.sessions.current",
+    "security.sessions.revoke", "security.sessions.confirmRevoke", "security.sessions.confirmCurrent",
+    "security.sessions.revoked", "security.sessions.revokeFailed", "security.sessions.notFound",
+    "security.audit.title", "security.audit.intro", "security.audit.loadFailed",
+    "security.audit.empty", "security.audit.caption", "security.audit.thTime",
+    "security.audit.thActor", "security.audit.thMethod", "security.audit.thPath",
+    "security.audit.thStatus", "security.audit.loadMore", "security.audit.loadingMore",
+    "security.audit.end",
+  ];
+  for (const locale of ["es", "en"]) {
+    for (const key of keys) {
+      assert.equal(typeof dictionaries[locale][key], "string", locale + " missing " + key);
+      assert.ok(dictionaries[locale][key].length > 0, locale + " empty " + key);
+    }
+  }
+  assert.equal(dictionaries.es["security.title"], "Seguridad");
+  assert.equal(dictionaries.en["security.title"], "Security");
+  assert.equal(dictionaries.es["security.scope.read"], "Lectura");
+  assert.equal(dictionaries.en["security.scope.read"], "Read");
+  assert.equal(dictionaries.es["security.tokens.state.revoked"], "revocado");
+  assert.equal(dictionaries.en["security.tokens.state.revoked"], "revoked");
+  assert.equal(dictionaries.es["security.sessions.current"], "sesión actual");
+  assert.equal(dictionaries.en["security.sessions.current"], "current session");
 });

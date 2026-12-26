@@ -3770,3 +3770,78 @@ tr.is-selected .chev {
   width: auto;
   height: auto;
 }
+
+/* ---------- Security settings (tokens, sessions, audit trail) ---------- */
+
+.security-panel {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.security-secret {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--warn);
+  border-radius: 4px;
+  background: var(--bg-3);
+}
+.security-secret-title {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--warn);
+}
+.security-secret-value {
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+.security-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.security-badge.scope-admin,
+.security-badge.state-active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.security-badge.scope-read {
+  color: var(--text);
+}
+.security-badge.state-revoked,
+.security-badge.state-expired {
+  border-color: var(--fail);
+  color: var(--fail);
+}
+.security-deck {
+  min-width: 760px;
+}
+.security-deck td.security-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  white-space: normal;
+}
+.security-confirm {
+  font-size: 10.5px;
+  color: var(--warn);
+}
+.security-path {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.security-user {
+  color: var(--text);
+}
