@@ -491,6 +491,12 @@ impl LogsState {
     }
 }
 
+/// Whether the Logs view's 15 s timer should reload data: the same auto-refresh
+/// switch as the root timer, and only while the Logs view is open.
+pub(super) fn logs_auto_refresh(auto_refresh: bool, view: View) -> bool {
+    auto_refresh && view == View::Logs
+}
+
 impl ControlPlane {
     /// Opens the Logs view: first load when empty, otherwise a fresh first
     /// page merged over what was already loaded.
@@ -548,7 +554,7 @@ impl ControlPlane {
                     }
                     Err(api::FetchError::Other(message)) => this.logs.set_error(Some(message)),
                 }
-                if this.view == View::Logs {
+                if logs_auto_refresh(this.auto_refresh, this.view) {
                     this.schedule_logs_auto_refresh(cx);
                 }
                 cx.notify();
@@ -565,7 +571,9 @@ impl ControlPlane {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(AUTO_REFRESH).await;
             let _ = this.update(cx, |this, cx| {
-                if this.logs.auto_generation != generation || this.view != View::Logs {
+                if this.logs.auto_generation != generation
+                    || !logs_auto_refresh(this.auto_refresh, this.view)
+                {
                     return;
                 }
                 if this.logs.loading() || this.logs.loading_more() || this.logs.refreshing() {
@@ -687,10 +695,15 @@ impl ControlPlane {
             .as_deref()
             .unwrap_or_else(|| i18n::t("logs_view.instance_all_plural"))
             .to_string();
+        let subtitle_key = if self.auto_refresh {
+            "logs_view.subtitle"
+        } else {
+            "app.logs.subtitle_paused"
+        };
         let header = view_header(
             i18n::t("logs_view.title"),
             i18n::t_fmt(
-                "logs_view.subtitle",
+                subtitle_key,
                 &[
                     ("loaded", &items.len().to_string()),
                     ("total", &format::format_count(self.logs.total())),
@@ -857,8 +870,10 @@ impl ControlPlane {
                 i18n::t("logs_view.refresh_error").to_string(),
                 theme().danger,
             )
-        } else {
+        } else if self.auto_refresh {
             ("auto 15 s".to_string(), theme().faint)
+        } else {
+            (i18n::t("app.logs.auto_paused").to_string(), theme().faint)
         };
         div()
             .flex_none()
@@ -998,6 +1013,14 @@ mod tests {
             total,
             q: None,
         }
+    }
+
+    #[test]
+    fn logs_auto_refresh_requires_auto_refresh_on_and_the_logs_view() {
+        assert!(logs_auto_refresh(true, View::Logs));
+        assert!(!logs_auto_refresh(false, View::Logs));
+        assert!(!logs_auto_refresh(true, View::Dashboard));
+        assert!(!logs_auto_refresh(false, View::Dashboard));
     }
 
     #[test]

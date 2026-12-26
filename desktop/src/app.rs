@@ -14876,6 +14876,9 @@ mod tests {
             ("app.settings.backup_title", "BACKUP", "BACKUP"),
             ("app.dashboard.title", "PANEL", "DASHBOARD"),
             ("app.hint.dashboard", "j/k fila · Tab lista · Enter/Espacio abrir · clic en barras/números/filas · t rango · r actualizar · F2 tema · 1-9 vistas · Ctrl+B panel · q salir", "j/k row · Tab list · Enter/Space open · click bars/numbers/rows · t range · r refresh · F2 theme · 1-9 views · Ctrl+B panel · q quit"),
+            ("app.hint.integrity", "i instancia · s sellar (admin) · e exportar JSON · v verificar · r actualizar · j/k fila · F2 tema · 1-9 vistas · Ctrl+B panel · q salir", "i instance · s seal (admin) · e export JSON · v verify · r refresh · j/k row · F2 theme · 1-9 views · Ctrl+B panel · q quit"),
+            ("app.logs.auto_paused", "auto pausada", "auto paused"),
+            ("app.logs.subtitle_paused", "{loaded} cargados de {total} · actualización automática en pausa", "{loaded} loaded of {total} · auto-refresh paused"),
         ] {
             assert_eq!(table_text(i18n::Lang::Es, key), es, "ES {key}");
             assert_eq!(table_text(i18n::Lang::En, key), en, "EN {key}");
