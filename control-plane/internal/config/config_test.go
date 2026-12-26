@@ -368,6 +368,16 @@ func TestSMTPConfig(t *testing.T) {
 	}
 }
 
+func TestInsecureHelpStatesLoopbackOnly(t *testing.T) {
+	_, err := Load([]string{"--help"}, func(string) string { return "" })
+	if !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("help err = %v, want flag.ErrHelp", err)
+	}
+	if !strings.Contains(err.Error(), "only allowed on loopback listen addresses") {
+		t.Fatalf("help output does not document the loopback-only insecure guard: %s", err)
+	}
+}
+
 func TestSMTPPasswordNeverLogged(t *testing.T) {
 	old := hostname
 	hostname = func() (string, error) { return "testhost", nil }

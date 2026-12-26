@@ -168,7 +168,7 @@ func load(args []string, getenv func(string) string, defaultDataDir string, serv
 	fs.StringVar(&c.SMTPFrom, "smtp-from", smtpFromDefault, "SMTP from address (env CONTROLD_SMTP_FROM; default --smtp-user)")
 	fs.StringVar(&c.SMTPTLS, "smtp-tls", smtpTLSDefault, "SMTP TLS mode: starttls, tls or none (env CONTROLD_SMTP_TLS; default starttls)")
 	fs.StringVar(&c.PublicURL, "public-url", def("CONTROLD_PUBLIC_URL", ""), "public base URL of the web console, used for incident links in alarm notifications; http or https, empty disables links (env CONTROLD_PUBLIC_URL)")
-	fs.BoolVar(&c.Insecure, "insecure", false, "DEVELOPMENT ONLY: serve plaintext gRPC without mTLS or agent authentication (default off)")
+	fs.BoolVar(&c.Insecure, "insecure", false, "DEVELOPMENT ONLY: serve plaintext gRPC without mTLS or agent authentication; only allowed on loopback listen addresses (default off)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			var b strings.Builder

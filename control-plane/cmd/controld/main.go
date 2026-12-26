@@ -222,7 +222,43 @@ func issueAgent(args []string, getenv func(string) string, log *slog.Logger) err
 	return nil
 }
 
+// checkInsecureListenAddrs rejects --insecure when any listen address is not
+// loopback. Hostnames other than localhost are not resolved, so a name that
+// might resolve to a non-loopback address stays rejected.
+func checkInsecureListenAddrs(grpcAddr, httpAddr string) error {
+	for _, l := range []struct {
+		flag string
+		addr string
+	}{
+		{"--grpc-addr", grpcAddr},
+		{"--http-addr", httpAddr},
+	} {
+		if !isLoopbackListenAddr(l.addr) {
+			return fmt.Errorf("refusing --insecure with non-loopback %s %q: insecure mode is only allowed on loopback", l.flag, l.addr)
+		}
+	}
+	return nil
+}
+
+func isLoopbackListenAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+	if cfg.Insecure {
+		if err := checkInsecureListenAddrs(cfg.GRPCAddr, cfg.HTTPAddr); err != nil {
+			return err
+		}
+		log.Warn("INSECURE MODE: plaintext gRPC, no mTLS and no agent authentication on loopback only; development only")
+	}
 	var httpTLSConfig *tls.Config
 	if cfg.HTTPTLSCert != "" || cfg.HTTPTLSKey != "" {
 		var err error
@@ -288,7 +324,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		}
 	)
 	if cfg.Insecure {
-		log.Warn("INSECURE MODE: plaintext gRPC, no mTLS and no agent authentication; development only")
 		ingestOpt = append(ingestOpt, ingest.AllowInsecure())
 	} else {
 		var creds credentials.TransportCredentials

@@ -36,6 +36,10 @@ const (
 // AuditServiceClient is the client API for AuditService service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// Every AuditService RPC requires a verified client certificate whose identity
+// matches the claimed instance id, unless insecure loopback mode is enabled
+// (controld --insecure on loopback listen addresses, development only).
 type AuditServiceClient interface {
 	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
@@ -198,6 +202,10 @@ type AuditService_DownloadAgentUpdateClient = grpc.ServerStreamingClient[Downloa
 // AuditServiceServer is the server API for AuditService service.
 // All implementations must embed UnimplementedAuditServiceServer
 // for forward compatibility.
+//
+// Every AuditService RPC requires a verified client certificate whose identity
+// matches the claimed instance id, unless insecure loopback mode is enabled
+// (controld --insecure on loopback listen addresses, development only).
 type AuditServiceServer interface {
 	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
