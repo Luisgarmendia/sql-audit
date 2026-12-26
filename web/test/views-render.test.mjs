@@ -2811,7 +2811,7 @@ test("settings rail groups web sections and renders only the active pane", async
     "Copia manual", "Copias programadas", "Directorio (LDAP)", "MFA", "Tokens de API", "Sesiones activas",
     "Auditoría administrativa", "Correo (SMTP)", "Canales de notificación", "Historial de envíos", "Salud de la auditoría",
     'title="Servidor"');
-  assert.match(html, /<button[^>]*aria-current="true"[^>]*>\s*Servidor\s*<\/button>/);
+  assert.match(html, /<button[^>]*aria-current="true"[^>]*>[\s\S]*?<svg class="icon"[\s\S]*?<\/svg>\s*(?:<\/span>\s*)?Servidor\s*<\/button>/);
   assert.equal((html.match(/aria-current="true"/g) || []).length, 1);
   const pane = paneOf(html);
   has(pane, 'id="settings-pane"', 'aria-labelledby="settings-tab-server"', "Plano de control", "Base de la API");
@@ -2819,6 +2819,37 @@ test("settings rail groups web sections and renders only the active pane", async
     "La copia se cifra con la contraseña", "Tokens de API con ámbito para automatización",
     "Destinos reutilizables para reglas de alarma", "Cada notificación enviada por alarmas",
     "Todas las pantallas, informes y notificaciones");
+});
+
+test("settings rail and mobile selector render an icon for every tab and the active tab", async () => {
+  const html = await renderView("SettingsView.svelte", { activeTab: "mfa" }, {});
+  const navStart = html.indexOf('<nav class="settings-nav"');
+  const navEnd = html.indexOf("</nav>", navStart);
+  assert.ok(navStart >= 0 && navEnd > navStart, "missing settings nav");
+  const nav = html.slice(navStart, navEnd);
+  const buttons = nav.match(/<button[^>]*class="settings-nav-item[^>]*>[\s\S]*?<\/button>/g) || [];
+  assert.equal(buttons.length, 15);
+  for (const button of buttons) {
+    assert.match(button, /<svg class="icon"[^>]*aria-hidden="true"/);
+    assert.match(button, /<(path|rect|circle|polyline|line)\b/);
+  }
+  const mfa = buttons.find((button) => button.includes('id="settings-tab-mfa"'));
+  assert.ok(mfa, "missing mfa rail button");
+  assert.match(mfa, /<path d="M20 13c[^>]*\/>/);
+
+  const mobileStart = html.indexOf('class="settings-mobile-nav"');
+  assert.ok(mobileStart >= 0, "missing mobile nav");
+  const mobile = html.slice(mobileStart, navStart);
+  has(mobile, "settings-mobile-icon", 'aria-hidden="true"');
+  assert.match(mobile, /<svg class="icon"[^>]*>[\s\S]*?<path d="M20 13c/);
+
+  const serverHtml = await renderView("SettingsView.svelte", {}, {});
+  const serverMobile = serverHtml.slice(serverHtml.indexOf('class="settings-mobile-nav"'), serverHtml.indexOf('<nav class="settings-nav"'));
+  const serverIcon = serverMobile.match(/<svg class="icon"[\s\S]*?<\/svg>/)?.[0] || "";
+  const mfaIcon = mobile.match(/<svg class="icon"[\s\S]*?<\/svg>/)?.[0] || "";
+  assert.ok(serverIcon.length > 0, "missing active server mobile icon");
+  assert.ok(mfaIcon.length > 0, "missing active mfa mobile icon");
+  assert.notEqual(serverIcon, mfaIcon);
 });
 
 test("each settings tab renders its existing section component in the active pane", async () => {

@@ -18,6 +18,7 @@
   import MfaSettings from "./MfaSettings.svelte";
   import AuditLogSettings from "./AuditLogSettings.svelte";
   import ZoneSettings from "./ZoneSettings.svelte";
+  import Icon from "./icons/Icon.svelte";
   import { trapTabKey } from "./focus.js";
   import { indexStatus, lateRowsStatus, validateHotDays } from "./storageSettings.js";
   import {
@@ -33,6 +34,9 @@
 
   const navGroups = settingsGroups();
   let activeTab = $state(initialSettingsTab());
+  let activeTabMeta = $derived(
+    navGroups.flatMap((group) => group.tabs).find((tab) => tab.id === activeTab),
+  );
   let paneEl = $state();
   let navEl = $state();
   let shortcutsOpen = $state(false);
@@ -362,20 +366,25 @@
   <div class="settings-shell">
     <div class="settings-mobile-nav">
       <label for="settings-mobile-select" class="sr-only">{t("settings.navAria")}</label>
-      <select
-        id="settings-mobile-select"
-        class="settings-mobile-select"
-        value={activeTab}
-        onchange={(event) => selectTab(event.currentTarget.value)}
-      >
-        {#each navGroups as group (group.id)}
-          <optgroup label={t(group.labelKey)}>
-            {#each group.tabs as tab (tab.id)}
-              <option value={tab.id}>{t(tab.labelKey)}</option>
-            {/each}
-          </optgroup>
-        {/each}
-      </select>
+      <div class="settings-mobile-control">
+        <span class="settings-nav-icon settings-mobile-icon" aria-hidden="true">
+          <Icon name={activeTabMeta?.icon ?? ""} size={16} />
+        </span>
+        <select
+          id="settings-mobile-select"
+          class="settings-mobile-select"
+          value={activeTab}
+          onchange={(event) => selectTab(event.currentTarget.value)}
+        >
+          {#each navGroups as group (group.id)}
+            <optgroup label={t(group.labelKey)}>
+              {#each group.tabs as tab (tab.id)}
+                <option value={tab.id}>{t(tab.labelKey)}</option>
+              {/each}
+            </optgroup>
+          {/each}
+        </select>
+      </div>
     </div>
 
     <nav class="settings-nav" bind:this={navEl} aria-label={t("settings.navAria")} onkeydown={navKeydown}>
@@ -395,6 +404,9 @@
                   title={t(tab.labelKey)}
                   onclick={() => selectTab(tab.id)}
                 >
+                  <span class="settings-nav-icon">
+                    <Icon name={tab.icon} size={15} />
+                  </span>
                   {t(tab.labelKey)}
                 </button>
               </li>

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 // i18n holds reactive state; outside the compiler the rune is identity.
 globalThis.$state = (value) => value;
@@ -54,6 +55,69 @@ test("settings navigation group and tab labels exist in ES and EN with the requi
   assert.equal(dictionaries.en["hint.settings"], "Control plane settings");
   assert.equal(dictionaries.es["settings.shortcuts"], "Atajos");
   assert.equal(dictionaries.en["settings.shortcuts"], "Shortcuts");
+});
+
+const EXPECTED_ICONS = {
+  server: "server",
+  storage: "database",
+  zone: "clock",
+  archive: "archive",
+  "manual-backup": "download",
+  backup: "calendar-clock",
+  ldap: "users",
+  mfa: "shield-check",
+  tokens: "key-round",
+  sessions: "monitor",
+  audit: "scroll-text",
+  smtp: "mail",
+  channels: "webhook",
+  deliveries: "send",
+  health: "activity",
+};
+
+test("every settings tab declares a distinct Lucide icon and groups carry it", () => {
+  for (const tab of S.SETTINGS_TABS) {
+    assert.equal(typeof tab.icon, "string", tab.id + " missing icon");
+    assert.match(tab.icon, /^[a-z0-9-]+$/, tab.id + " invalid icon name");
+  }
+  assert.deepEqual(
+    Object.fromEntries(S.SETTINGS_TABS.map((tab) => [tab.id, tab.icon])),
+    EXPECTED_ICONS,
+  );
+  assert.equal(new Set(S.SETTINGS_TABS.map((tab) => tab.icon)).size, S.SETTINGS_TABS.length);
+  for (const group of S.settingsGroups()) {
+    for (const tab of group.tabs) {
+      assert.equal(tab.icon, EXPECTED_ICONS[tab.id], group.id + "/" + tab.id);
+    }
+  }
+});
+
+function iconPaths() {
+  const source = readFileSync(new URL("../src/lib/icons/Icon.svelte", import.meta.url), "utf8");
+  const start = source.indexOf("const PATHS = {");
+  const end = source.indexOf("  };", start);
+  assert.ok(start >= 0 && end > start, "Icon.svelte PATHS block missing");
+  const paths = new Map();
+  let current = null;
+  for (const line of source.slice(start, end).split("\n").slice(1)) {
+    const key = line.match(/^    (?:"([^"]+)"|([a-zA-Z0-9-]+)):(.*)$/);
+    if (key) {
+      current = key[1] || key[2];
+      paths.set(current, key[3]);
+    } else if (current && line.trim()) {
+      paths.set(current, paths.get(current) + "\n" + line);
+    }
+  }
+  return paths;
+}
+
+test("every settings icon name has path markup in Icon.svelte", () => {
+  const paths = iconPaths();
+  for (const tab of S.SETTINGS_TABS) {
+    const markup = paths.get(tab.icon);
+    assert.ok(markup !== undefined, "Icon.svelte missing path for " + tab.icon);
+    assert.match(markup, /<(path|rect|circle|polyline|line)\b/, tab.icon + " has no SVG markup");
+  }
 });
 
 test("settings hash deep links parse and unknown ids fall back to the default tab", () => {

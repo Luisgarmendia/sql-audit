@@ -18,21 +18,21 @@ export const SETTINGS_GROUPS = [
 ];
 
 export const SETTINGS_TABS = [
-  { id: "server", group: "general", labelKey: "settings.nav.server" },
-  { id: "storage", group: "data", labelKey: "settings.storageTitle" },
-  { id: "zone", group: "data", labelKey: "zone.title" },
-  { id: "archive", group: "data", labelKey: "archive.title" },
-  { id: "manual-backup", group: "backups", labelKey: "settings.nav.manualBackup" },
-  { id: "backup", group: "backups", labelKey: "settings.nav.scheduledBackups" },
-  { id: "ldap", group: "security", labelKey: "ldap.title" },
-  { id: "mfa", group: "security", labelKey: "settings.nav.mfa" },
-  { id: "tokens", group: "security", labelKey: "security.tokens.title" },
-  { id: "sessions", group: "security", labelKey: "security.sessions.title" },
-  { id: "audit", group: "security", labelKey: "settings.nav.audit" },
-  { id: "smtp", group: "alerts", labelKey: "smtp.title" },
-  { id: "channels", group: "alerts", labelKey: "channels.title" },
-  { id: "deliveries", group: "alerts", labelKey: "deliveries.title" },
-  { id: "health", group: "alerts", labelKey: "healthSettings.title" },
+  { id: "server", group: "general", labelKey: "settings.nav.server", icon: "server" },
+  { id: "storage", group: "data", labelKey: "settings.storageTitle", icon: "database" },
+  { id: "zone", group: "data", labelKey: "zone.title", icon: "clock" },
+  { id: "archive", group: "data", labelKey: "archive.title", icon: "archive" },
+  { id: "manual-backup", group: "backups", labelKey: "settings.nav.manualBackup", icon: "download" },
+  { id: "backup", group: "backups", labelKey: "settings.nav.scheduledBackups", icon: "calendar-clock" },
+  { id: "ldap", group: "security", labelKey: "ldap.title", icon: "users" },
+  { id: "mfa", group: "security", labelKey: "settings.nav.mfa", icon: "shield-check" },
+  { id: "tokens", group: "security", labelKey: "security.tokens.title", icon: "key-round" },
+  { id: "sessions", group: "security", labelKey: "security.sessions.title", icon: "monitor" },
+  { id: "audit", group: "security", labelKey: "settings.nav.audit", icon: "scroll-text" },
+  { id: "smtp", group: "alerts", labelKey: "smtp.title", icon: "mail" },
+  { id: "channels", group: "alerts", labelKey: "channels.title", icon: "webhook" },
+  { id: "deliveries", group: "alerts", labelKey: "deliveries.title", icon: "send" },
+  { id: "health", group: "alerts", labelKey: "healthSettings.title", icon: "activity" },
 ];
 
 const TAB_IDS = new Set(SETTINGS_TABS.map((tab) => tab.id));
