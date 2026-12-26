@@ -290,7 +290,7 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 		}
 	}
 	mux, policies := s.newMux()
-	return withHSTS(requireAllowedHosts(o.allowedHosts, s.authenticate(adminToken, mux, policies)))
+	return withSecurityHeaders(withHSTS(requireAllowedHosts(o.allowedHosts, s.authenticate(adminToken, mux, policies))))
 }
 
 // consultSweepInterval is how often idle archive consult sessions are expired.
@@ -402,6 +402,20 @@ func (s *server) newMux() (*http.ServeMux, map[string]access) {
 	}
 	mux.Handle("/", newStaticHandler())
 	return mux, policies
+}
+
+const contentSecurityPolicy = "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+
+// withSecurityHeaders adds the baseline security headers to every response,
+// including API JSON, errors and embedded static files.
+func withSecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", contentSecurityPolicy)
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // withHSTS adds Strict-Transport-Security to responses served over TLS.
