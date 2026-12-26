@@ -13,3 +13,4 @@
 
 ## Log
 - L1 User report verbatim (S1); diagnosis S2; requirements S3-S4 and tasks T1-T3.
+- L2 T1 web done f482a56 + bundle 3b7c085 (505 web tests); T2 desktop done cb? latest commit (lib 393, bin 403); notes/bump/publish pending.
