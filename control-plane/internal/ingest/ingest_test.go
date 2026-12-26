@@ -2,6 +2,8 @@ package ingest_test
 
 import (
 	"context"
+	"database/sql"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log/slog"
@@ -42,12 +44,21 @@ func setupWith(t *testing.T, allowInsecure bool, extra ...ingest.Option) (pb.Aud
 // setupWithLogger is setupWith writing the server log to logs.
 func setupWithLogger(t *testing.T, allowInsecure bool, logs io.Writer, extra ...ingest.Option) (pb.AuditServiceClient, *store.Store) {
 	t.Helper()
+	c, st, _ := setupWithPath(t, allowInsecure, logs, extra...)
+	return c, st
+}
+
+// setupWithPath is setupWithLogger also returning the database path for tests
+// that inspect persisted columns not exposed by the store read views.
+func setupWithPath(t *testing.T, allowInsecure bool, logs io.Writer, extra ...ingest.Option) (pb.AuditServiceClient, *store.Store, string) {
+	t.Helper()
 	var opts []ingest.Option
 	if allowInsecure {
 		opts = append(opts, ingest.AllowInsecure())
 	}
 	opts = append(opts, extra...)
-	st, err := store.Open(filepath.Join(t.TempDir(), "i.db"))
+	path := filepath.Join(t.TempDir(), "i.db")
+	st, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +73,7 @@ func setupWithLogger(t *testing.T, allowInsecure bool, logs io.Writer, extra ...
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close(); srv.Stop(); _ = st.Close() })
-	return pb.NewAuditServiceClient(conn), st
+	return pb.NewAuditServiceClient(conn), st, path
 }
 
 func ev(id string, seq uint64) *pb.AuditEvent {
@@ -181,6 +192,85 @@ func TestFetchConfigLogsUnknownCategoryOnce(t *testing.T) {
 	}
 	if n := strings.Count(logs.String(), "unknown instance category"); n != 1 {
 		t.Fatalf("unknown category log lines = %d, want 1", n)
+	}
+}
+
+func TestReportEventsMapsRecoveredAndSourceKey(t *testing.T) {
+	ctx := context.Background()
+	c, st, path := setupWithPath(t, true, io.Discard)
+	stream, err := c.ReportEvents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pos1 := `{"file_name":"audit_01.sqlaudit","audit_file_offset":10,"sequence_number":1}`
+	pos2 := `{"file_name":"audit_01.sqlaudit","audit_file_offset":20,"sequence_number":2}`
+	normal := ev("norm1", 1)
+	normal.Raw = pos1
+	recDup := ev("recdup", 2)
+	recDup.Raw = pos1
+	recDup.Recovered = true
+	recNew := ev("rec1", 3)
+	recNew.Raw = pos2
+	recNew.Recovered = true
+	for _, e := range []*pb.AuditEvent{normal, recDup, recNew} {
+		if err := stream.Send(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sum, err := stream.CloseAndRecv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Accepted != 3 || sum.Rejected != 0 {
+		t.Fatalf("summary accepted=%d rejected=%d, want 3/0", sum.Accepted, sum.Rejected)
+	}
+	stored, err := st.QueryByInstance(ctx, "inst1", 10)
+	if err != nil || len(stored) != 2 {
+		t.Fatalf("stored = %+v, err %v; want 2 rows", stored, err)
+	}
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(15000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	fileHex := hex.EncodeToString([]byte("audit_01.sqlaudit"))
+	wantKeys := map[string]struct {
+		recovered int
+		key       string
+	}{
+		"norm1": {0, "p:" + fileHex + ":10:1"},
+		"rec1":  {1, "p:" + fileHex + ":20:2"},
+	}
+	rows, err := db.Query(`SELECT id, recovered, source_key FROM audit_events ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	got := map[string]struct {
+		recovered int
+		key       string
+	}{}
+	for rows.Next() {
+		var id, key string
+		var recovered int
+		if err := rows.Scan(&id, &recovered, &key); err != nil {
+			t.Fatal(err)
+		}
+		got[id] = struct {
+			recovered int
+			key       string
+		}{recovered, key}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(wantKeys) {
+		t.Fatalf("stored recovery rows = %+v, want %+v", got, wantKeys)
+	}
+	for id, want := range wantKeys {
+		if got[id] != want {
+			t.Fatalf("event %s recovery = %+v, want %+v", id, got[id], want)
+		}
 	}
 }
 

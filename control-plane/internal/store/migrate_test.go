@@ -3,9 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFollowedObjectTypeMigration(t *testing.T) {
@@ -506,6 +508,182 @@ func TestReportDecisionsMigration(t *testing.T) {
 		ev, err := s.EventByID(ctx, "e1")
 		if err != nil || ev.Principal != "alice" {
 			t.Fatalf("legacy event = %+v, %v", ev, err)
+		}
+	})
+}
+
+// openMigrationDBAt creates a database migrated up to the named migration
+// (inclusive) and returns the raw handle and path.
+func openMigrationDBAt(t *testing.T, last string) (*sql.DB, string) {
+	t.Helper()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (
+		version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	ms, err := loadMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied := false
+	for _, m := range ms {
+		if m.name > last {
+			break
+		}
+		if err := applyMigration(ctx, db, m); err != nil {
+			t.Fatal(err)
+		}
+		applied = true
+	}
+	if !applied {
+		t.Fatalf("no migrations up to %s", last)
+	}
+	return db, path
+}
+
+func insertLegacyEvent(t *testing.T, db *sql.DB, e Event) {
+	t.Helper()
+	if _, err := db.ExecContext(context.Background(), insertEventSQL, eventInsertArgs(e)...); err != nil {
+		t.Fatalf("insert legacy event %s: %v", e.ID, err)
+	}
+}
+
+func TestEventRecoveryMigration0046(t *testing.T) {
+	ctx := context.Background()
+	t.Run("fresh schema adds recovered and source_key with index", func(t *testing.T) {
+		s, err := Open(filepath.Join(t.TempDir(), "fresh.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		found, notNull, dflt := tableHasColumn(t, s.db, "audit_events", "recovered")
+		if !found || !notNull || dflt != "0" {
+			t.Fatalf("audit_events.recovered = found %v notnull %v default %q, want NOT NULL DEFAULT 0", found, notNull, dflt)
+		}
+		found, notNull, _ = tableHasColumn(t, s.db, "audit_events", "source_key")
+		if !found || notNull {
+			t.Fatalf("audit_events.source_key = found %v notnull %v, want nullable", found, notNull)
+		}
+		var n int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_audit_events_instance_source_key'`).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("idx_audit_events_instance_source_key count = %d, err %v; want 1", n, err)
+		}
+		rows, err := s.db.QueryContext(ctx, `EXPLAIN QUERY PLAN
+			SELECT source_key, COUNT(*) FROM audit_events WHERE instance_id = ? AND source_key IN (?, ?) GROUP BY source_key`, "i1", "a", "b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var details []string
+		for rows.Next() {
+			var id, parent, notUsed int64
+			var detail string
+			if err := rows.Scan(&id, &parent, &notUsed, &detail); err != nil {
+				t.Fatal(err)
+			}
+			details = append(details, detail)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if plan := strings.Join(details, " | "); !strings.Contains(plan, "idx_audit_events_instance_source_key") {
+			t.Fatalf("source key lookup plan %q does not use idx_audit_events_instance_source_key", plan)
+		}
+		var name string
+		if err := s.db.QueryRowContext(ctx, `SELECT name FROM schema_migrations WHERE version = 46`).Scan(&name); err != nil || name != "0046_event_recovery.sql" {
+			t.Fatalf("migration 46 = %q, %v", name, err)
+		}
+	})
+
+	t.Run("database at 0045 backfills position and content keys", func(t *testing.T) {
+		db, path := openMigrationDBAt(t, "0045_audit_health_notice.sql")
+		at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+		str := func(v string) *string { return &v }
+		mk := func(id string, seq uint64, raw string) Event {
+			return Event{
+				ID: id, OccurredAt: at, ReceivedAt: at.Add(time.Minute), InstanceID: "i1",
+				Engine: "sql_server", Category: "login", Action: "LOGIN_FAILED", Principal: "alice",
+				ClientHost: str("10.0.0.1"), Success: false, Severity: "high", SessionID: "s1",
+				SequenceNo: seq, Raw: raw,
+			}
+		}
+		posNum := `{"file_name":"audit_01.sqlaudit","audit_file_offset":100,"sequence_number":7}`
+		posStr := `{"file_name":"audit_01.sqlaudit","audit_file_offset":"000100","sequence_number":"007"}`
+		posUni := `{"file_name":"C:\\Audit\\ñandú.sqlaudit","audit_file_offset":0,"sequence_number":0}`
+		full := mk("fallback-full", 4, `{}`)
+		full.DatabaseName = str("db1")
+		full.ObjectName = str("dbo.t")
+		full.ApplicationName = str("SSMS")
+		full.Statement = str("SELECT 1")
+		invalid := mk("fallback-invalid", 5, `not json`)
+		invalid.DatabaseName, invalid.ClientHost, invalid.ObjectName = nil, nil, nil
+		invalid.ApplicationName, invalid.Statement = nil, nil
+		badOffset := mk("fallback-bad-offset", 6, `{"file_name":"f","audit_file_offset":"abc","sequence_number":1}`)
+		badOffset.ClientHost = str("")
+		badOffset.DatabaseName, badOffset.ObjectName = str(""), str("")
+		badOffset.ApplicationName, badOffset.Statement = str(""), str("")
+		longNumber := mk("fallback-long-number", 7, `{"file_name":"f","audit_file_offset":1000000000000000000,"sequence_number":1}`)
+		nullDB := mk("fallback-null-db", 8, `{}`)
+		nullDB.DatabaseName = nil
+		emptyDB := mk("fallback-empty-db", 9, `{}`)
+		emptyDB.DatabaseName = str("")
+		legacy := []Event{
+			mk("pos-num", 1, posNum), mk("pos-str", 2, posStr), mk("pos-unicode", 3, posUni),
+			full, invalid, badOffset, longNumber, nullDB, emptyDB,
+		}
+		for _, e := range legacy {
+			insertLegacyEvent(t, db, e)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+
+		wantPosition := map[string]string{
+			"pos-num":     "p:" + hex.EncodeToString([]byte("audit_01.sqlaudit")) + ":100:7",
+			"pos-str":     "p:" + hex.EncodeToString([]byte("audit_01.sqlaudit")) + ":100:7",
+			"pos-unicode": "p:" + hex.EncodeToString([]byte("C:\\Audit\\ñandú.sqlaudit")) + ":0:0",
+		}
+		keys := map[string]string{}
+		for _, legacyEvent := range legacy {
+			var recovered int
+			var key sql.NullString
+			if err := s.db.QueryRowContext(ctx, `SELECT recovered, source_key FROM audit_events WHERE id = ?`, legacyEvent.ID).Scan(&recovered, &key); err != nil {
+				t.Fatal(err)
+			}
+			if recovered != 0 || !key.Valid {
+				t.Fatalf("legacy %s = recovered %d source_key %v, want 0 and non-null", legacyEvent.ID, recovered, key)
+			}
+			ev, err := s.EventByID(ctx, legacyEvent.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := key.String, eventSourceKey(ev); got != want {
+				t.Fatalf("legacy %s source_key = %q, Go builder %q", legacyEvent.ID, got, want)
+			}
+			if want, ok := wantPosition[legacyEvent.ID]; ok {
+				if key.String != want {
+					t.Fatalf("legacy %s source_key = %q, want %q", legacyEvent.ID, key.String, want)
+				}
+			} else if !strings.HasPrefix(key.String, "c:") {
+				t.Fatalf("legacy %s source_key = %q, want content key", legacyEvent.ID, key.String)
+			}
+			keys[legacyEvent.ID] = key.String
+		}
+		if keys["pos-num"] != keys["pos-str"] {
+			t.Fatalf("numeric and string positions differ: %q vs %q", keys["pos-num"], keys["pos-str"])
+		}
+		if keys["fallback-null-db"] == keys["fallback-empty-db"] {
+			t.Fatal("content key does not distinguish NULL database_name from empty string")
 		}
 	})
 }

@@ -42,6 +42,9 @@ type Event struct {
 	// Statement is the engine statement text, already truncated by the agent
 	// (at most 4096 UTF-8 bytes plus a marker); nil when the engine gave none.
 	Statement *string
+	// Recovered marks an event emitted by the agent's safe recovery pass;
+	// persisted in audit_events.recovered and excluded from alarm evaluation.
+	Recovered bool
 }
 
 // Store is the embedded database handle.
@@ -55,6 +58,24 @@ const insertEventSQL = `INSERT INTO audit_events
 		(id, occurred_at, received_at, instance_id, database_name, engine, category, action,
 		 principal, client_host, object_name, success, severity, session_id, sequence_no, raw, application_name, statement)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+
+// insertEventWithSourceSQL stores the canonical source key and recovered flag
+// added by migration 0046. insertEventSQL stays as the pre-0046 column list
+// used by schema-migration tests.
+const insertEventWithSourceSQL = `INSERT INTO audit_events
+		(id, occurred_at, received_at, instance_id, database_name, engine, category, action,
+		 principal, client_host, object_name, success, severity, session_id, sequence_no, raw, application_name, statement,
+		 recovered, source_key)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+
+func eventInsertArgs(e Event) []any {
+	return []any{
+		e.ID, e.OccurredAt.UTC().Format(timeLayout), e.ReceivedAt.UTC().Format(timeLayout),
+		e.InstanceID, e.DatabaseName, e.Engine, e.Category, e.Action,
+		e.Principal, e.ClientHost, e.ObjectName, e.Success, e.Severity, e.SessionID,
+		int64(e.SequenceNo), e.Raw, e.ApplicationName, e.Statement,
+	}
+}
 
 // Open opens (creating if needed) the SQLite database at path and applies
 // pending migrations.
@@ -99,10 +120,11 @@ func (s *Store) Insert(ctx context.Context, e Event) error {
 	if e.SequenceNo > 1<<63-1 {
 		return fmt.Errorf("insert event %s: sequence_no %d out of range", e.ID, e.SequenceNo)
 	}
-	_, err := s.db.ExecContext(ctx, insertEventSQL,
-		e.ID, e.OccurredAt.UTC().Format(timeLayout), e.ReceivedAt.UTC().Format(timeLayout),
-		e.InstanceID, e.DatabaseName, e.Engine, e.Category, e.Action,
-		e.Principal, e.ClientHost, e.ObjectName, e.Success, e.Severity, e.SessionID, int64(e.SequenceNo), e.Raw, e.ApplicationName, e.Statement)
+	key := eventSourceKey(e)
+	if e.Recovered {
+		return s.insertRecovered(ctx, e, key)
+	}
+	_, err := s.db.ExecContext(ctx, insertEventWithSourceSQL, append(eventInsertArgs(e), false, key)...)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 			return fmt.Errorf("insert event %s: %w", e.ID, ErrDuplicateEvent)
@@ -112,11 +134,104 @@ func (s *Store) Insert(ctx context.Context, e Event) error {
 	return nil
 }
 
+// insertRecovered stores one recovered event unless its source key is already
+// present for the instance.
+func (s *Store) insertRecovered(ctx context.Context, e Event, key string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("insert event %s: %w", e.ID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE instance_id = ? AND source_key = ?`,
+		e.InstanceID, key).Scan(&n); err != nil {
+		return fmt.Errorf("insert event %s: %w", e.ID, err)
+	}
+	if n > 0 {
+		return fmt.Errorf("insert event %s: %w", e.ID, ErrDuplicateEvent)
+	}
+	if _, err := tx.ExecContext(ctx, insertEventWithSourceSQL, append(eventInsertArgs(e), true, key)...); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+			return fmt.Errorf("insert event %s: %w", e.ID, ErrDuplicateEvent)
+		}
+		return fmt.Errorf("insert event %s: %w", e.ID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("insert event %s: %w", e.ID, err)
+	}
+	return nil
+}
+
+const sourceKeyLookupChunk = 400
+
+type sourceKeyRef struct {
+	instanceID string
+	sourceKey  string
+}
+
+// existingSourceCounts returns how many stored rows already exist for each
+// recovered event's (instance_id, source_key), queried in chunks below
+// SQLite's bind variable limit.
+func existingSourceCounts(ctx context.Context, tx *sql.Tx, events []Event, keys []string) (map[sourceKeyRef]int, error) {
+	groups := map[string]map[string]struct{}{}
+	for i, e := range events {
+		if !e.Recovered || e.SequenceNo > 1<<63-1 {
+			continue
+		}
+		set := groups[e.InstanceID]
+		if set == nil {
+			set = map[string]struct{}{}
+			groups[e.InstanceID] = set
+		}
+		set[keys[i]] = struct{}{}
+	}
+	counts := map[sourceKeyRef]int{}
+	for instanceID, set := range groups {
+		unique := make([]string, 0, len(set))
+		for key := range set {
+			unique = append(unique, key)
+		}
+		for start := 0; start < len(unique); start += sourceKeyLookupChunk {
+			end := min(start+sourceKeyLookupChunk, len(unique))
+			chunk := unique[start:end]
+			args := make([]any, 0, len(chunk)+1)
+			args = append(args, instanceID)
+			for _, key := range chunk {
+				args = append(args, key)
+			}
+			placeholders := "?" + strings.Repeat(", ?", len(chunk)-1)
+			rows, err := tx.QueryContext(ctx,
+				`SELECT source_key, COUNT(*) FROM audit_events WHERE instance_id = ? AND source_key IN (`+placeholders+`) GROUP BY source_key`,
+				args...)
+			if err != nil {
+				return nil, err
+			}
+			for rows.Next() {
+				var key string
+				var n int
+				if err := rows.Scan(&key, &n); err != nil {
+					_ = rows.Close()
+					return nil, err
+				}
+				counts[sourceKeyRef{instanceID, key}] = n
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			_ = rows.Close()
+		}
+	}
+	return counts, nil
+}
+
 // InsertBatch stores events in one transaction. accepted counts newly stored
 // events, duplicates counts events skipped because their id or
 // (instance_id, sequence_no) already existed (including earlier rows in the
-// same batch), and rejected counts events whose sequence_no is out of range.
-// Duplicates and rejected rows do not abort the batch.
+// same batch) or because a recovered event's (instance_id, source_key)
+// occurrence was already stored, and rejected counts events whose
+// sequence_no is out of range. Duplicates and rejected rows do not abort the
+// batch.
 func (s *Store) InsertBatch(ctx context.Context, events []Event) (accepted, duplicates, rejected int, err error) {
 	if len(events) == 0 {
 		return 0, 0, 0, nil
@@ -126,20 +241,48 @@ func (s *Store) InsertBatch(ctx context.Context, events []Event) (accepted, dupl
 		return 0, 0, 0, fmt.Errorf("insert event batch: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	stmt, err := tx.PrepareContext(ctx, insertEventSQL+` ON CONFLICT DO NOTHING`)
+	keys := make([]string, len(events))
+	for i := range events {
+		keys[i] = eventSourceKey(events[i])
+	}
+	counts, err := existingSourceCounts(ctx, tx, events, keys)
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("insert event batch: %w", err)
+	}
+	stmt, err := tx.PrepareContext(ctx, insertEventWithSourceSQL+` ON CONFLICT DO NOTHING`)
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("prepare insert event batch: %w", err)
 	}
 	defer stmt.Close()
-	for _, e := range events {
+	for i, e := range events {
 		if e.SequenceNo > 1<<63-1 {
 			rejected++
 			continue
 		}
-		res, err := stmt.ExecContext(ctx,
-			e.ID, e.OccurredAt.UTC().Format(timeLayout), e.ReceivedAt.UTC().Format(timeLayout),
-			e.InstanceID, e.DatabaseName, e.Engine, e.Category, e.Action,
-			e.Principal, e.ClientHost, e.ObjectName, e.Success, e.Severity, e.SessionID, int64(e.SequenceNo), e.Raw, e.ApplicationName, e.Statement)
+		key := keys[i]
+		ref := sourceKeyRef{e.InstanceID, key}
+		if e.Recovered {
+			if counts[ref] > 0 {
+				counts[ref]--
+				duplicates++
+				continue
+			}
+			res, err := stmt.ExecContext(ctx, append(eventInsertArgs(e), true, key)...)
+			if err != nil {
+				return 0, 0, 0, fmt.Errorf("insert event %s: %w", e.ID, err)
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return 0, 0, 0, fmt.Errorf("insert event %s: %w", e.ID, err)
+			}
+			if n == 0 {
+				duplicates++
+				continue
+			}
+			accepted++
+			continue
+		}
+		res, err := stmt.ExecContext(ctx, append(eventInsertArgs(e), false, key)...)
 		if err != nil {
 			return 0, 0, 0, fmt.Errorf("insert event %s: %w", e.ID, err)
 		}
@@ -152,6 +295,9 @@ func (s *Store) InsertBatch(ctx context.Context, events []Event) (accepted, dupl
 			continue
 		}
 		accepted++
+		// A normal insert in this batch is existing storage for a recovered
+		// occurrence of the same source later in the batch.
+		counts[ref]++
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, 0, 0, fmt.Errorf("commit event batch: %w", err)
