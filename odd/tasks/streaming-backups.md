@@ -17,4 +17,4 @@
 - L2 Root cause confirmed: `defaultMaxBackupDBBytes = 1<<30` (`control-plane/internal/api/storage.go:245`) and in-memory ZIP + encrypt; fix scope S3-S5 proposed for v0.1.65.
 - L3 T1 done commit f3f55d7 (streaming v2 format, disk staging, manual/scheduled/restore, tests; go test ./... + vet green); docs commit ccafd70; release notes 3d90ef4/b002fce; nfr.md fix latest docs commit.
 
-- L4 v0.1.65 published: commits f3f55d7 (backups v2), 3d90ef4/b002fce (notes/bump), ccafd70 (backup docs), bdd09c8 (spec), f319966 (desktop settings rail), 68e2870/ecdedd0 (web settings rail + bundle), 3359b84 (tracking), a429af8 (flaky test fix); CI 51971189773? final ci-linux on a429af8 green; tag v0.1.65 at a429af8; Release success; gh release v0.1.65 has 9 assets.
+- L4 v0.1.65 published: commits f3f55d7 (backups v2), 3d90ef4/b002fce (notes/bump), ccafd70 (backup docs), bdd09c8 (spec), f319966 (desktop settings rail), 68e2870/ecdedd0 (web settings rail + bundle), 3359b84 (tracking), a429af8 (flaky test fix); final ci-linux on a429af8 green (rerun after flaky test fix); tag v0.1.65 at a429af8; Release success; gh release v0.1.65 has 9 assets.
