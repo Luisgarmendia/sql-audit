@@ -15,3 +15,4 @@
 ## Log
 - L1 User report verbatim (S1).
 - L2 Root cause confirmed: `defaultMaxBackupDBBytes = 1<<30` (`control-plane/internal/api/storage.go:245`) and in-memory ZIP + encrypt; fix scope S3-S5 proposed for v0.1.65.
+- L3 T1 done commit f3f55d7 (streaming v2 format, disk staging, manual/scheduled/restore, tests; go test ./... + vet green); docs commit ccafd70; release notes 3d90ef4/b002fce; nfr.md fix latest docs commit.
