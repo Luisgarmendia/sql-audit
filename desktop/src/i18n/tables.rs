@@ -40,6 +40,7 @@ pub mod remote_view;
 pub mod reports_view;
 pub mod scripts;
 pub mod scripts_view;
+pub mod security;
 pub mod setup;
 pub mod sidebar;
 pub mod smtp;
@@ -224,6 +225,11 @@ pub static TABLES: &[Table] = &[
         name: "scripts",
         es: scripts::ES,
         en: scripts::EN,
+    },
+    Table {
+        name: "security",
+        es: security::ES,
+        en: security::EN,
     },
     Table {
         name: "zone_view",

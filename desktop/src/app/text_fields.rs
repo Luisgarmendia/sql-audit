@@ -77,6 +77,25 @@ macro_rules! field_slot {
                 .backup_form
                 .$as()
                 .and_then(|backup| $mini(&$($m)? backup.form, i)),
+            FieldId::Security(index) => match index {
+                security_model::NAME_FIELD => Some((
+                    &$($m)? $this.security.form.name,
+                    &$($m)? $this.security.form.name_edit,
+                    EditOpts {
+                        max_chars: Some(security_model::MAX_NAME_RUNES),
+                        ..EditOpts::default()
+                    },
+                )),
+                security_model::EXPIRY_FIELD => Some((
+                    &$($m)? $this.security.form.expiry_days,
+                    &$($m)? $this.security.form.expiry_edit,
+                    EditOpts {
+                        digits_only: true,
+                        ..EditOpts::default()
+                    },
+                )),
+                _ => None,
+            },
             FieldId::Form(i) => $this
                 .form
                 .$as()
@@ -481,6 +500,9 @@ impl ControlPlane {
                 .focused_field
                 .map(FieldId::BackupSchedule);
         }
+        if self.view == View::Settings && self.security_focused() {
+            return self.security.focused_field.map(FieldId::Security);
+        }
         if self.view == View::Reports {
             if self.reports.show_schedules {
                 return self
@@ -718,6 +740,7 @@ impl ControlPlane {
             }
             FieldId::ReportSchedule(index) => self.report_schedule_edited(index),
             FieldId::BackupSchedule(index) => self.backup_schedule_edited(index),
+            FieldId::Security(index) => self.security_edited(index),
             FieldId::TimelinePrincipal | FieldId::TimelineHost => {}
             FieldId::NoiseValueFilter => self.noise.value_filter_changed(),
             FieldId::Maintenance(index) => self.maintenance_edited(index),

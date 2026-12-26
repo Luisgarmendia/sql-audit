@@ -12150,3 +12150,580 @@ mod backup_api_tests {
         assert_eq!(server.join().unwrap().len(), 1);
     }
 }
+
+pub const AUTH_TOKENS_PATH: &str = "/api/auth/tokens";
+pub const AUTH_SESSIONS_PATH: &str = "/api/auth/sessions";
+pub const AUTH_AUDIT_PATH: &str = "/api/auth/audit";
+pub const AUTH_AUDIT_LIMIT: usize = 100;
+pub const AUTH_AUDIT_MAX_LIMIT: usize = 500;
+
+fn deserialize_id_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum IdValue {
+        Text(String),
+        Int(i64),
+        Uint(u64),
+    }
+    Ok(match Option::<IdValue>::deserialize(deserializer)? {
+        None => String::new(),
+        Some(IdValue::Text(text)) => text,
+        Some(IdValue::Int(value)) => value.to_string(),
+        Some(IdValue::Uint(value)) => value.to_string(),
+    })
+}
+
+fn deserialize_flexible_i64<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum NumberValue {
+        Int(i64),
+        Uint(u64),
+        Text(String),
+    }
+    Ok(match Option::<NumberValue>::deserialize(deserializer)? {
+        None => 0,
+        Some(NumberValue::Int(value)) => value,
+        Some(NumberValue::Uint(value)) => value as i64,
+        Some(NumberValue::Text(text)) => text.trim().parse().unwrap_or(0),
+    })
+}
+
+/// One scoped API token returned by `GET /api/auth/tokens`. The secret is
+/// never listed; it only comes back once when creating or rotating.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct AuthToken {
+    #[serde(default, deserialize_with = "deserialize_id_string")]
+    pub id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub name: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub scope: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub created_at: String,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub revoked_at: Option<String>,
+    #[serde(default)]
+    pub last_used_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct TokenList {
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub tokens: Vec<AuthToken>,
+}
+
+/// `POST /api/auth/tokens` and `POST /api/auth/tokens/{id}/rotate`: the token
+/// metadata plus the plaintext secret, returned only in this answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct TokenSecret {
+    pub token: AuthToken,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub secret: String,
+}
+
+/// `DELETE /api/auth/tokens/{id}`: the revoked token metadata, without secret.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct TokenEnvelope {
+    pub token: AuthToken,
+}
+
+/// One active session from `GET /api/auth/sessions`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct AuthSession {
+    #[serde(default, deserialize_with = "deserialize_id_string")]
+    pub id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub username: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub display_name: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub role: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub created_at: String,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub last_seen_at: Option<String>,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub current: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SessionList {
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub sessions: Vec<AuthSession>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SessionRevoke {
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub revoked: bool,
+}
+
+/// One admin action audit row from `GET /api/auth/audit`, newest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct AuditEntry {
+    #[serde(default, deserialize_with = "deserialize_id_string")]
+    pub id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub at: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub actor: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub method: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub path: String,
+    #[serde(default, deserialize_with = "deserialize_flexible_i64")]
+    pub status: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct AuditPage {
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub entries: Vec<AuditEntry>,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub has_more: bool,
+}
+
+pub fn auth_tokens_path() -> &'static str {
+    AUTH_TOKENS_PATH
+}
+
+pub fn auth_token_path(id: &str) -> String {
+    format!("{}/{}", AUTH_TOKENS_PATH, encode_query_value(id))
+}
+
+pub fn auth_token_rotate_path(id: &str) -> String {
+    format!("{}/rotate", auth_token_path(id))
+}
+
+pub fn auth_sessions_path() -> &'static str {
+    AUTH_SESSIONS_PATH
+}
+
+pub fn auth_session_path(id: &str) -> String {
+    format!("{}/{}", AUTH_SESSIONS_PATH, encode_query_value(id))
+}
+
+/// `GET /api/auth/audit` path: limit defaults to 100 and is capped at 500;
+/// `before_id` is omitted when absent.
+pub fn auth_audit_path(limit: usize, before_id: Option<&str>) -> String {
+    let limit = if limit == 0 {
+        AUTH_AUDIT_LIMIT
+    } else {
+        limit.min(AUTH_AUDIT_MAX_LIMIT)
+    };
+    let mut query = vec![format!("limit={limit}")];
+    if let Some(before) = before_id.map(str::trim).filter(|value| !value.is_empty()) {
+        query.push(format!("before_id={}", encode_query_value(before)));
+    }
+    path_with_query(AUTH_AUDIT_PATH, query)
+}
+
+fn parse_security_response<T: DeserializeOwned>(body: &[u8]) -> Result<T, String> {
+    serde_json::from_slice(body)
+        .map_err(|err| i18n::t_fmt("api.invalid_response", &[("err", &err.to_string())]))
+}
+
+pub fn parse_auth_tokens(body: &[u8]) -> Result<TokenList, String> {
+    parse_security_response(body)
+}
+
+pub fn parse_auth_token_secret(body: &[u8]) -> Result<TokenSecret, String> {
+    let parsed: TokenSecret = parse_security_response(body)?;
+    if parsed.secret.trim().is_empty() {
+        return Err(i18n::t_fmt(
+            "api.invalid_response",
+            &[("err", "missing token secret")],
+        ));
+    }
+    Ok(parsed)
+}
+
+pub fn parse_auth_token(body: &[u8]) -> Result<TokenEnvelope, String> {
+    parse_security_response(body)
+}
+
+pub fn parse_auth_sessions(body: &[u8]) -> Result<SessionList, String> {
+    parse_security_response(body)
+}
+
+pub fn parse_auth_session_revoke(body: &[u8]) -> Result<SessionRevoke, String> {
+    parse_security_response(body)
+}
+
+pub fn parse_auth_audit(body: &[u8]) -> Result<AuditPage, String> {
+    parse_security_response(body)
+}
+
+/// `GET /api/auth/tokens` (admin only; viewers get 403).
+pub fn fetch_auth_tokens(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+) -> Result<TokenList, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    get_json(&agent, base, token, auth_tokens_path())
+}
+
+/// `POST /api/auth/tokens` (admin only): returns the token and its secret once.
+pub fn create_auth_token(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    body: &Value,
+) -> Result<TokenSecret, String> {
+    let bytes = send_request(
+        base,
+        token,
+        tls,
+        "POST",
+        auth_tokens_path(),
+        Some(body),
+        ACTION_TIMEOUT,
+    )?;
+    parse_auth_token_secret(&bytes)
+}
+
+/// `POST /api/auth/tokens/{id}/rotate` (admin only): returns the new secret
+/// once; 409 when the token is already revoked.
+pub fn rotate_auth_token(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+) -> Result<TokenSecret, String> {
+    let path = auth_token_rotate_path(id);
+    let bytes = send_request(
+        base,
+        token,
+        tls,
+        "POST",
+        &path,
+        None,
+        ACTION_TIMEOUT,
+    )?;
+    parse_auth_token_secret(&bytes)
+}
+
+/// `DELETE /api/auth/tokens/{id}` (admin only): revokes the token.
+pub fn revoke_auth_token(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+) -> Result<AuthToken, String> {
+    let path = auth_token_path(id);
+    let bytes = send_request(
+        base,
+        token,
+        tls,
+        "DELETE",
+        &path,
+        None,
+        ACTION_TIMEOUT,
+    )?;
+    parse_auth_token(&bytes).map(|envelope| envelope.token)
+}
+
+/// `GET /api/auth/sessions` (admin only).
+pub fn fetch_auth_sessions(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+) -> Result<SessionList, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    get_json(&agent, base, token, auth_sessions_path())
+}
+
+/// `DELETE /api/auth/sessions/{id}` (admin only): revokes one session.
+pub fn revoke_auth_session(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    id: &str,
+) -> Result<(), String> {
+    let path = auth_session_path(id);
+    let bytes = send_request(
+        base,
+        token,
+        tls,
+        "DELETE",
+        &path,
+        None,
+        ACTION_TIMEOUT,
+    )?;
+    let parsed = parse_auth_session_revoke(&bytes)?;
+    if parsed.revoked {
+        Ok(())
+    } else {
+        Err(i18n::t_fmt(
+            "api.invalid_response",
+            &[("err", "session was not revoked")],
+        ))
+    }
+}
+
+/// `GET /api/auth/audit?limit=&before_id=` (admin only): newest first.
+pub fn fetch_auth_audit(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    limit: usize,
+    before_id: Option<&str>,
+) -> Result<AuditPage, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    let path = auth_audit_path(limit, before_id);
+    get_json(&agent, base, token, &path)
+}
+
+#[cfg(test)]
+mod security_api_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    fn request_complete(request: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(request);
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+            return false;
+        };
+        let length = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())?
+            })
+            .unwrap_or(0);
+        body.len() >= length
+    }
+
+    fn serve(
+        answers: Vec<(u16, &'static str)>,
+    ) -> (String, std::thread::JoinHandle<Vec<(String, String)>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (code, body) in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut buf = [0u8; 4096];
+                let mut n = stream.read(&mut buf).unwrap();
+                while !request_complete(&buf[..n]) {
+                    let more = stream.read(&mut buf[n..]).unwrap();
+                    if more == 0 {
+                        break;
+                    }
+                    n += more;
+                }
+                let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                let head = text.split("\r\n\r\n").next().unwrap_or("");
+                let line = head.lines().next().unwrap_or("").to_string();
+                let sent_body = text
+                    .split_once("\r\n\r\n")
+                    .map(|(_, body)| body.to_string())
+                    .unwrap_or_default();
+                seen.push((line, sent_body));
+                let response = format!(
+                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+            seen
+        });
+        (format!("http://127.0.0.1:{port}"), handle)
+    }
+
+    const TOKENS: &str = r#"{"tokens":[{"id":1,"name":"CI","scope":"read","created_at":"2026-05-01T08:00:00Z","expires_at":"2026-06-01T08:00:00Z","revoked_at":null,"last_used_at":null},{"id":"pat-2","name":"Ops","scope":"admin","created_at":"2026-05-02T08:00:00Z","expires_at":null,"revoked_at":"2026-05-03T08:00:00Z","last_used_at":"2026-05-02T09:00:00Z"}]}"#;
+    const TOKEN_SECRET: &str = r#"{"token":{"id":1,"name":"CI","scope":"read","created_at":"2026-05-01T08:00:00Z","expires_at":"2026-06-01T08:00:00Z","revoked_at":null,"last_used_at":null},"secret":"sqlaudit_pat_abc123"}"#;
+    const TOKEN_REVOKED: &str = r#"{"token":{"id":1,"name":"CI","scope":"read","created_at":"2026-05-01T08:00:00Z","expires_at":"2026-06-01T08:00:00Z","revoked_at":"2026-05-03T08:00:00Z","last_used_at":null}}"#;
+    const SESSIONS: &str = r#"{"sessions":[{"id":"s-1","username":"jdoe","display_name":"Jane Doe","role":"admin","created_at":"2026-05-01T08:00:00Z","expires_at":"2026-05-01T20:00:00Z","last_seen_at":"2026-05-01T09:00:00Z","current":true},{"id":"s-2","username":"viewer","display_name":null,"role":"viewer","created_at":null,"expires_at":null,"last_seen_at":null,"current":false}]}"#;
+    const SESSION_REVOKED: &str = r#"{"revoked":true}"#;
+    const AUDIT: &str = r#"{"entries":[{"id":9,"at":"2026-05-03T08:00:00Z","actor":"admin","method":"POST","path":"/api/auth/tokens","status":201},{"id":8,"at":"2026-05-02T08:00:00Z","actor":null,"method":null,"path":null,"status":null}],"has_more":true}"#;
+
+    #[test]
+    fn security_parsers_cover_contract_shapes_and_nulls() {
+        let tokens = parse_auth_tokens(TOKENS.as_bytes()).unwrap();
+        assert_eq!(tokens.tokens.len(), 2);
+        assert_eq!(tokens.tokens[0].id, "1");
+        assert_eq!(tokens.tokens[0].name, "CI");
+        assert_eq!(tokens.tokens[0].scope, "read");
+        assert_eq!(
+            tokens.tokens[0].expires_at.as_deref(),
+            Some("2026-06-01T08:00:00Z")
+        );
+        assert_eq!(tokens.tokens[0].revoked_at, None);
+        assert_eq!(tokens.tokens[0].last_used_at, None);
+        assert_eq!(tokens.tokens[1].id, "pat-2");
+        assert_eq!(tokens.tokens[1].scope, "admin");
+        assert_eq!(
+            tokens.tokens[1].revoked_at.as_deref(),
+            Some("2026-05-03T08:00:00Z")
+        );
+
+        let empty: TokenList = parse_auth_tokens(br#"{"tokens":null}"#).unwrap();
+        assert!(empty.tokens.is_empty());
+        assert!(parse_auth_tokens(b"not json").is_err());
+
+        let secret = parse_auth_token_secret(TOKEN_SECRET.as_bytes()).unwrap();
+        assert_eq!(secret.secret, "sqlaudit_pat_abc123");
+        assert_eq!(secret.token.name, "CI");
+        assert!(parse_auth_token_secret(br#"{"token":{},"secret":null}"#).is_err());
+
+        let envelope = parse_auth_token(TOKEN_REVOKED.as_bytes()).unwrap();
+        assert_eq!(
+            envelope.token.revoked_at.as_deref(),
+            Some("2026-05-03T08:00:00Z")
+        );
+
+        let sessions = parse_auth_sessions(SESSIONS.as_bytes()).unwrap();
+        assert_eq!(sessions.sessions.len(), 2);
+        assert_eq!(sessions.sessions[0].id, "s-1");
+        assert_eq!(sessions.sessions[0].display_name, "Jane Doe");
+        assert!(sessions.sessions[0].current);
+        assert_eq!(sessions.sessions[1].display_name, "");
+        assert!(!sessions.sessions[1].current);
+        assert_eq!(sessions.sessions[1].expires_at, None);
+
+        let revoked = parse_auth_session_revoke(SESSION_REVOKED.as_bytes()).unwrap();
+        assert!(revoked.revoked);
+        assert!(!parse_auth_session_revoke(br#"{"revoked":false}"#).unwrap().revoked);
+
+        let audit = parse_auth_audit(AUDIT.as_bytes()).unwrap();
+        assert_eq!(audit.entries.len(), 2);
+        assert_eq!(audit.entries[0].id, "9");
+        assert_eq!(audit.entries[0].status, 201);
+        assert_eq!(audit.entries[1].actor, "");
+        assert_eq!(audit.entries[1].method, "");
+        assert_eq!(audit.entries[1].path, "");
+        assert_eq!(audit.entries[1].status, 0);
+        assert!(audit.has_more);
+        let empty_audit: AuditPage =
+            parse_auth_audit(br#"{"entries":null,"has_more":null}"#).unwrap();
+        assert!(empty_audit.entries.is_empty());
+        assert!(!empty_audit.has_more);
+        assert!(parse_auth_audit(b"{}x").is_err());
+    }
+
+    #[test]
+    fn security_paths_and_requests_match_the_contract() {
+        assert_eq!(auth_tokens_path(), "/api/auth/tokens");
+        assert_eq!(auth_token_path("a/b"), "/api/auth/tokens/a%2Fb");
+        assert_eq!(
+            auth_token_rotate_path("a b"),
+            "/api/auth/tokens/a%20b/rotate"
+        );
+        assert_eq!(auth_sessions_path(), "/api/auth/sessions");
+        assert_eq!(auth_session_path("s/1"), "/api/auth/sessions/s%2F1");
+        assert_eq!(
+            auth_audit_path(AUTH_AUDIT_LIMIT, None),
+            "/api/auth/audit?limit=100"
+        );
+        assert_eq!(
+            auth_audit_path(0, None),
+            "/api/auth/audit?limit=100"
+        );
+        assert_eq!(
+            auth_audit_path(9999, Some("42")),
+            "/api/auth/audit?limit=500&before_id=42"
+        );
+
+        let tls = TlsConfig::default();
+        let create_body = json!({"name":"CI","scope":"read"});
+        let (base, server) = serve(vec![
+            (200, TOKENS),
+            (201, TOKEN_SECRET),
+            (200, TOKEN_SECRET),
+            (200, TOKEN_REVOKED),
+            (200, SESSIONS),
+            (200, SESSION_REVOKED),
+            (200, AUDIT),
+        ]);
+        let tokens = fetch_auth_tokens(&base, "tok", &tls).unwrap();
+        assert_eq!(tokens.tokens.len(), 2);
+        let created = create_auth_token(&base, "tok", &tls, &create_body).unwrap();
+        assert_eq!(created.secret, "sqlaudit_pat_abc123");
+        let rotated = rotate_auth_token(&base, "tok", &tls, "1").unwrap();
+        assert_eq!(rotated.token.id, "1");
+        let revoked = revoke_auth_token(&base, "tok", &tls, "1").unwrap();
+        assert!(revoked.revoked_at.is_some());
+        let sessions = fetch_auth_sessions(&base, "tok", &tls).unwrap();
+        assert_eq!(sessions.sessions.len(), 2);
+        revoke_auth_session(&base, "tok", &tls, "s-1").unwrap();
+        let audit = fetch_auth_audit(&base, "tok", &tls, 100, Some("42")).unwrap();
+        assert!(audit.has_more);
+
+        let seen = server.join().unwrap();
+        assert_eq!(
+            seen.iter().map(|(line, _)| line.as_str()).collect::<Vec<_>>(),
+            vec![
+                "GET /api/auth/tokens HTTP/1.1",
+                "POST /api/auth/tokens HTTP/1.1",
+                "POST /api/auth/tokens/1/rotate HTTP/1.1",
+                "DELETE /api/auth/tokens/1 HTTP/1.1",
+                "GET /api/auth/sessions HTTP/1.1",
+                "DELETE /api/auth/sessions/s-1 HTTP/1.1",
+                "GET /api/auth/audit?limit=100&before_id=42 HTTP/1.1",
+            ]
+        );
+        let sent: Value = serde_json::from_str(&seen[1].1).unwrap();
+        assert_eq!(sent, create_body);
+        assert_eq!(seen[2].1, "");
+    }
+
+    #[test]
+    fn security_errors_map_auth_forbidden_conflict_and_not_found() {
+        let tls = TlsConfig::default();
+        let (base, server) = serve(vec![
+            (401, r#"{"error":"unauthorized"}"#),
+            (403, r#"{"error":"forbidden"}"#),
+            (401, r#"{"error":"unauthorized"}"#),
+        ]);
+        let err = fetch_auth_tokens(&base, "tok", &tls).unwrap_err();
+        assert_eq!(err, FetchError::Unauthorized);
+        let err = fetch_auth_sessions(&base, "tok", &tls).unwrap_err();
+        assert_eq!(err, FetchError::Other(crate::auth::viewer_hint().to_string()));
+        let err = fetch_auth_audit(&base, "tok", &tls, 100, None).unwrap_err();
+        assert_eq!(err, FetchError::Unauthorized);
+        assert_eq!(server.join().unwrap().len(), 3);
+
+        let (base, server) = serve(vec![
+            (403, r#"{"error":"forbidden"}"#),
+            (409, r#"{"error":"token is revoked"}"#),
+            (404, r#"{"error":"token not found"}"#),
+            (404, r#"{"error":"session not found"}"#),
+        ]);
+        let err = create_auth_token(&base, "tok", &tls, &json!({})).unwrap_err();
+        assert_eq!(err, crate::auth::viewer_hint());
+        let err = rotate_auth_token(&base, "tok", &tls, "1").unwrap_err();
+        assert!(err.contains("HTTP 409"), "{err}");
+        assert!(err.contains("token is revoked"), "{err}");
+        let err = revoke_auth_token(&base, "tok", &tls, "1").unwrap_err();
+        assert!(err.contains("token not found"), "{err}");
+        let err = revoke_auth_session(&base, "tok", &tls, "s-9").unwrap_err();
+        assert!(err.contains("session not found"), "{err}");
+        assert_eq!(server.join().unwrap().len(), 4);
+    }
+}

@@ -63,6 +63,8 @@ mod report_schedules_model;
 mod report_schedules_view;
 mod reports_view;
 mod scripts_view;
+mod security_model;
+mod security_view;
 pub mod sidebar;
 mod smtp_view;
 mod tables_view;
@@ -2367,6 +2369,7 @@ pub struct ControlPlane {
     ldap: ldap::LdapForm,
     backup_form: Option<backup::BackupForm>,
     backup_schedule: backup_model::BackupState,
+    security: security_model::SecurityState,
     zone: zone_view::ZoneState,
     /// Who the token belongs to; `None` until `/api/auth/me` answers.
     session: Option<auth::Session>,
@@ -2494,6 +2497,7 @@ impl ControlPlane {
             ldap: ldap::LdapForm::default(),
             backup_form: None,
             backup_schedule: backup_model::BackupState::new(),
+            security: security_model::SecurityState::new(),
             zone: zone_view::ZoneState::default(),
             session: None,
             login: auth::LoginForm::default(),
@@ -3026,6 +3030,7 @@ impl ControlPlane {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.needs_login() {
             self.backup_schedule.reset();
+            self.security.reset();
         }
         if self.view == View::Dashboard {
             self.refresh_dashboard(cx);
@@ -3050,6 +3055,7 @@ impl ControlPlane {
             self.refresh_ldap(cx);
             self.refresh_notifications(cx);
             self.refresh_backup_settings(cx);
+            self.refresh_security(cx);
         }
         if self.view == View::Logs {
             self.fetch_logs(logs_view::LogsFetch::Latest, cx);
@@ -3951,6 +3957,7 @@ impl ControlPlane {
             }
             self.zone.close();
             self.backup_schedule.leave();
+            self.security.leave();
             if view == View::Settings {
                 self.refresh_zone_options(cx);
             }
@@ -3986,6 +3993,7 @@ impl ControlPlane {
                 self.refresh_ldap(cx);
                 self.refresh_notifications(cx);
                 self.refresh_backup_settings(cx);
+                self.refresh_security(cx);
             }
             if view == View::Agents {
                 self.probe_remote(cx);
@@ -4963,6 +4971,10 @@ impl ControlPlane {
         }
         if self.view == View::Settings && self.backup_schedule_focused() {
             self.backup_schedule_key(event, cx);
+            return;
+        }
+        if self.view == View::Settings && self.security_focused() {
+            self.security_key(event, cx);
             return;
         }
         if primary || alt {
@@ -9558,10 +9570,12 @@ impl ControlPlane {
             .child(retention_section)
             .child(log_section);
         let backup_schedule_section = self.render_backup_schedule_section(cx);
+        let security_section = self.render_security_section(cx);
         if !auth::can_mutate(self.session.as_ref()) {
             // Mail, directory and backup reveal secrets or change config.
             return root.child(
                 body.child(backup_schedule_section)
+                    .child(security_section)
                     .child(self.render_admin_only_section()),
             );
         }
@@ -9575,7 +9589,8 @@ impl ControlPlane {
                 .child(self.render_ldap_section(cx))
                 .child(self.render_archive_section(cx))
                 .child(backup_section)
-                .child(backup_schedule_section),
+                .child(backup_schedule_section)
+                .child(security_section),
         )
     }
 
@@ -9898,6 +9913,9 @@ impl ControlPlane {
 
 impl Render for ControlPlane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.needs_login() {
+            self.security.reset();
+        }
         let now = Utc::now();
         let system_now = SystemTime::now();
         let bar = titlebar::titlebar(

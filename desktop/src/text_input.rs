@@ -33,6 +33,8 @@ pub enum FieldId {
     ZoneSearch,
     Login(usize),
     Backup(usize),
+    /// Seguridad settings: token name or expiry-days field.
+    Security(usize),
     Form(usize),
     Revoke(usize),
     Noise(usize),
