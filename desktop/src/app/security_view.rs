@@ -773,7 +773,7 @@ impl ControlPlane {
 
     // ---- rendering -----------------------------------------------------
 
-    pub(super) fn render_security_section(&self, cx: &mut Context<Self>) -> Div {
+    fn security_section_frame(&self, title: &str) -> (Div, bool, bool) {
         let state = &self.security;
         let known_admin = self.session_is_admin();
         let denied = !self.can_mutate() || state.denied;
@@ -788,7 +788,7 @@ impl ControlPlane {
             i18n::t("security.hint")
         };
         let mut section = dash_section_focus(
-            i18n::t("security.title"),
+            title,
             hint.to_string(),
             self.security_focused(),
         );
@@ -820,11 +820,31 @@ impl ControlPlane {
                 ));
             }
         }
-        section
-            .child(self.render_security_tokens(editable, denied, cx))
-            .child(self.render_security_sessions(editable, denied, cx))
-            .child(self.render_security_audit(editable, denied, cx))
-            .child(self.render_security_mfa(editable, denied, cx))
+        (section, editable, denied)
+    }
+
+    pub(super) fn render_security_tokens_section(&self, cx: &mut Context<Self>) -> Div {
+        let (section, editable, denied) =
+            self.security_section_frame(i18n::t("security.tokens_title"));
+        section.child(self.render_security_tokens(editable, denied, true, cx))
+    }
+
+    pub(super) fn render_security_sessions_section(&self, cx: &mut Context<Self>) -> Div {
+        let (section, editable, denied) =
+            self.security_section_frame(i18n::t("security.sessions_title"));
+        section.child(self.render_security_sessions(editable, denied, true, cx))
+    }
+
+    pub(super) fn render_security_audit_section(&self, cx: &mut Context<Self>) -> Div {
+        let (section, editable, denied) =
+            self.security_section_frame(i18n::t("security.audit_title"));
+        section.child(self.render_security_audit(editable, denied, true, cx))
+    }
+
+    pub(super) fn render_security_mfa_section(&self, cx: &mut Context<Self>) -> Div {
+        let (section, editable, denied) =
+            self.security_section_frame(i18n::t("security.mfa_title"));
+        section.child(self.render_security_mfa(editable, denied, true, cx))
     }
 
     fn security_input(
@@ -901,18 +921,19 @@ impl ControlPlane {
         &self,
         editable: bool,
         denied: bool,
+        standalone: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &self.security;
-        let mut block = div()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .pt(px(10.0))
-            .border_t_1()
-            .border_color(rgb(theme().line))
-            .child(subsection_title(i18n::t("security.tokens_title")))
-            .child(note(i18n::t("security.tokens_hint").to_string()));
+        let mut block = div().flex().flex_col().gap(px(4.0));
+        if !standalone {
+            block = block
+                .pt(px(10.0))
+                .border_t_1()
+                .border_color(rgb(theme().line))
+                .child(subsection_title(i18n::t("security.tokens_title")));
+        }
+        block = block.child(note(i18n::t("security.tokens_hint").to_string()));
 
         block = block.child(
             div()
@@ -1299,17 +1320,19 @@ impl ControlPlane {
         &self,
         editable: bool,
         denied: bool,
+        standalone: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &self.security;
-        let mut block = div()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .pt(px(10.0))
-            .border_t_1()
-            .border_color(rgb(theme().line))
-            .child(subsection_title(i18n::t("security.sessions_title")))
+        let mut block = div().flex().flex_col().gap(px(4.0));
+        if !standalone {
+            block = block
+                .pt(px(10.0))
+                .border_t_1()
+                .border_color(rgb(theme().line))
+                .child(subsection_title(i18n::t("security.sessions_title")));
+        }
+        block = block
             .child(note(i18n::t("security.sessions_hint").to_string()))
             .child(
                 div()
@@ -1492,17 +1515,19 @@ impl ControlPlane {
         &self,
         editable: bool,
         denied: bool,
+        standalone: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &self.security;
-        let mut block = div()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .pt(px(10.0))
-            .border_t_1()
-            .border_color(rgb(theme().line))
-            .child(subsection_title(i18n::t("security.audit_title")))
+        let mut block = div().flex().flex_col().gap(px(4.0));
+        if !standalone {
+            block = block
+                .pt(px(10.0))
+                .border_t_1()
+                .border_color(rgb(theme().line))
+                .child(subsection_title(i18n::t("security.audit_title")));
+        }
+        block = block
             .child(note(i18n::t("security.audit_hint").to_string()))
             .child(
                 div()
@@ -1818,19 +1843,20 @@ impl ControlPlane {
         &self,
         editable: bool,
         denied: bool,
+        standalone: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &self.security;
         let mfa = &state.mfa;
-        let mut block = div()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .pt(px(10.0))
-            .border_t_1()
-            .border_color(rgb(theme().line))
-            .child(subsection_title(i18n::t("security.mfa_title")))
-            .child(note(i18n::t("security.mfa_hint").to_string()));
+        let mut block = div().flex().flex_col().gap(px(4.0));
+        if !standalone {
+            block = block
+                .pt(px(10.0))
+                .border_t_1()
+                .border_color(rgb(theme().line))
+                .child(subsection_title(i18n::t("security.mfa_title")));
+        }
+        block = block.child(note(i18n::t("security.mfa_hint").to_string()));
         if denied {
             return block;
         }

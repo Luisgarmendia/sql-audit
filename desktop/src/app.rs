@@ -65,6 +65,7 @@ mod reports_view;
 mod scripts_view;
 mod security_model;
 mod security_view;
+mod settings_nav;
 pub mod sidebar;
 mod smtp_view;
 mod tables_view;
@@ -2359,6 +2360,9 @@ pub struct ControlPlane {
     storage_loading: bool,
     storage_error: Option<String>,
     storage_generation: u64,
+    settings_nav: settings_nav::SettingsNavState,
+    settings_pane_scroll: ScrollHandle,
+    settings_rail_scroll: ScrollHandle,
     retention_draft: String,
     retention_edit: EditState,
     retention_focused: bool,
@@ -2487,6 +2491,9 @@ impl ControlPlane {
             storage_loading: false,
             storage_error: None,
             storage_generation: 0,
+            settings_nav: settings_nav::SettingsNavState::default(),
+            settings_pane_scroll: ScrollHandle::new(),
+            settings_rail_scroll: ScrollHandle::new(),
             retention_draft: String::new(),
             retention_edit: EditState::default(),
             retention_focused: false,
@@ -4018,6 +4025,10 @@ impl ControlPlane {
             if view == View::Timeline && self.timeline.has_scope() {
                 self.refresh_timeline(cx);
             }
+            if view != View::Settings {
+                self.settings_nav.close_shortcuts();
+                self.settings_nav.blur_rail();
+            }
             cx.notify();
         }
     }
@@ -4815,7 +4826,16 @@ impl ControlPlane {
             self.on_dropdown_key(event, cx);
             return;
         }
+        if self.settings_nav.shortcuts_open() {
+            if settings_nav::shortcuts_close_key(pressed) && !event.is_held {
+                self.close_settings_shortcuts(cx);
+            }
+            return;
+        }
         if pressed == "f2" && !event.is_held {
+            if self.view == View::Settings {
+                self.route_settings_shortcut("f2", cx);
+            }
             self.toggle_theme(cx);
             return;
         }
@@ -4977,6 +4997,13 @@ impl ControlPlane {
             self.security_key(event, cx);
             return;
         }
+        if self.view == View::Settings
+            && !primary
+            && !alt
+            && self.settings_nav_key(event, cx)
+        {
+            return;
+        }
         if primary || alt {
             return;
         }
@@ -5101,21 +5128,39 @@ impl ControlPlane {
             "p" if self.view == View::Instances => self.ask_prepare_os(cx),
             "s" if self.view == View::Instances => self.open_scripts(cx),
             "e" if self.view == View::Settings => {
+                self.route_settings_shortcut("e", cx);
                 if !self.deny_viewer(cx) {
                     self.retention_focused = true;
                     self.archive.blur();
                     cx.notify();
                 }
             }
-            "c" if self.view == View::Settings => self.focus_smtp(cx),
-            "l" if self.view == View::Settings => self.focus_ldap(cx),
-            "z" if self.view == View::Settings => self.focus_zone(cx),
-            "s" if self.view == View::Settings => self.submit_retention(cx),
-            "b" if self.view == View::Settings => self.open_backup_form(cx),
+            "c" if self.view == View::Settings => {
+                self.route_settings_shortcut("c", cx);
+                self.focus_smtp(cx);
+            }
+            "l" if self.view == View::Settings => {
+                self.route_settings_shortcut("l", cx);
+                self.focus_ldap(cx);
+            }
+            "z" if self.view == View::Settings => {
+                self.route_settings_shortcut("z", cx);
+                self.focus_zone(cx);
+            }
+            "s" if self.view == View::Settings => {
+                self.route_settings_shortcut("s", cx);
+                self.submit_retention(cx);
+            }
+            "b" if self.view == View::Settings => {
+                self.route_settings_shortcut("b", cx);
+                self.open_backup_form(cx);
+            }
             "g" if self.view == View::Settings => {
+                self.route_settings_shortcut("g", cx);
                 self.open_desktop_logs(logging::LogAction::OpenFolder, cx)
             }
             "o" if self.view == View::Settings => {
+                self.route_settings_shortcut("o", cx);
                 self.open_desktop_logs(logging::LogAction::OpenFile, cx)
             }
             "u" if self.view == View::Agents => self.update_selected_agent(cx),
@@ -9279,15 +9324,27 @@ impl ControlPlane {
     }
 
     fn render_settings(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Div {
+        let (availability, active) = self.settings_active();
         let subtitle = if self.storage_loading {
             i18n::t("app.settings.subtitle_loading").to_string()
         } else {
             i18n::t("app.settings.subtitle").to_string()
         };
-        let header = view_header(
-            i18n::t("app.settings.title"),
-            subtitle,
-            i18n::t("app.settings.hint"),
+        let shortcuts_open = self.settings_nav.shortcuts_open();
+        let header = header_row(i18n::t("app.settings.title"), subtitle).child(
+            action_button(
+                "settings-shortcuts-button",
+                i18n::t("app.settings.shortcuts_button"),
+                if shortcuts_open {
+                    theme().accent
+                } else {
+                    theme().muted
+                },
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                window.focus(&this.focus_handle, cx);
+                this.toggle_settings_shortcuts(cx);
+            })),
         );
         let theme_section = self.render_theme_section(cx);
         let language_section = self.render_language_section(cx);
@@ -9297,72 +9354,74 @@ impl ControlPlane {
         )
         .child(settings_row("API", self.api_base.clone()))
         .child(div().pt(px(6.0)).child(self.render_update_status(now, cx)));
-        let root = div().flex().flex_col().flex_1().min_h_0().child(header);
+        let root = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(header);
         if self.storage.is_none() {
             let error = self
                 .storage_error
                 .clone()
                 .or_else(|| self.startup_error.clone());
-            let column = div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .flex_1()
-                .min_h_0()
-                .child(theme_section)
-                .child(language_section)
-                .child(control_plane_section);
-            return match error {
-                Some(error) => root.child(column.child(render_error_state(&error))),
-                None => root.child(
-                    column.child(
+            let status = match error {
+                Some(error) => render_error_state(&error),
+                None => div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.0))
+                    .py(px(24.0))
+                    .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(theme().text))
-                                    .child(i18n::t("app.settings.loading")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(theme().faint))
-                                    .child(i18n::t_fmt(
-                                        "app.settings.from",
-                                        &[("api_base", &self.api_base)],
-                                    )),
-                            ),
+                            .text_size(px(12.0))
+                            .text_color(rgb(theme().text))
+                            .child(i18n::t("app.settings.loading")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(theme().faint))
+                            .child(i18n::t_fmt(
+                                "app.settings.from",
+                                &[("api_base", &self.api_base)],
+                            )),
                     ),
-                ),
             };
+            let mut pane_content = div().flex().flex_col().gap(px(10.0));
+            match active {
+                settings_nav::SettingsSection::Appearance => {
+                    pane_content = pane_content
+                        .child(theme_section)
+                        .child(language_section)
+                        .child(status);
+                }
+                settings_nav::SettingsSection::Server => {
+                    pane_content = pane_content.child(control_plane_section).child(status);
+                }
+                _ => {
+                    pane_content = pane_content.child(status);
+                }
+            }
+            return root.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .gap(px(10.0))
+                    .child(self.render_settings_nav(availability, active, cx))
+                    .child(self.render_settings_pane(pane_content)),
+            );
         }
         let storage = self
             .storage
             .as_ref()
             .expect("storage was checked before");
-        let mut body = div()
-            .id("settings-scroll")
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll[View::Settings.index()]);
-        if let Some(error) = &self.storage_error {
-            body = body.child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(rgb(theme().danger))
-                    .child(i18n::t_fmt("app.error.refresh", &[("error", error)])),
-            );
-        }
         let mut storage_section = dash_section(
             i18n::t("app.settings.storage_title"),
             i18n::t("app.settings.storage_hint").to_string(),
@@ -9559,38 +9618,79 @@ impl ControlPlane {
                 .whitespace_normal()
                 .child(i18n::t("app.settings.backup_warning")),
         );
-        // Keep `focus_smtp` and `focus_ldap` in step: the zone section moves
-        // the ones below it.
-        let body = body
-            .child(theme_section)
-            .child(language_section)
-            .children(self.render_zone_section(now, cx))
-            .child(control_plane_section)
-            .child(storage_section)
-            .child(retention_section)
-            .child(log_section);
-        let backup_schedule_section = self.render_backup_schedule_section(cx);
-        let security_section = self.render_security_section(cx);
-        if !auth::can_mutate(self.session.as_ref()) {
-            // Mail, directory and backup reveal secrets or change config.
-            return root.child(
-                body.child(backup_schedule_section)
-                    .child(security_section)
-                    .child(self.render_admin_only_section()),
+        let mut pane_content = div().flex().flex_col().gap(px(10.0));
+        if let Some(error) = &self.storage_error {
+            pane_content = pane_content.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme().danger))
+                    .child(i18n::t_fmt("app.error.refresh", &[("error", error)])),
             );
         }
+        let pane_content = match active {
+            settings_nav::SettingsSection::Appearance => pane_content
+                .child(theme_section)
+                .child(language_section),
+            settings_nav::SettingsSection::Server => pane_content.child(control_plane_section),
+            settings_nav::SettingsSection::StorageRetention => pane_content
+                .child(storage_section)
+                .child(retention_section),
+            settings_nav::SettingsSection::TimeZone => {
+                if let Some(section) = self.render_zone_section(now, cx) {
+                    pane_content.child(section)
+                } else {
+                    pane_content
+                }
+            }
+            settings_nav::SettingsSection::Archive => {
+                pane_content.child(self.render_archive_section(cx))
+            }
+            settings_nav::SettingsSection::Logs => pane_content.child(log_section),
+            settings_nav::SettingsSection::ManualBackup => pane_content.child(backup_section),
+            settings_nav::SettingsSection::ScheduledBackups => {
+                pane_content.child(self.render_backup_schedule_section(cx))
+            }
+            settings_nav::SettingsSection::Ldap => {
+                pane_content.child(self.render_ldap_section(cx))
+            }
+            settings_nav::SettingsSection::Mfa => {
+                pane_content.child(self.render_security_mfa_section(cx))
+            }
+            settings_nav::SettingsSection::Tokens => {
+                pane_content.child(self.render_security_tokens_section(cx))
+            }
+            settings_nav::SettingsSection::Sessions => {
+                pane_content.child(self.render_security_sessions_section(cx))
+            }
+            settings_nav::SettingsSection::Audit => {
+                pane_content.child(self.render_security_audit_section(cx))
+            }
+            settings_nav::SettingsSection::Smtp => {
+                pane_content.child(self.render_smtp_section(cx))
+            }
+            settings_nav::SettingsSection::Channels => {
+                pane_content.child(self.render_channels_section(cx))
+            }
+            settings_nav::SettingsSection::Deliveries => {
+                pane_content.child(self.render_deliveries_section(now, cx))
+            }
+            settings_nav::SettingsSection::HealthChannels => {
+                pane_content.child(self.render_health_channels_section(cx))
+            }
+            settings_nav::SettingsSection::AdminOnly => {
+                pane_content.child(self.render_admin_only_section())
+            }
+        };
         root.child(
-            // Keep in step with `SECTION_CHILD` in `smtp_view.rs` and
-            // `ldap_view.rs`.
-            body.child(self.render_smtp_section(cx))
-                .child(self.render_channels_section(cx))
-                .child(self.render_deliveries_section(now, cx))
-                .child(self.render_health_channels_section(cx))
-                .child(self.render_ldap_section(cx))
-                .child(self.render_archive_section(cx))
-                .child(backup_section)
-                .child(backup_schedule_section)
-                .child(security_section),
+            div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .gap(px(10.0))
+                .child(self.render_settings_nav(availability, active, cx))
+                .child(self.render_settings_pane(pane_content)),
         )
     }
 
@@ -9944,11 +10044,13 @@ impl Render for ControlPlane {
             );
         if self.needs_login() {
             self.palette.close();
+            self.settings_nav.close_shortcuts();
             content = self.render_login_screen(cx);
         } else {
             content = content
                 .children(self.render_notes(cx))
-                .children(self.render_palette(cx));
+                .children(self.render_palette(cx))
+                .children(self.render_settings_shortcuts_dialog(cx));
         }
         let mut body = div()
             .id("root")
