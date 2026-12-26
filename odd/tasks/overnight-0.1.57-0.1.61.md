@@ -29,14 +29,17 @@ Work autonomously through five consecutive releases and publish each one on GitH
   - API (admin) + screens in web and desktop (parity, ES/EN), CLI/ops documentation and restore verification procedure; tests for scheduling math, retention pruning, API and UI state; docs/operations/runbooks/backup-and-restore.md updated (the runbook currently notes scheduled backups are not implemented).
 
 ## Tasks
-- T1 v0.1.57: agent robustness — DONE & PUBLISHED v0.1.57 (commits 5410364, 8b945da, 463b8d3, fec6fb9, 37435be; ci-linux 51892223018 green incl. Linux lock/tests; release run 51892465193 success; gh release v0.1.57 9 assets 2026-12-26T08:40Z approx; it was 2026-12-26 UTC).
-- T2 v0.1.58: observability — DONE & PUBLISHED v0.1.58 (6a94f4c feat, 445b1fc notes, 2a1cc34 bump, 4f79e14 docs; ci-linux 51895710505 green; Release 51895949570 success; gh release v0.1.58 9 assets).
-- T3 v0.1.59: coverage/performance — DONE & PUBLISHED v0.1.59 (b8185f7 Go coverage/watermark/index 0044, a0b4776 agent named-file backoff, 6e6f3d7 notes, 3552232 bump, 63833cb docs; ci-linux 51898765338 green; Release 51898998608 success; gh release v0.1.59 9 assets).
-- T4 v0.1.60: advisory triage — DONE & PUBLISHED v0.1.60 (cea0f0b proto notice, 9873088 incident unreadable, 6eac450 consoles, ae28c2b factory 50005, 39b5bc6 health notice, 4142aef inventory, 10ee09b bundle, d317d2f notes, d6d59aa bump, 7813060 docs+triage, 0b63e92 flaky guard, fd54fa8 agent notice; ci-linux 51902884597 green; Release 51903134364 success; gh release v0.1.60 9 assets).
-- T5 v0.1.61: scheduled backups + retention (server + web + desktop ES/EN + docs), publish.
-- T6 Night closure: record all releases/commits/verifications in this doc and memory; final report.
+- T1 v0.1.57 agent robustness — DONE & PUBLISHED v0.1.57 (5410364 rollback+Linux lock, 8b945da Running hold+recovery+CI guard, 463b8d3 notes, fec6fb9 bump, 37435be docs; ci 51892223018; Release 51892465193; 9 assets).
+- T2 v0.1.58 observability — DONE & PUBLISHED v0.1.58 (6a94f4c reading mode+structured blocker, 445b1fc notes, 2a1cc34 bump, 4f79e14 docs; ci 51895710505; Release 51895949570; 9 assets).
+- T3 v0.1.59 coverage & performance — DONE & PUBLISHED v0.1.59 (b8185f7 prune persistence/watermark/index 0044, a0b4776 named-file backoff, 6e6f3d7 notes, 3552232 bump, 63833cb docs; ci 51898765338; Release 51898998608; 9 assets).
+- T4 v0.1.60 advisory triage — DONE & PUBLISHED v0.1.60 (cea0f0b proto notice, 9873088 incident unreadable, 6eac450 consoles, ae28c2b factory 50005, 39b5bc6 health notice, 4142aef inventory, 10ee09b bundle, d317d2f notes, d6d59aa bump, 7813060 docs+triage, 0b63e92 flaky guard, fd54fa8 agent notice; ci 51902884597; Release 51903134364; 9 assets).
+- T5 v0.1.61 scheduled backups & retention — DONE & PUBLISHED v0.1.61 (2648853 Go backend, 2b83bf4 web UI, 34f86aa desktop UI, 6e97d57 bundle, 943aeea notes, 148f4bb bump, 6fae140 docs; ci 51906253176; Release 51906533091; 9 assets).
+- T6 night closure report — done (this doc + Engram memory mirror update; only main branch; working tree clean).
 
 ## Log
 - L1 "Mira me gustaria que hagamos como lo de ayer lanzar 5 actualizaciones de la app en toda una noche, pero debemos de definir para quebtu te quedes trabjando"
 - L2 "Ok pero esque ahorita estos 4 puntos son de 1 actualizacion y nos faltan las demas" — plan expanded: v0.1.57 = robustez (4 puntos, en curso); v0.1.58 observabilidad; v0.1.59 cobertura/rendimiento; v0.1.60 triaje advisories; v0.1.61 backups programados + retención.
-- L3 Roadmap presented in gentle_ui table `overnight-roadmap`; approval implied ("Ok") with the clarification above.
+- L3 Roadmap presented in gentle_ui table overnight-roadmap; approval implied ("Ok") with the clarification above.
+- L4 Night completed: all five releases published in order with ci-linux green + Release workflow success + 9 assets each: v0.1.57 (tag 37435be), v0.1.58 (4f79e14), v0.1.59 (63833cb), v0.1.60 (fd54fa8), v0.1.61 (6fae140). Only branch main; working tree clean.
+- L5 Advisories triage status in odd/backlog/verifier-advisories-0.1.43.md: items 1-7, reading mode, Linux lock, idle CPU, statement_incomplete, inventory invalid names, 50005 stale spec, read_error/notice split, incident unreadable events all fixed with tests across 0.1.56-0.1.61; pre-0.1.43 skipped-rows recovery remains DEFERRED (documented). Residual doc staleness outside edited surfaces (glossary, threat-model, data-classification, architecture, controld-on-linux, deployment) notes backup manual only — future docs pass.
+- L6 Limits observed during the night: GUI visual checks not executed (compile/model/SSR tests only); T-SQL generated script changes verified by generated-text/unit tests, not against live SQL Server; scheduled backup passphrase comes from CONTROLD_BACKUP_PASSPHRASE (never stored), retention is count-based only; pre-existing flaky locale test in platform_setup fixed (guards).
