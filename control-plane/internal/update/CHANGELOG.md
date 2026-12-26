@@ -5,6 +5,49 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.62] - 2026-12-26
+
+### Antes de actualizar
+
+- Haga una copia de seguridad.
+- Actualice el servidor y los agentes; esta versión cambia el agente (agrega la marca de
+  recuperación segura) y el servidor (incluye la migración automática de base de datos 0046,
+  que agrega las columnas de recuperación y clave de origen a la tabla de eventos y rellena la
+  clave de origen una sola vez, lo que puede tardar en bases de datos grandes); las consolas no
+  cambian en esta versión.
+
+### Novedades
+
+- Recuperación segura de filas saltadas por versiones del agente anteriores a 0.1.43: cree un
+  archivo marcador `<archivo de cursor>.recover` junto al cursor del agente (uno por cada ruta
+  de cursor) y reinicie el agente; el agente vuelve a leer todos los archivos de auditoría que
+  sobreviven y marca los eventos como recuperados.
+- El servidor deduplica por posición de origen (archivo de auditoría, desplazamiento y número
+  de secuencia, con respaldo por contenido) y guarda solo las filas faltantes marcadas como
+  recuperadas, de modo que las filas ya almacenadas no se duplican y repetir la recuperación no
+  agrega nada.
+- Las filas recuperadas se ven en el registro de auditoría, los informes, la cobertura y las
+  evidencias, pero quedan excluidas de la evaluación de alarmas, del conteo de fallos
+  consecutivos y del aprendizaje de primera aparición, para que no se vuelvan a disparar
+  alarmas antiguas.
+- El marcador `.reread` existente sigue siendo una relectura destructiva explícita.
+
+### Mejoras
+
+- El pase de recuperación sobrevive a caídas y reinicios, omite la espera de reposo para
+  revisar todos los archivos que sobreviven y termina automáticamente.
+- La migración 0046 agrega las columnas `recovered` y `source_key` y un índice para una
+  deduplicación rápida.
+- Las filas repetidas legítimas idénticas se conservan por conteo.
+
+### Correcciones
+
+- Volver a leer archivos de auditoría antiguos ya no duplica eventos almacenados ni vuelve a
+  disparar alarmas antiguas.
+- Los archivos de auditoría eliminados o rotados y ya inexistentes no son recuperables, y los
+  duplicados creados por ejecuciones anteriores de `.reread` no se limpian (límites
+  documentados).
+
 ## [0.1.61] - 2026-12-25
 
 ### Antes de actualizar
