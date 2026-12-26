@@ -25,7 +25,7 @@ const COLLECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SPEC_COLLECT_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a path may wait for its first poll before its health says so.
 const UNREAD_SHOWN_AFTER_SECONDS: i64 = 5 * 60;
-/// How long an unreadable record keeps the path's health in error.
+/// How long an unreadable record keeps the path's notice shown.
 const UNREADABLE_SHOWN_SECONDS: i64 = 10 * 60;
 /// Longest error text sent to controld.
 const MAX_ERROR_CHARS: usize = 512;
@@ -373,35 +373,35 @@ pub fn build_health(
                     error = error.or_else(|| Some((None, truncate(reason))));
                 }
             }
-            // Shown for a while, then cleared, so that a later problem changes
-            // the status again and is notified.
+            // Informational notices are shown for a while, then cleared, so that a
+            // later problem changes the status again and is notified. They never
+            // replace a read error.
             let recent = obs
                 .unreadable_at
                 .is_some_and(|at| (now - at).num_seconds() < UNREADABLE_SHOWN_SECONDS);
-            if error.is_none() && recent {
-                error = Some((
-                    None,
-                    format!(
-                        "{} audit record(s) since the agent started could not be read in full; \
-                         sent marked as unreadable",
-                        obs.unreadable
-                    ),
-                ));
-            }
-            if let Some((message, at)) = &obs.notice {
-                if error.is_none() && (now - *at).num_seconds() < UNREADABLE_SHOWN_SECONDS {
-                    error = Some((None, message.clone()));
-                }
-            }
+            let live_notice = obs
+                .notice
+                .as_ref()
+                .filter(|(_, at)| (now - *at).num_seconds() < UNREADABLE_SHOWN_SECONDS);
             // A quiet path has been polled; this one never was.
             let unread = obs
                 .unread_since
                 .is_some_and(|since| (now - since).num_seconds() >= UNREAD_SHOWN_AFTER_SECONDS);
-            if error.is_none() && unread {
-                error = Some((
-                    None,
-                    "this audit path has not been read since the agent started".to_string(),
-                ));
+            let notice = if recent {
+                Some(format!(
+                    "{} audit record(s) since the agent started could not be read in full; \
+                     sent marked as unreadable",
+                    obs.unreadable
+                ))
+            } else if let Some((message, _)) = live_notice {
+                Some(message.clone())
+            } else if unread {
+                Some("this audit path has not been read since the agent started".to_string())
+            } else {
+                None
+            };
+            if let Some(message) = notice {
+                health.notice = Some(truncate(&message));
             }
             if let Some((code, message)) = error {
                 health.last_error_code = code;
@@ -728,15 +728,17 @@ mod tests {
         let sql = Ok(linux_catalog(&[]));
         let built = build_health(&observed, &sql, at(10, 9, 59));
         assert_eq!(
-            built[0].last_error_message.as_deref(),
+            built[0].notice.as_deref(),
             Some(
                 "3 audit record(s) since the agent started could not be read in full; \
                  sent marked as unreadable"
             )
         );
+        assert_eq!(built[0].last_error_code, None);
+        assert_eq!(built[0].last_error_message, None);
         // Ten clean minutes later the path is healthy again.
         let built = build_health(&observed, &sql, at(10, 10, 0));
-        assert_eq!(built[0].last_error_message, None);
+        assert_eq!(built[0].notice, None);
     }
 
     #[test]
@@ -753,7 +755,11 @@ mod tests {
         let message = |now| {
             build_health(&observed, &sql, now)
                 .into_iter()
-                .map(|h| (h.path, h.last_error_message))
+                .map(|h| {
+                    assert_eq!(h.last_error_code, None);
+                    assert_eq!(h.last_error_message, None);
+                    (h.path, h.notice)
+                })
                 .collect::<Vec<_>>()
         };
         let none = [("never".to_string(), None), ("quiet".to_string(), None)];
@@ -778,9 +784,10 @@ mod tests {
         let observed = health.snapshot();
         let sql = Ok(linux_catalog(&[]));
         let message = |now| {
-            build_health(&observed, &sql, now)[0]
-                .last_error_message
-                .clone()
+            let health = build_health(&observed, &sql, now);
+            assert_eq!(health[0].last_error_code, None);
+            assert_eq!(health[0].last_error_message, None);
+            health[0].notice.clone()
         };
         assert_eq!(
             message(at(10, 9, 0)).as_deref(),
@@ -840,8 +847,27 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("Cannot bulk load"));
+        assert_eq!(health[0].notice, None);
         assert_eq!(health[0].newest_event_unix_ms, None);
         assert_eq!(health[0].lag_seconds, None);
+    }
+
+    #[test]
+    fn a_real_error_and_a_notice_coexist_in_their_own_fields() {
+        let poll = SharedPollHealth::default();
+        poll.record_error(PATH, "query timed out");
+        poll.record_unreadable(PATH, 2, at(10, 0, 0));
+        let health = build_health(&poll.snapshot(), &Ok(catalog()), at(10, 1, 0));
+        let h = &health[0];
+        assert_eq!(h.last_error_code, None);
+        assert_eq!(h.last_error_message.as_deref(), Some("query timed out"));
+        assert_eq!(
+            h.notice.as_deref(),
+            Some(
+                "2 audit record(s) since the agent started could not be read in full; \
+                 sent marked as unreadable"
+            )
+        );
     }
 
     #[test]
@@ -885,6 +911,7 @@ mod tests {
             health[0].last_error_message.as_deref(),
             Some("sql login: refused")
         );
+        assert_eq!(health[0].notice, None);
     }
 
     #[test]
