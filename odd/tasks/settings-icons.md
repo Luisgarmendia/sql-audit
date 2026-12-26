@@ -34,3 +34,5 @@
 ## Log
 - L1 User report verbatim (S1); selected v0.1.66 hotfix scope S2-S5.
 - L2 T1 web done commit aeb8a7c + bundle e47a386 (482 web tests green); T2 desktop done commit eda8523 (lib 390 / bin 393 green); notes/bump latest commits.
+
+- L3 v0.1.66 published: commits eda8523 (desktop icons), aeb8a7c (web icons), e47a386 (bundle), 020c313 (notes), 02f217f (bump), 142cc23 (tracking); ci-linux green on 142cc23; tag v0.1.66; Release success; gh release v0.1.66 9 assets verified.
