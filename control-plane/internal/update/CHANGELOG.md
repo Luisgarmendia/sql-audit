@@ -5,6 +5,40 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.68] - 2026-12-26
+
+### Antes de actualizar
+
+- Haga una copia de seguridad antes de actualizar.
+- Actualice el servidor y las dos consolas (web y escritorio) juntos; esta versión solo
+  corrige la presentación del detalle del evento, no cambia la API ni los datos, y los
+  eventos, detalles y datos sin procesar existentes se conservan sin cambios.
+
+### Novedades
+
+- En el detalle de un evento de auditoría (consola web y consola de escritorio), la sentencia
+  SQL se muestra una sola vez como bloque principal.
+- Las partes de una sentencia dividida conservan su numeración, sus rangos y sus avisos, pero
+  ya no repiten el texto SQL.
+- La sentencia base de un grupo ya no se repite cuando coincide con la sentencia principal o
+  corresponde al grupo padre; las sentencias de las filas hijas se muestran en un campo
+  acotado.
+- Los bloques de SQL ahora se desplazan dentro de un campo acotado, como "Datos sin procesar"
+  (260 píxeles en la consola de escritorio), en lugar de hacer crecer el detalle sin límite.
+
+### Mejoras
+
+- Se conserva **Copiar SQL** para la sentencia, las partes y los grupos.
+- El bloque de datos sin procesar sigue acotado y con desplazamiento.
+- Las vistas previas de las sentencias hijas quedan acotadas y con desplazamiento.
+
+### Correcciones
+
+- Se corrige la sentencia SQL duplicada en el detalle de un evento de auditoría (partes y
+  grupo repetían el texto completo) en la consola web y en la de escritorio.
+- Se corrige el SQL largo que agrandaba sin límite el detalle en la consola de escritorio.
+- Mejoran la lectura y el desplazamiento de las sentencias largas en ambas consolas.
+
 ## [0.1.67] - 2026-12-26
 
 ### Antes de actualizar
