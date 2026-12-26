@@ -343,9 +343,12 @@ The console's backup action calls `POST /api/backup` with a JSON body
 (`control-plane/internal/api/storage.go:handleBackup`). It returns an encrypted
 `sqlaudit-backup-<UTC yyyyMMdd-HHmmss>.sqlbackup` containing `controld.db`, `ca.crt`,
 `ca.key.enc`, `master.key` and `manifest.json` (`storage.go:BuildBackupArchive`,
-`control-plane/cmd/controld/restore.go`). The database plus WAL is capped at 1 GiB for an
-in-memory backup; a larger database answers `database too large for an in-memory backup;
-stop the service and copy the data directory` (`storage.go:defaultMaxBackupDBBytes`).
+`control-plane/cmd/controld/restore.go`). The snapshot and the ZIP are built on disk in a
+private `backup-staging-*` directory inside the data directory and encrypted in streaming
+format version 2 (`backup.EncryptFile`, 1 MiB chunks) to a temp file streamed as the
+response; there is no in-memory size cap and the limits are disk space and the filesystem;
+staging and temp files are removed on every path. Version 2 files require `controld` 0.1.65
+or newer to restore; legacy version 1 files and plain `.zip` backups still restore.
 
 Scheduled backups in Settings → Backups can also provide automatic restore points: the same
 encrypted archive format is written into the configured destination, keeping the newest
@@ -382,7 +385,8 @@ controld restore-backup <file> --data-dir <dir> --force
   no-echo prompt on a terminal (`restore.go:backupPassphrase`).
 - `--force` is required when `<data-dir>/controld.db` already exists
   (`restore.go:restoreEntries`).
-- The backup's manifest and SHA-256 hashes are verified before anything is written; a wrong
+- Encrypted files (version 1 or 2) are stream-decrypted to a temporary file removed on exit;
+  the backup's manifest and SHA-256 hashes are verified before anything is written; a wrong
   passphrase or a modified file fails and leaves the data directory untouched. Entries are
   staged, fsynced, and the existing directory is moved to
   `<data-dir>.pre-restore-<UTC yyyyMMdd-HHmmss>` (printed) before the restored copy is

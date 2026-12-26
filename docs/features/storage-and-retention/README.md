@@ -104,10 +104,10 @@ flowchart TB
 | Secret sealing | AES-256-GCM under the master key for stored passwords | `control-plane/internal/store/seal.go:30` `SealSecret` |
 | Retention loop | First purges notification deliveries older than 30 days (fixed, independent of `retention_days`, also when `retention_days` is 0), then reads `retention_days`, deletes old events in batches, checkpoints and logs | `control-plane/cmd/controld/retention.go:15` `runRetentionOnce`, `:38` `runRetentionLoop` |
 | Session purge loop | Deletes expired `auth_sessions` rows every 10 minutes (the session lifecycle belongs to access control) | `control-plane/cmd/controld/sessions.go:11`, `:14` |
-| Storage API | `GET`/`PATCH /api/storage`, `POST /api/backup`, `GET`/`PUT /api/backup-schedule`, `GET /api/backups`, `POST /api/backups/run` | `control-plane/internal/api/storage.go:92` `handleStorage`, `:184` `handleBackup`; `control-plane/internal/api/backup_schedule.go:119` `handleBackupSchedule`, `:208` `handleBackups`, `:249` `handleBackupRun` |
-| Backup scheduler | Minute loop that runs due scheduled backups in the platform time zone, records the outcome and prunes the destination to `retention_count` platform files | `control-plane/cmd/controld/backup_scheduler.go:102` `runBackupSchedulesOnce`; `control-plane/internal/api/backup_schedule.go:293` `RunBackup`, `:403` `pruneBackups` |
-| Backup crypto | `.sqlbackup` format: argon2id key derivation, then AES-256-GCM | `control-plane/internal/backup/crypt.go:101` `Encrypt`, `:133` `Decrypt` |
-| Restore command | Validates a backup (allow-listed entries, manifest sizes and SHA-256) and restores it into a data directory | `control-plane/cmd/controld/restore.go:314` `restoreBackupCommand`, `:214` `restoreEntries` |
+| Storage API | `GET`/`PATCH /api/storage`, `POST /api/backup`, `GET`/`PUT /api/backup-schedule`, `GET /api/backups`, `POST /api/backups/run`; backup builds the ZIP on disk in a private staging directory, streams encryption to a temp file and streams the response | `control-plane/internal/api/storage.go:91` `handleStorage`, `:183` `handleBackup`; `control-plane/internal/api/backup_schedule.go:119` `handleBackupSchedule`, `:208` `handleBackups`, `:249` `handleBackupRun` |
+| Backup scheduler | Minute loop that runs due scheduled backups in the platform time zone, records the outcome and prunes the destination to `retention_count` platform files | `control-plane/cmd/controld/backup_scheduler.go:102` `runBackupSchedulesOnce`; `control-plane/internal/api/backup_schedule.go:293` `RunBackup`, `:419` `pruneBackups` |
+| Backup crypto | `.sqlbackup` format: argon2id key derivation, then AES-256-GCM; version 2 streams 1 MiB authenticated chunks with a final empty chunk (legacy version 1 whole-file format still decrypts) | `control-plane/internal/backup/stream.go:15` `ChunkSize`, `:33` `IsEncryptedFile`, `:51` `EncryptFile`, `:175` `DecryptFile`; `control-plane/internal/backup/crypt.go:114` `Encrypt`, `:147` `Decrypt` |
+| Restore command | Streams decrypt of an encrypted backup (v1 or v2) to a removed `0600` temp file, validates a backup (allow-listed entries, manifest sizes and SHA-256) and restores it into a data directory; entries are read into memory to verify, so memory scales with archive contents | `control-plane/cmd/controld/restore.go:332` `restoreBackupCommand`, `:143` `readBackupZip`, `:232` `restoreEntries` |
 
 ## External dependencies
 
@@ -115,8 +115,8 @@ flowchart TB
 |---|---|---|---|
 | SQLite database file | `--db-path` / `CONTROLD_DB_PATH`; `controld.db` for a foreground run, `<data-dir>/controld.db` for `controld service` | All persisted state | `control-plane/internal/config/config.go` `load`; [Deployment](../../architecture/deployment.md) |
 | WAL side files | `<db-path>-wal` next to the database, plus the transient `-shm` shared-memory file while it is open | Write-ahead log in WAL mode | `control-plane/internal/store/store.go:60`; `control-plane/internal/store/storage.go:24` `StorageStats` |
-| Data directory | `--data-dir` / `CONTROLD_DATA_DIR`; `controld-data` for a foreground run, the platform service directory for `controld service` | CA, certificates, master key, admin token; also holds the temporary backup staging directory | `control-plane/internal/config/config.go` `load`; `control-plane/internal/api/storage.go:378` `addBackupSnapshot` |
-| Backup destination | Configured in `backup.schedule` (`PUT /api/backup-schedule`), an absolute existing writable directory; scheduled/run-now backups write `.sqlbackup` files there, while `POST /api/backup` streams the archive to the HTTP client and keeps nothing in the destination | Automatic restore points, pruned by `retention_count` (1..50, default 7) on platform-named files only | `control-plane/internal/api/backup_schedule.go:293` `RunBackup`; `control-plane/internal/store/backup_schedule.go` |
+| Data directory | `--data-dir` / `CONTROLD_DATA_DIR`; `controld-data` for a foreground run, the platform service directory for `controld service` | CA, certificates, master key, admin token; also holds the temporary `backup-staging-*` directory with the plaintext snapshot, ZIP and manual ciphertext temp file, removed after use/on error | `control-plane/internal/config/config.go` `load`; `control-plane/internal/api/storage.go:316` `BuildBackupArchive` |
+| Backup destination | Configured in `backup.schedule` (`PUT /api/backup-schedule`), an absolute existing writable directory; scheduled/run-now backups write version 2 encrypted `.sqlbackup` files there via a `0600` temp file (removed on failure), while `POST /api/backup` streams the archive to the HTTP client and keeps nothing in the destination | Automatic restore points, pruned by `retention_count` (1..50, default 7) on platform-named files only; limits are disk space and filesystem, not memory | `control-plane/internal/api/backup_schedule.go:293` `RunBackup`, `:363` `writeBackupAtomic`; `control-plane/internal/store/backup_schedule.go` |
 
 The SQLite driver is `modernc.org/sqlite`, a pure Go, cgo-free implementation
 (`control-plane/internal/store/store.go:12`). The database file itself is not encrypted; individual
@@ -244,15 +244,23 @@ Backups** and desktop **Copia de seguridad** sections ([HTTP API § Storage and 
   to 500 characters) and keep `last_file`; the ticker continues and the next period retries.
   Manual run-now and scheduled runs share one process-wide lock.
 - **Files and retention.** A successful run calls the shared `BuildBackupArchive` +
-  `backup.Encrypt` path and writes `sqlaudit-backup-YYYYMMDD-HHMMSS.sqlbackup` (UTC name)
-  atomically (temp file `0600` + rename) into the destination, then deletes older platform
-  files so the newest `retention_count` remain. Only regular files matching
+  `backup.EncryptFile` path: the plaintext ZIP is built in the data-directory
+  `backup-staging-*` directory (removed afterwards and on errors) and encrypted in streaming
+  format version 2 (1 MiB chunks) directly into a `0600` temp file in the destination, which
+  is fsynced and renamed to `sqlaudit-backup-YYYYMMDD-HHMMSS.sqlbackup` (UTC name); the temp
+  file is removed on failure. Then it deletes older platform files so the newest
+  `retention_count` remain. Only regular files matching
   `^sqlaudit-backup-\d{8}-\d{6}\.sqlbackup$` are counted or pruned; other files and folders
   are never touched. Retention is count-based only, with no age-based policy or archive
-  retention. `POST /api/backup` (download) is unchanged and still streams to the caller.
+  retention. There is no in-memory size cap. `POST /api/backup` (download) uses the same
+  builder and v2 encryption and streams the result from a temp file to the caller.
 - **Restore.** Scheduled files use the same encrypted format and restore with
   `controld restore-backup` and the same passphrase (`CONTROLD_BACKUP_PASSPHRASE` or
   `--passphrase-file`); see the [runbook](../../operations/runbooks/backup-and-restore.md).
+  Version 2 files need `controld` 0.1.65 or newer; legacy version 1 `.sqlbackup` and plain
+  `.zip` backups still restore. Decryption streams to a removed temp file, but the command
+  then reads the extracted ZIP entries into memory to verify sizes and SHA-256, so restoring
+  a very large archive needs RAM proportional to its contents.
 
 ## Cold archive
 

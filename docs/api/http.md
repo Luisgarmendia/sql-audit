@@ -1464,19 +1464,26 @@ non-negative integer`). Rows older than 30 days are purged by the retention job.
   `content type must be application/json`, 400
   `retention_days is required`, `retention_days must be an integer` or
   `retention_days (hot days) must be an integer between 0 and 3650; 0 keeps everything` (also for non-integers and out-of-range values, `storage.go:decodeRetentionPatch`). A rejected value leaves the stored one unchanged.
-- **Backup.** `POST` takes `{"passphrase": "..."}` and returns an encrypted
-  archive as `application/octet-stream`, attachment
-  `sqlaudit-backup-<YYYYMMDD-HHMMSS>.sqlbackup`, `Cache-Control: no-store`.
-  Passphrase length errors are 400
-  `passphrase must be at least 12 characters` /
-  `passphrase must be at most 1024 characters`; a database larger than the
-  in-memory cap is 413
-  `database too large for an in-memory backup; stop the service and copy the data directory`
-  (`storage.go:207-216`). The archive contents (`controld.db` snapshot,
-  `ca.crt`, `ca.key.enc`, optional `master.key`, optional `archive-signing.key.enc`, `manifest.json`) are built in
-  `storage.go:290` `BuildBackupArchive` (shared with scheduled and run-now backups) and
-  described by `backupManifest`. The passphrase comes in the request body on every call;
-  nothing is stored.
+- **Backup.** `POST` takes `{"passphrase": "..."}` (64 KiB body cap, unknown fields
+  rejected) and returns an encrypted archive as `application/octet-stream`, attachment
+  `sqlaudit-backup-<YYYYMMDD-HHMMSS>.sqlbackup`, `Cache-Control: no-store` and
+  `Content-Length`.
+  There is no in-memory size cap: the snapshot and ZIP are built on disk in a private
+  `backup-staging-*` directory inside the data directory (directory `0700`, files `0600`,
+  stale directories older than 1 h removed before each backup), the ZIP is encrypted with
+  streaming format version 2 (1 MiB AES-256-GCM chunks, `backup.EncryptFile`) to a temp file
+  in that directory, and the response is streamed from the file; the staging directory is
+  removed after the response and on every error path (`handleBackup`,
+  `BuildBackupArchive`). Limits are disk space and the filesystem. Passphrase length errors
+  are 400 `passphrase must be at least 12 characters` /
+  `passphrase must be at most 1024 characters`; a snapshot, ZIP, encryption or disk failure
+  is 500 `failed to create backup` (`storage.go:handleBackup`). The archive contents
+  (`controld.db` snapshot, `ca.crt`, `ca.key.enc`, optional `master.key`, optional
+  `archive-signing.key.enc`, `manifest.json`) are built in `storage.go:316`
+  `BuildBackupArchive` (shared with scheduled and run-now backups) and described by
+  `backupManifest`. The passphrase comes in the request body on every call; nothing is
+  stored. Version 2 `.sqlbackup` files cannot be read by `controld` 0.1.64 or older; legacy
+  version 1 files and plain `.zip` archives still restore.
 - **Backup schedule.** `GET /api/backup-schedule` (admin) returns
   `{enabled, cadence, weekday, time_of_day, destination, retention_count,
   passphrase_configured, timezone, last_run_at, last_status, last_error, last_file}`.
@@ -1508,11 +1515,12 @@ non-negative integer`). Rows older than 30 days are purged by the retention job.
   `{"directory":"","backups":[]}`; an unreadable destination is 400
   `backup destination is not readable`; `405` with `Allow: GET` for other methods.
 - **Backup run now.** `POST /api/backups/run` (admin, no body) builds the archive with the
-  shared builder, encrypts it with `CONTROLD_BACKUP_PASSPHRASE`, writes
-  `sqlaudit-backup-<UTC YYYYMMDD-HHMMSS>.sqlbackup` atomically (temp file `0600`, fsync,
-  rename) into the configured destination, prunes older platform files beyond
-  `retention_count` (other files untouched) and records `last_run_at`, `last_status=ok`,
-  `last_error=""`, `last_file`. Answer 200 `{name, size_bytes, created_at}`. Errors: 400
+  shared disk-streaming builder and encrypts it into a `0600` temp file in the destination
+  (`backup.EncryptFile`, streaming format version 2) with `CONTROLD_BACKUP_PASSPHRASE`,
+  fsyncs and renames it to `sqlaudit-backup-<UTC YYYYMMDD-HHMMSS>.sqlbackup` (temp removed on
+  failure), prunes older platform files beyond `retention_count` (other files untouched) and
+  records `last_run_at`, `last_status=ok`, `last_error=""`, `last_file`. Answer 200
+  `{name, size_bytes, created_at}`. Errors: 400
   `backup destination is not configured` or `backup passphrase is not configured` (both leave
   the stored state unchanged), 409 `a backup is already running` (same process-wide lock as
   schedulers; state unchanged), 500 `failed to create backup` (failure recorded as
@@ -1525,8 +1533,9 @@ non-negative integer`). Rows older than 30 days are purged by the retention job.
   reports: spring-forward gap runs after the time passes, a repeated fall-back hour runs once,
   a period missed while down runs once later the same local date. A failed run records
   `last_status=error`/`last_error` and keeps `last_file`; the ticker continues and the next
-  period retries. Scheduled and run-now backups share the run lock, the 1 GiB in-memory cap,
-  the file name pattern and count-based retention.
+  period retries. Scheduled and run-now backups share the run lock, the disk-streaming build
+  and version 2 encrypted format, the file name pattern and count-based retention; neither
+  has an in-memory size cap.
 
 ### Inventory and followed tables
 

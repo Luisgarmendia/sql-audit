@@ -171,8 +171,7 @@ sealed URL cannot be opened. Details are in the controld log (`notify failed`,
 | 400 | `retention_days must be 0 or a positive integer` | negative value | `control-plane/internal/api/storage.go` |
 | 400 | `passphrase must be at least 12 characters` | backup passphrase too short | `control-plane/internal/api/storage.go` |
 | 400 | `passphrase must be at most 1024 characters` | backup passphrase too long | `control-plane/internal/api/storage.go` |
-| 413 | `database too large for an in-memory backup; stop the service and copy the data directory` | database exceeds the in-memory snapshot limit (download, run-now or scheduled backup) | `control-plane/internal/api/storage.go` |
-| 500 | `failed to create backup` | snapshot, zip, encryption, staging or destination write failure; the cause is logged | `control-plane/internal/api/storage.go:handleBackup`, `control-plane/internal/api/backup_schedule.go:handleBackupRun` |
+| 500 | `failed to create backup` | snapshot, disk staging, ZIP, streaming encryption or destination write failure (for example disk full or missing CA files); the cause is logged | `control-plane/internal/api/storage.go:handleBackup`, `control-plane/internal/api/backup_schedule.go:handleBackupRun` |
 | 400 | `invalid backup schedule: <detail>` | `PUT /api/backup-schedule` rejected by the validator (see [Forwarded validation messages](#forwarded-validation-messages)); nothing stored | `control-plane/internal/store/backup_schedule.go:ValidateBackupSchedule` |
 | 400 | `destination must be an existing directory` | `PUT /api/backup-schedule` destination does not exist or is not a directory | `control-plane/internal/api/backup_schedule.go:validateBackupDestination` |
 | 400 | `destination directory is not writable` | `PUT /api/backup-schedule` write probe in the destination failed | `control-plane/internal/api/backup_schedule.go:validateBackupDestination` |
@@ -363,7 +362,8 @@ controld mfa-reset --username <name> [--data-dir <dir>] [--db-path <file>]
 Runtime errors of the minute backup scheduler and run-now endpoint
 (`control-plane/cmd/controld/backup_scheduler.go`, `control-plane/internal/api/backup_schedule.go`):
 `scheduled backup failed` with the `error` attribute when a due run fails (missing passphrase or
-destination, archive build, encryption or write); `backup scheduler failed` when loading the
+destination, disk staging, archive build, encryption or write — the error text is also stored in
+`last_error`, for example `build backup archive: ...`); `backup scheduler failed` when loading the
 schedule, reading the platform time zone or saving the failure state fails; `manual backup
 failed` when `POST /api/backups/run` answers 500 `failed to create backup`; `prune backups
 failed` when pruning old files fails (the new backup is kept and the error is logged); and

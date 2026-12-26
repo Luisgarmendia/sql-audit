@@ -244,6 +244,13 @@ for per-instance recovered-event multiset dedup.
   `storage.go:185`).
 - The file is not encrypted as a whole; secrets in it are sealed individually with the master key
   ([Data classification](../../security/data-classification.md)).
+- Backup creation writes the plaintext snapshot and ZIP only into a private
+  `backup-staging-*` directory in the data directory (`0700`, files `0600`), never in the
+  database file or system temp; the staging directory is removed after use and on failures.
+  Scheduled backups encrypt directly into a `0600` temp file in the destination, and
+  `restore-backup` writes a decrypted temp ZIP (`sqlaudit-restore-*.zip`, `0600`) in the
+  system temp directory that is removed on exit. No backup staging state is stored in SQLite
+  beyond `backup.schedule`/`backup.state` in `settings`.
 
 ## `archived_days`
 

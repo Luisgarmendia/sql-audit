@@ -13,6 +13,7 @@ sources:
   - control-plane/internal/store/backup_schedule.go
   - control-plane/cmd/controld/backup_scheduler.go
   - control-plane/internal/backup/crypt.go
+  - control-plane/internal/backup/stream.go
   - control-plane/internal/config/config.go
 verified: 6e97d57
 status: current
@@ -168,7 +169,7 @@ sequenceDiagram
     participant H as handleBackup
     participant B as BuildBackupArchive
     participant S as store
-    participant P as backup.Encrypt
+    participant P as backup.EncryptFile
     participant FS as Filesystem
 
     Op->>UI: request a backup with a passphrase
@@ -178,64 +179,75 @@ sequenceDiagram
         H-->>UI: 400 "passphrase must be at least 12 characters" or "passphrase must be at most 1024 characters"
     else valid
         H->>B: BuildBackupArchive(ctx)
-        B->>S: StorageStats()
-        alt db_bytes + wal_bytes &gt; 1 GiB
-            B-->>H: errBackupTooLarge
-            H-->>UI: 413 "database too large for an in-memory backup; stop the service and copy the data directory"
-        else within the cap
-            B->>FS: removeStaleBackupStaging(dataDir) (staging older than 1h)
-            B->>FS: MkdirTemp(dataDir, "backup-staging-"), chmod 0700
-            B->>S: SnapshotTo(stage/controld.db) (VACUUM INTO)
-            alt snapshot or file read fails
-                S-->>B: error
+        B->>S: StorageStats() (validates the store; no size cap)
+        B->>FS: removeStaleBackupStaging(dataDir) (staging older than 1h)
+        B->>FS: MkdirTemp(dataDir, "backup-staging-"), chmod 0700
+        B->>S: SnapshotTo(stage/controld.db) (VACUUM INTO)
+        alt snapshot or file read fails
+            S-->>B: error
+            B->>FS: RemoveAll(stage) (deferred)
+            B-->>H: error
+            H-->>UI: 500 "failed to create backup"
+        else snapshot written
+            B->>FS: writeBackupZip to stage/backup.zip (0600, stream each file, SHA-256 into manifest.json)
+            alt a file is missing or the ZIP write fails
                 B->>FS: RemoveAll(stage) (deferred)
                 B-->>H: error
                 H-->>UI: 500 "failed to create backup"
-            else snapshot written
-                B->>FS: add ca.crt, ca.key.enc, master.key (when present) and manifest.json to the ZIP
-                alt a file is missing or the ZIP fails
-                    B->>FS: RemoveAll(stage) (deferred)
-                    B-->>H: error
+            else ZIP complete
+                B->>FS: remove stage/controld.db
+                B-->>H: BackupArchive (stage/backup.zip)
+                H->>FS: CreateTemp(stage, "backup-*.sqlbackup") 0600
+                H->>P: EncryptFile(stage/backup.zip, stage/backup-*.sqlbackup, passphrase)
+                alt encryption fails
+                    P->>FS: remove temp cipher file
+                    P-->>H: error
                     H-->>UI: 500 "failed to create backup"
-                else ZIP complete
-                    B->>FS: RemoveAll(stage) (deferred)
-                    B-->>H: ZIP bytes
-                    H->>P: Encrypt(zip, passphrase)
-                    alt encryption fails
-                        P-->>H: error
-                        H-->>UI: 500 "failed to create backup"
-                    else
-                        P-->>H: .sqlbackup bytes
-                        H-->>UI: 200 application/octet-stream, attachment sqlaudit-backup-YYYYMMDD-HHMMSS.sqlbackup, Cache-Control no-store
-                        UI->>Op: download; the operator stores it
-                    end
+                else v2 ciphertext file written
+                    P-->>H: nil
+                    H->>FS: open + stat cipher file
+                    H-->>UI: 200 application/octet-stream, attachment sqlaudit-backup-YYYYMMDD-HHMMSS.sqlbackup, Cache-Control no-store, Content-Length; body streamed from file
+                    H->>FS: RemoveAll(stage) (deferred, after response)
+                    UI->>Op: download; the operator stores it
                 end
             end
         end
     end
 ```
 
-- The endpoint is admin-only (`control-plane/internal/api/handler.go:213`). It holds the ZIP and
-  the ciphertext in memory, hence the 1 GiB cap on database plus WAL
-  (`control-plane/internal/api/storage.go:204-214`).
+- The endpoint is admin-only (`control-plane/internal/api/handler.go:213`). It builds the ZIP and
+  ciphertext on disk in a private staging directory, so there is no in-memory size cap; the
+  limits are disk space and the filesystem. Encryption streams through a fixed 1 MiB plaintext
+  buffer (`backup.ChunkSize`), and the response streams from the `0600` temp file
+  (`control-plane/internal/api/storage.go:183` `handleBackup`, `:316` `BuildBackupArchive`).
 - The archive contains a consistent `VACUUM INTO` snapshot of the database, `ca.crt`,
   `ca.key.enc`, the raw `master.key` when one is stored (read through `config.ReadMasterKeyFile`,
-  so the Windows DPAPI wrapper itself is never included), and a `manifest.json` with version,
-  creation time and the size and SHA-256 of each listed file
-  (`control-plane/internal/api/storage.go:290-376`, `BuildBackupArchive`, shared with scheduled
-  and run-now backups). HTTP clients see the same list in
+  so the Windows DPAPI wrapper itself is never included), optional `archive-signing.key.enc`,
+  and a `manifest.json` with version, creation time and the size and SHA-256 of each listed file
+  (`control-plane/internal/api/storage.go:316-444`, `BuildBackupArchive` and `writeBackupZip`,
+  shared with scheduled and run-now backups). HTTP clients see the same list in
   [HTTP API § Storage and backup](../../api/http.md#storage-and-backup).
-- The snapshot is staged in a `0700` directory named `backup-staging-*` inside the data directory
-  (same location and ACL as `controld.db`) and removed on every path; leftovers older than one
-  hour are removed on the next backup (`storage.go:264-288`, `:378-398`).
-- Encryption is argon2id (t=3, m=64 MiB, p=4) followed by AES-256-GCM over the ZIP, with the header
-  authenticated as additional data (`control-plane/internal/backup/crypt.go:1-15`, `:101-130`).
-  The passphrase is never stored.
+- The snapshot and ZIP are staged in a `0700` directory named `backup-staging-*` inside the data
+  directory (same location and ACL as `controld.db`), files `0600`, never in `%TEMP%`. The
+  snapshot is deleted once the ZIP is complete and the whole staging directory is removed after
+  the response and on every error path; leftovers older than one hour are removed on the next
+  backup (`storage.go:262-285` `removeStaleBackupStaging`, `:316-444`).
+- Encryption is argon2id (t=3, m=64 MiB, p=4) followed by AES-256-GCM in streaming format
+  version 2: fixed 1 MiB chunks with unique per-chunk nonces, AAD binding the header, chunk
+  index and final flag, and a final empty authenticated chunk
+  (`control-plane/internal/backup/stream.go` `EncryptFile`/`decryptV2`). Trailing bytes,
+  truncation, reordering, replay,
+  corruption and a wrong passphrase all fail with `wrong passphrase or corrupted backup`; header
+  fields are bounds-checked before allocation. Legacy version 1 whole-file files still decrypt
+  (`crypt.go`); version 2 files cannot be read by `controld` 0.1.64 or older. The passphrase is
+  never stored.
 - For `POST /api/backup` the server keeps no copy of the archive: the backup destination is
-  wherever the operator saves the download. Scheduled and run-now backups
-  (`backup_schedule.go:RunBackup`) write the same encrypted archive into the configured
-  destination directory atomically (temp file `0600` + rename) and prune older platform files
-  there; the passphrase comes from `CONTROLD_BACKUP_PASSPHRASE`.
+  wherever the operator saves the download, and the staging directory is removed after the
+  response. Scheduled and run-now backups (`backup_schedule.go:293` `RunBackup`) write the same
+  version 2 encrypted archive into the configured destination directory atomically: `EncryptFile`
+  writes ciphertext directly to `.sqlaudit-backup-*.tmp` (`0600`) in the destination,
+  `writeBackupAtomic` fsyncs and renames it, the temp is removed on failure, and older platform
+  files are pruned; the passphrase comes from `CONTROLD_BACKUP_PASSPHRASE`.
 
 ## Scheduled backup
 
@@ -260,10 +272,10 @@ sequenceDiagram
             S->>A: RunBackup(dest, retention, CONTROLD_BACKUP_PASSPHRASE, now)
             alt another backup is running
                 A-->>S: ErrBackupAlreadyRunning (state unchanged, retried next tick)
-            else build, encrypt or write fails
+            else build, stream-encrypt or write fails
                 A->>ST: save last_status=error, last_error, keep last_file
             else success
-                A->>D: write temp 0600, fsync, rename sqlaudit-backup-YYYYMMDD-HHMMSS.sqlbackup
+                A->>D: EncryptFile staging/backup.zip to temp .sqlaudit-backup-*.tmp 0600, fsync, rename sqlaudit-backup-YYYYMMDD-HHMMSS.sqlbackup
                 A->>D: prune older platform files to retention_count
                 A->>ST: save last_status=ok, last_file, last_error=""
             end
@@ -282,8 +294,9 @@ sequenceDiagram
 - Scheduled and run-now backups share one process-wide lock (`api.RunBackup`); a tick that hits
   a manual run leaves state untouched and retries next minute.
 - Failures are recorded in `backup.state` (`last_status=error`, `last_error` up to 500 runes,
-  previous `last_file` kept) and logged; they never stop the ticker. The destination directory
-  and the 1 GiB in-memory cap are the same limits as the download endpoint.
+  previous `last_file` kept) and logged; they never stop the ticker. The destination directory,
+  disk space for the plaintext staging in the data directory and the destination temp file are
+  the same limits as the download endpoint; there is no in-memory size cap.
 
 ## Restore from backup
 
@@ -293,21 +306,25 @@ sequenceDiagram
     actor Op as Operator
     participant C as restore-backup
     participant FS as Filesystem
-    participant D as backup.Decrypt
-    participant Z as readBackupZipBytes
+    participant D as backup.DecryptFile
+    participant Z as readBackupZipReader
     participant R as restoreEntries
 
     Op->>C: controld restore-backup &lt;file&gt; --data-dir &lt;dir&gt; [--force] [--passphrase-file]
-    C->>FS: os.ReadFile(backup)
+    C->>FS: backup.IsEncryptedFile(backup) (reads the magic prefix)
     alt file starts with the SQLAUDIT-BACKUP magic
         C->>C: passphrase from --passphrase-file, CONTROLD_BACKUP_PASSPHRASE, or a terminal prompt
         alt no passphrase available
             C-->>Op: error "backup is encrypted: provide --passphrase-file, CONTROLD_BACKUP_PASSPHRASE, or run interactively"
         else passphrase available
-            C->>D: Decrypt(raw, pass)
-            alt wrong passphrase or modified file
-                D-->>C: "wrong passphrase or corrupted backup"
+            C->>FS: CreateTemp("", "sqlaudit-restore-*.zip") 0600
+            C->>D: DecryptFile(backup, temp, pass) (v1 or v2)
+            alt wrong passphrase, corrupted/truncated/reordered/trailing data or unsupported version
+                D->>FS: remove temp (deferred)
+                D-->>C: "wrong passphrase or corrupted backup" or header/version error
                 C-->>Op: error, nothing written
+            else decrypted
+                C->>Z: readBackupZip(temp) (entries read into memory)
             end
         end
     else plain ZIP
@@ -315,8 +332,8 @@ sequenceDiagram
         alt a passphrase was supplied
             C-->>Op: error "this backup is not encrypted; do not pass a passphrase"
         end
+        C->>Z: readBackupZip(backup)
     end
-    C->>Z: read ZIP entries
     Z->>Z: allow-list names, reject traversal, duplicates and symlinks, parse manifest, verify size and SHA-256
     alt invalid entry or manifest mismatch
         Z-->>C: error
@@ -335,19 +352,29 @@ sequenceDiagram
             else
                 R-->>C: moved-aside path
                 C-->>Op: "previous data directory moved to ...", "backup restored to &lt;dir&gt;; next: start or restart the service"
+                C->>FS: remove decrypt temp (deferred)
             end
         end
     end
 ```
 
 - Passphrase sources, in order: `--passphrase-file`, `CONTROLD_BACKUP_PASSPHRASE`, then a no-echo
-  prompt when stdin is a terminal (`control-plane/cmd/controld/restore.go:382-403`).
-- Only five entry names are accepted - `controld.db`, `ca.crt`, `ca.key.enc`, `master.key` and
-  `manifest.json` - and path traversal, duplicates, symlinks and unlisted entries are rejected
-  before anything is written (`restore.go:25-74`, `:110-192`).
+  prompt when stdin is a terminal (`control-plane/cmd/controld/restore.go:416`).
+- Encrypted files are detected by `backup.IsEncryptedFile` without loading the whole file and
+  stream-decrypted (format version 1 or 2) into a `0600` system-temp file removed on exit,
+  including error paths (`DecryptFile`, `restoreBackupCommand`). Legacy version 1 file decrypt
+  still loads that file into memory; version 2 decrypt streams.
+- Only allow-listed entry names are accepted - `controld.db`, `ca.crt`, `ca.key.enc`, `master.key`,
+  optional `archive-signing.key.enc` and `manifest.json` - and path traversal, duplicates,
+  symlinks and unlisted entries are rejected before anything is written
+  (`restore.go:validateBackupEntryName`, `readBackupZipReader`).
+- Restore memory is proportional to the extracted ZIP entries: after decryption
+  `readBackupZipReader` reads each allow-listed entry into memory to verify its size and SHA-256,
+  so restoring a very large archive needs RAM proportional to its contents. The streaming change
+  bounds backup creation memory, not restore memory.
 - The restore is staged and renamed into place; on failure the staging directory is removed and
-  the original data directory is left untouched (`restore.go:214-288`). An existing data directory
-  is moved aside, never deleted, and its path is printed.
+  the original data directory is left untouched (`restore.go:232` `restoreEntries`). An existing
+  data directory is moved aside, never deleted, and its path is printed.
 - The command does not open the restored database: migrations run when the service starts next
   (`control-plane/internal/store/store.go:59`).
 - Scheduled backups restore with this same flow; pass the file inside the configured destination

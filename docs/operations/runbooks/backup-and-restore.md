@@ -6,6 +6,7 @@ sources:
   - control-plane/internal/api/backup_schedule.go
   - control-plane/internal/api/handler.go
   - control-plane/internal/backup/crypt.go
+  - control-plane/internal/backup/stream.go
   - control-plane/internal/store/backup_schedule.go
   - control-plane/cmd/controld/backup_scheduler.go
   - control-plane/cmd/controld/restore.go
@@ -53,9 +54,12 @@ archive also restores its older revocation state.
   environment with that passphrase (12 to 1024 characters). It is read from the environment
   only and is never stored, returned by the API or logged; a missing or blank value blocks the
   run with `backup passphrase is not configured`.
-- Free memory: the database snapshot, the ZIP and its ciphertext are all built in memory
-  (`control-plane/internal/api/storage.go:defaultMaxBackupDBBytes` comment;
-  `control-plane/internal/backup/crypt.go` package comment).
+- Free disk space: there is no in-memory size cap; the limits are disk space and the
+  filesystem. The consistent snapshot and the plaintext ZIP are built in a private
+  `backup-staging-*` directory inside the data directory (peak about the snapshot plus the
+  ZIP), and the encrypted file is streamed to a temporary file (in that same staging
+  directory for `POST /api/backup`, in the destination for scheduled or run-now backups).
+  Encryption uses a fixed 1 MiB chunk buffer (`backup.ChunkSize`).
 - For a restore: write access to the parent of the target data directory, the passphrase,
   and the master key when it is supplied through `CONTROLD_MASTER_KEY` instead of being
   stored in the data directory. The archive only contains `master.key` when the key exists
@@ -80,11 +84,23 @@ curl -sS -OJ -X POST "http://127.0.0.1:8080/api/backup" \
 - The archive holds `controld.db` (a consistent SQLite snapshot), `ca.crt`, `ca.key.enc`,
   `master.key` when the key is kept in the data directory, and `manifest.json` with each
   file's size and SHA-256 (`BuildBackupArchive`).
-- The snapshot is written into a `backup-staging-*` directory inside the data directory
-  (mode 0700) and removed afterwards; stale staging directories older than one hour are
-  removed on the next backup (`addBackupSnapshot`, `removeStaleBackupStaging`).
-- The archive is encrypted with AES-256-GCM under an argon2id key (t=3, m=64 MiB, p=4) and
-  every header byte is authenticated (`control-plane/internal/backup/crypt.go`).
+- The snapshot and the ZIP are written on disk in a private `backup-staging-*` directory
+  inside the data directory (directory `0700`, files `0600`), never to `%TEMP%`. The ZIP is
+  built directly to `backup.zip` while each file's size and SHA-256 are streamed into the
+  manifest; the snapshot is deleted as soon as the ZIP is complete. The encrypted response is
+  streamed from a `0600` temp file in the same staging directory; the whole staging directory
+  is removed after the response and on every error path (`BuildBackupArchive`,
+  `writeBackupZip`, `handleBackup`). Stale staging directories older than one hour left by a
+  crash are removed before each backup (`removeStaleBackupStaging`).
+- The archive is encrypted with AES-256-GCM under an argon2id key (t=3, m=64 MiB, p=4) using
+  the streaming format version 2 (`backup.EncryptFile`): the plaintext is split into fixed
+  1 MiB chunks (`backup.ChunkSize`), each sealed with a unique nonce and AAD binding the
+  header, chunk index and final flag; a final empty authenticated chunk closes the file, so
+  truncation, reordering, replay, trailing bytes, corruption and a wrong passphrase all fail
+  with `wrong passphrase or corrupted backup`. Every header byte is authenticated and header
+  fields are bounds-checked before allocation (`control-plane/internal/backup/stream.go`).
+  Legacy version 1 whole-file backups still decrypt (`backup.DecryptFile`); version 2 files
+  cannot be read by `controld` 0.1.64 or older.
 
 > Inferred: the passphrase is not stored anywhere, so a lost passphrase makes the archive
 > unrecoverable.
@@ -123,8 +139,10 @@ admin-required hint. The configuration is stored in the `settings` table under
   finds another backup running leaves the state unchanged and retries on the next minute.
 - **Files.** Each successful run writes `sqlaudit-backup-YYYYMMDD-HHMMSS.sqlbackup` (UTC name;
   same encrypted archive format as `POST /api/backup`) to the destination through a temporary
-  file with mode `0600`, fsync and rename. The database-plus-WAL 1 GiB in-memory cap applies
-  as for the download endpoint.
+  file with mode `0600`, fsync and rename. The ZIP is built in the data-directory staging
+  directory and encrypted directly into the destination temp file (`.sqlaudit-backup-*.tmp`),
+  removed on any failure (`writeBackupAtomic`); the same format version 2 applies and there
+  is no in-memory size cap.
 - **Retention.** After a successful write, only platform files matching
   `^sqlaudit-backup-\d{8}-\d{6}\.sqlbackup$` are pruned so the newest `retention_count` remain
   (name order is UTC creation order). Other files and folders in the destination are never
@@ -152,11 +170,11 @@ admin-required hint. The configuration is stored in the `settings` table under
 ## Verify the backup
 
 - The download is a non-empty file with the `.sqlbackup` extension whose first 16 bytes are
-  the magic `SQLAUDIT-BACKUP\x00` (`backup.IsEncrypted`,
-  `control-plane/internal/backup/crypt.go`).
+  the magic `SQLAUDIT-BACKUP\x00` (`backup.IsEncryptedFile`, which reads only the prefix,
+  `control-plane/internal/backup/stream.go`).
 - The real check is an end-to-end restore into a scratch directory (the same command with
   an empty `--data-dir`): the manifest and each SHA-256 are verified before anything is
-  written (`readBackupZipBytes`, `verifyBackupManifest`,
+  written (`readBackupZip`, `verifyBackupManifest`,
   `control-plane/cmd/controld/restore.go`). A wrong passphrase or a modified entry fails
   there.
 
@@ -181,16 +199,27 @@ passphrase (`CONTROLD_BACKUP_PASSPHRASE` or `--passphrase-file`).
   service installation.
 - `--force` is required when `<data-dir>/controld.db` already exists: `data directory <dir>
   already contains controld.db; use --force to overwrite` (`restore.go:restoreEntries`).
-- Passing `--passphrase-file` or `CONTROLD_BACKPASSPHRASE` for an unencrypted legacy ZIP is
+- Passing `--passphrase-file` or `CONTROLD_BACKUP_PASSPHRASE` for an unencrypted legacy ZIP is
   an error (`this backup is not encrypted; do not pass a passphrase`); such a ZIP restores
   with the warning `warning: this backup is an unencrypted ZIP that contains the CA key and
   master.key; create new backups as encrypted .sqlbackup files` (`restoreBackupCommand`).
+- Encrypted files are detected by their magic prefix without loading the whole file
+  (`backup.IsEncryptedFile`). `restore-backup` streams the decryption (`backup.DecryptFile`,
+  format version 1 or 2) into a private `0600` temp file in the system temp directory and
+  removes it on return, including error paths; decryption and manifest verification finish
+  before the target data directory is touched.
+- Restoring very large archives still needs memory proportional to the extracted ZIP entries:
+  after decryption the command reads each allow-listed entry into memory to verify its size
+  and SHA-256 before staging (`readBackupZipReader`). The streaming change bounds backup
+  creation memory, not restore memory.
 
 What happens, in order (`control-plane/cmd/controld/restore.go:restoreEntries`):
 
-1. The archive is decrypted and its manifest verified. Entries are limited to
-   `controld.db`, `ca.crt`, `ca.key.enc`, `master.key` and `manifest.json`, and traversal
-   names are rejected (`validateBackupEntryName`).
+1. An encrypted archive (version 1 or 2) is stream-decrypted into a temporary file removed on
+   exit; a plain legacy `.zip` is read directly. The ZIP entries are read and the manifest is
+   verified. Entries are limited to `controld.db`, `ca.crt`, `ca.key.enc`, optional
+   `archive-signing.key.enc`, `master.key` and `manifest.json`, and traversal names are
+   rejected (`validateBackupEntryName`).
 2. A staging directory `.<data-dir-name>.restore-*` is created next to the data directory,
    mode 0700. Each entry is written 0600 and fsynced. `master.key` is validated and
    installed for this machine (DPAPI-protected on Windows, bound to the final data-directory
@@ -208,7 +237,7 @@ sequenceDiagram
     participant C as controld restore-backup
     participant P as Parent directory
     O->>C: restore-backup file --data-dir D --force
-    C->>C: decrypt, verify manifest and SHA-256
+    C->>C: stream-detect/decrypt to temp (v1/v2 if encrypted), verify manifest and SHA-256
     C->>P: create .D.restore-*
     C->>P: write and fsync entries (master key protected)
     C->>P: rename D to D.pre-restore-<ts>
@@ -255,20 +284,20 @@ data directory moved to <path>` when it moved one, then `backup restored to <dir
 
 | Symptom | Cause | What to do |
 |---|---|---|
-| `wrong passphrase or corrupted backup` | GCM authentication failed: wrong passphrase or modified archive (`backup.ErrWrongPassphrase`) | Use the original passphrase; if it is lost the archive cannot be recovered |
+| `wrong passphrase or corrupted backup` | GCM authentication failed: wrong passphrase, modified archive, truncation, trailing bytes or reordered/replayed v2 chunks (`backup.ErrWrongPassphrase`) | Use the original passphrase; if it is lost the archive cannot be recovered |
+| `not an encrypted backup file`, `encrypted backup is truncated`, `invalid backup salt length`, `invalid backup kdf parameters` | File lacks the `.sqlbackup` magic or has a malformed/truncated header (`backup.DecryptFile`, `readV2Header`) | Use a complete backup created by `controld`, or the right file |
 | `backup entry <name> sha256 mismatch`, `backup is missing <name> listed in manifest`, `backup entry <name> is not listed in manifest` | Archive modified or incomplete (`verifyBackupManifest`) | Take a new backup |
 | `data directory <dir> already contains controld.db; use --force to overwrite` | Target is an existing installation (`restoreEntries`) | Add `--force`, or restore into an empty directory |
-| `backup is encrypted: provide --passphrase-file, CONTROLD_BACKPASSPHRASE, or run interactively` | No passphrase source (`backupPassphrase`) | Pass one of the three |
+| `backup is encrypted: provide --passphrase-file, CONTROLD_BACKUP_PASSPHRASE, or run interactively` | No passphrase source (`backupPassphrase`) | Pass one of the three |
 | `this backup is not encrypted; do not pass a passphrase` | Passphrase given for a legacy ZIP | Drop the passphrase |
-| HTTP 413 `database too large for an in-memory backup; stop the service and copy the data directory` | Database plus WAL over 1 GiB (`defaultMaxBackupDBBytes`); applies to the download, run-now and scheduled backups | Follow the message: stop the service and copy the data directory |
-| HTTP 500 `failed to create backup` | Snapshot, ZIP, encryption, staging or destination write failure during `POST /api/backup` or `POST /api/backups/run` (for example missing CA files or an unreadable master key); the cause is logged | Read the `controld` log and fix the data directory or destination |
+| HTTP 500 `failed to create backup` | Disk staging (snapshot, ZIP, encrypted temp file), encryption or destination write failure during `POST /api/backup` or `POST /api/backups/run` (for example missing CA files, an unreadable master key, disk full or unwritable destination); the cause is logged | Read the `controld` log and fix the data directory or destination |
 | HTTP 400 `backup destination is not configured` / `backup passphrase is not configured` | `POST /api/backups/run` before a destination is saved or with `CONTROLD_BACKUP_PASSPHRASE` missing/blank; a scheduled run records the failure in `last_error` and writes no file | Save the destination in the schedule or set the environment variable and restart `controld` |
 | HTTP 409 `a backup is already running` | Another manual or scheduled backup is in progress in the same `controld` process | Wait for it to finish and retry |
 | HTTP 400 `backup destination is not readable` | `GET /api/backups` cannot read the configured destination | Check that the directory exists and the service account can read it |
 | HTTP 400 `destination must be an existing directory` / `destination directory is not writable` | `PUT /api/backup-schedule` destination is missing, is not a directory, or cannot be written by `controld` | Use an existing absolute directory writable by the service account (see Linux `ReadWritePaths` note above) |
 | HTTP 400 `invalid backup schedule: ...` | `PUT /api/backup-schedule` failed validation (cadence, weekday, time, path or retention); the stored schedule is unchanged | Fix the named field |
 | `scheduled backup failed` in the log / `last_status=error` | Scheduled run failed (missing passphrase or destination, build/encrypt/write error, disk full); the ticker continues | Read `last_error` and the `controld` log, fix the cause; the next period retries |
-| `unsupported backup format version N` / `unsupported backup kdf N` | Archive written by a newer format (`backup.Decrypt`) | Use the matching `controld` version |
+| `unsupported backup format version N` / `unsupported backup kdf N` | Archive written by a newer format (`backup.DecryptFile`); a version 2 archive needs `controld` 0.1.65 or newer (`unsupported backup format version 2` on 0.1.64 and older) | Use the matching `controld` version |
 | `cannot decrypt CA key: wrong master key or corrupted key file` after a restore | Restored database and CA do not match the available master key (`ca.ErrWrongMasterKey`) | Restore the matching archive or set the original `CONTROLD_MASTER_KEY` |
 | `move existing data directory aside: ...` | The target cannot be renamed, for example because a running service holds its files or permissions are missing (`restoreEntries`) | Stop the service, check permissions, retry |
 
