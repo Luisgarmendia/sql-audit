@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -102,6 +103,9 @@ func (s *Store) incidentEvidenceEvents(ctx context.Context, sc IncidentScope, ma
 		if err != nil {
 			return nil, fmt.Errorf("incident evidence events: %w", err)
 		}
+		if err := s.checkRowsOverEvidenceRows(ctx, matches, maxRows); err != nil {
+			return nil, fmt.Errorf("incident evidence events: %w", err)
+		}
 		view, err := s.relatedViewFromMatches(ctx, matches)
 		if err != nil {
 			return nil, fmt.Errorf("incident evidence events: %w", err)
@@ -121,6 +125,119 @@ func (s *Store) incidentEvidenceEvents(ctx context.Context, sc IncidentScope, ma
 		return view, nil
 	}
 	return s.queryEvidenceEvents(ctx, where, args, maxRows, "incident evidence events", "scan incident evidence event")
+}
+
+// checkRowsOverEvidenceRows counts the rows a rows_over incident evidence view
+// may contain before loading linked access events: the unique non-batch
+// matches plus the candidate linked access rows of every target pair. It fails
+// with ErrEvidenceTooManyEvents when the count exceeds maxRows.
+func (s *Store) checkRowsOverEvidenceRows(ctx context.Context, matches []Event, maxRows int) error {
+	if maxRows <= 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var otherIDs []string
+	var batchEvents []Event
+	for _, e := range matches {
+		if isBatchAction(e.Action) {
+			batchEvents = append(batchEvents, e)
+			continue
+		}
+		if !seen[e.ID] {
+			seen[e.ID] = true
+			otherIDs = append(otherIDs, e.ID)
+		}
+	}
+	if len(otherIDs) > maxRows {
+		return ErrEvidenceTooManyEvents
+	}
+	if len(batchEvents) == 0 {
+		return nil
+	}
+	type pair struct {
+		instance, database string
+		minLower, maxUpper time.Time
+		conns              map[string]bool
+	}
+	pairs := map[string]*pair{}
+	for _, b := range groupLogicalBatches(batchEvents) {
+		if b.rep.DatabaseName == nil || b.raw.ConnectionID == "" {
+			continue
+		}
+		k := rowCountsKey(b.rep.InstanceID, *b.rep.DatabaseName)
+		p := pairs[k]
+		lower := b.windowStart()
+		if p == nil {
+			p = &pair{instance: b.rep.InstanceID, database: *b.rep.DatabaseName,
+				minLower: lower, maxUpper: b.occurred, conns: map[string]bool{}}
+			pairs[k] = p
+		} else {
+			if lower.Before(p.minLower) {
+				p.minLower = lower
+			}
+			if b.occurred.After(p.maxUpper) {
+				p.maxUpper = b.occurred
+			}
+		}
+		p.conns[b.raw.ConnectionID] = true
+	}
+	if len(pairs) == 0 {
+		return nil
+	}
+	var otherJSON string
+	if len(otherIDs) > 0 {
+		b, err := json.Marshal(otherIDs)
+		if err != nil {
+			return fmt.Errorf("encode non-batch evidence ids: %w", err)
+		}
+		otherJSON = string(b)
+	}
+	keys := make([]string, 0, len(pairs))
+	for k := range pairs {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	total := len(otherIDs)
+	for _, k := range keys {
+		p := pairs[k]
+		conns := make([]string, 0, len(p.conns))
+		for c := range p.conns {
+			conns = append(conns, c)
+		}
+		sort.Strings(conns)
+		args := []any{p.instance, p.database, p.minLower.UTC().Format(timeLayout), p.maxUpper.UTC().Format(timeLayout)}
+		placeholders := ""
+		for i, c := range conns {
+			if i > 0 {
+				placeholders += ", "
+			}
+			placeholders += "?"
+			args = append(args, c)
+		}
+		outer := ` WHERE CASE WHEN json_valid(raw) THEN CASE WHEN json_type(raw, '$.connection_id') = 'text'` +
+			` THEN json_extract(raw, '$.connection_id') END END IN (` + placeholders + `)`
+		if otherJSON != "" {
+			outer += ` AND id NOT IN (SELECT value FROM json_each(?))`
+			args = append(args, otherJSON)
+		}
+		query := `SELECT COUNT(*) FROM (
+			SELECT id, raw FROM audit_events
+			WHERE instance_id = ? AND database_name = ? AND category = 'dml'
+				AND action NOT IN ` + batchActionsIn + `
+				AND occurred_at >= ? AND occurred_at <= ?
+			ORDER BY occurred_at ASC, sequence_no ASC
+			LIMIT 5000
+		)` + outer
+		var n int
+		if err := s.db.QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
+			return fmt.Errorf("count rows_over evidence access: %w", err)
+		}
+		total += n
+		if total > maxRows {
+			return ErrEvidenceTooManyEvents
+		}
+	}
+	return nil
 }
 
 // EarliestEventAt returns the occurred_at of the oldest visible event, scoped
