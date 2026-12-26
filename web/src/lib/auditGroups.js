@@ -34,6 +34,12 @@ export function buildAuditEventsPath(
   return withGroupedMode(buildEventsPath(basePath, filters, { from, to, limit, offset }), grouped);
 }
 
+// parseScanCapped reads the additive top-level grouped-scan flag. Older
+// servers omit it; any value other than true means the result is exact.
+export function parseScanCapped(data) {
+  return data?.scan_capped === true;
+}
+
 export function childrenOf(item) {
   return Array.isArray(item?.children) ? item.children : [];
 }

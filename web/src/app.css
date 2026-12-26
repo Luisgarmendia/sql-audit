@@ -4288,6 +4288,15 @@ tr.child-notice td {
   color: var(--faint);
 }
 
+.scan-capped-notice {
+  margin: 0;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line-2);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 11px;
+}
+
 .statement-badge.warn {
   border-color: var(--warn);
   background: var(--warn-soft);

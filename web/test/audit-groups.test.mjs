@@ -12,7 +12,25 @@ const {
   findEventById,
   statementPreview,
   groupDetailInfo,
+  parseScanCapped,
 } = await import(new URL("../src/lib/auditGroups.js", import.meta.url));
+
+test("scan_capped defaults to false and is true only when explicitly true", () => {
+  assert.equal(parseScanCapped({ items: [], total: 0, scan_capped: true }), true);
+  assert.equal(parseScanCapped({ items: [], total: 0, scan_capped: false }), false);
+  assert.equal(parseScanCapped({ items: [], total: 0 }), false);
+  assert.equal(parseScanCapped({ scan_capped: "true" }), false);
+  assert.equal(parseScanCapped({ scan_capped: 1 }), false);
+  assert.equal(parseScanCapped(null), false);
+  assert.equal(parseScanCapped(undefined), false);
+});
+
+test("scan_capped absent responses stay compatible and true responses parse", () => {
+  const withoutField = { items: [{ id: "e1" }], total: 1, limit: 50, offset: 0 };
+  assert.equal("scan_capped" in withoutField, false);
+  assert.equal(parseScanCapped(withoutField), false);
+  assert.equal(parseScanCapped({ ...withoutField, scan_capped: true }), true);
+});
 
 test("audit events path defaults to grouped and switches to flat with grouped=0", () => {
   const grouped = new URL(buildAuditEventsPath("/api/events", { q: "drop", instance: "i1" }, { limit: 50, offset: 100 }), "http://x");

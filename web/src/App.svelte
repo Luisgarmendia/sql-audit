@@ -10,7 +10,7 @@
   import { toggleTheme } from "./lib/theme.svelte.js";
   import { agentsHealthBadge } from "./lib/agentHealth.js";
   import { consultEventsBase, consultSessionPath, isSessionGone } from "./lib/archive.js";
-  import { buildAuditEventsPath, findEventById, findEventWithParent } from "./lib/auditGroups.js";
+  import { buildAuditEventsPath, findEventById, findEventWithParent, parseScanCapped } from "./lib/auditGroups.js";
   import ArchivedBanner from "./lib/ArchivedBanner.svelte";
   import { checkUpdate } from "./lib/updateState.svelte.js";
   import {
@@ -879,7 +879,7 @@
         loadEvents({ clear });
         return;
       }
-      events = data;
+      events = { ...data, scan_capped: parseScanCapped(data) };
       eventsLoading = false;
       lastUpdatedAt = Date.now();
       const pending = pendingExpandId;
@@ -1794,6 +1794,7 @@
           onRowActivate={activateRow}
           onRetryDetail={onRetryDetail}
           onOpenTimeline={openEventTimeline}
+          grouped={groupedView}
         />
       </section>
       {#if events && events.total > 0}

@@ -543,6 +543,29 @@ test("grouped event list shows the truncated children notice and link warnings",
   has(missing, "lote no encontrado");
 });
 
+test("scan-capped notice localizes ES and EN with a status role", async () => {
+  const rows = { ...groupedEventRows, scan_capped: true };
+  const es = await renderView("EventsTable.svelte", {}, tableProps({ rows }));
+  has(es, 'class="scan-capped-notice"', 'role="status"',
+    "Se agruparon solo los eventos más recientes. Afiná los filtros o usá Vista plana.");
+  const en = await renderView("EventsTable.svelte", {}, tableProps({ rows }), "admin", "en");
+  has(en, 'class="scan-capped-notice"', 'role="status"',
+    "Only the most recent events were grouped. Narrow the filters or use Flat view.");
+});
+
+test("scan-capped notice hides when the response is false or absent and in flat mode", async () => {
+  const message = "Se agruparon solo los eventos más recientes. Afiná los filtros o usá Vista plana.";
+  const exactRows = { ...groupedEventRows, scan_capped: false };
+  const exact = await renderView("EventsTable.svelte", {}, tableProps({ rows: exactRows }));
+  lacks(exact, 'class="scan-capped-notice"', message);
+  const absent = await renderView("EventsTable.svelte", {}, tableProps({ rows: { ...groupedEventRows } }));
+  lacks(absent, 'class="scan-capped-notice"', message);
+  const flat = await renderView("EventsTable.svelte", {}, tableProps({
+    rows: { ...groupedEventRows, scan_capped: true }, grouped: false,
+  }));
+  lacks(flat, 'class="scan-capped-notice"', message);
+});
+
 test("split marker appears only when the API marks split_part, never from time and session", async () => {
   const rows = {
     items: [
@@ -792,6 +815,7 @@ test("audit grouping strings exist in ES and EN with key parity", () => {
     "events.groupLink.ambiguous", "events.groupLink.missing", "events.groupLink.linked",
     "events.groupLinkTitle.ambiguous", "events.groupLinkTitle.missing",
     "events.childrenTruncated", "events.childrenTruncatedHint", "events.splitPart", "events.splitPartTitle",
+    "events.scanCappedNotice",
     "event.fullSql", "event.copySql", "event.sqlCopied", "event.sqlCopyFailed", "event.sqlCopiedAria",
     "event.sqlCopyFailedAria", "event.statementIncompleteBadge", "event.splitPartsTitle", "event.partLabel",
     "event.partSpan", "event.partSpanOpen", "event.partNoSpan", "event.partThis", "event.partEmpty",
@@ -817,6 +841,10 @@ test("audit grouping strings exist in ES and EN with key parity", () => {
   assert.equal(dictionaries.en["event.group.parentTitle"], "Base query/batch");
   assert.equal(dictionaries.es["events.splitPart"], "sentencia partida");
   assert.equal(dictionaries.en["events.splitPart"], "split statement");
+  assert.equal(dictionaries.es["events.scanCappedNotice"],
+    "Se agruparon solo los eventos más recientes. Afiná los filtros o usá Vista plana.");
+  assert.equal(dictionaries.en["events.scanCappedNotice"],
+    "Only the most recent events were grouped. Narrow the filters or use Flat view.");
 });
 
 test("incident detail shows baseline changes with rollback or the no-rollback notice", async () => {

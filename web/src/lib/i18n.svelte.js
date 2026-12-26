@@ -660,6 +660,7 @@ export const en = {
   "events.groupLinkTitle.missing": "The batch for this query was not found",
   "events.childrenTruncated": "Showing {shown} of {total} child statements.",
   "events.childrenTruncatedHint": "Open the details or narrow the filters to see the rest.",
+  "events.scanCappedNotice": "Only the most recent events were grouped. Narrow the filters or use Flat view.",
   "events.rowsChip": "{rows} rows",
   "events.queryChipTitle": "Duration: {ms} ms",
 
@@ -2114,6 +2115,7 @@ export const es = {
   "events.groupLinkTitle.missing": "No se encontró el lote de esta consulta",
   "events.childrenTruncated": "Mostrando {shown} de {total} sentencias hijas.",
   "events.childrenTruncatedHint": "Abre el detalle o acota los filtros para ver el resto.",
+  "events.scanCappedNotice": "Se agruparon solo los eventos más recientes. Afiná los filtros o usá Vista plana.",
   "events.rowsChip": "{rows} filas",
   "events.queryChipTitle": "Duración: {ms} ms",
 

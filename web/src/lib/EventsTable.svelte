@@ -24,7 +24,10 @@
     onOpenTimeline,
     expandedGroups = {},
     onToggleGroup = null,
+    grouped = true,
   } = $props();
+
+  let scanCapped = $derived(grouped !== false && rows?.scan_capped === true);
 
   const skeletonRows = Array.from({ length: 8 });
   const skeletonCells = ["", "short", "tiny", "wide", "short", "short", "short", "short", "tiny", "tiny"];
@@ -57,6 +60,9 @@
 </script>
 
 <div class="table-wrap">
+  {#if scanCapped}
+    <p class="scan-capped-notice" role="status">{t("events.scanCappedNotice")}</p>
+  {/if}
   <table class="deck events-deck" aria-busy={loading}>
     <caption class="sr-only">
       {t("events.caption")}
