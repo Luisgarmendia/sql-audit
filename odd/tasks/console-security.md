@@ -22,3 +22,5 @@ Harden console authentication and accountability: scoped API tokens with expiry/
 - L1 User: "Dale sigue dejemls esto 100 de 10"
 - L2 Backlog table `backlog-2026-12` listed 10 items; recommendation: 1+2 (MFA/TOTP + sessions/tokens/audit trail) as next large block, 4 and 10 as quick wins.
 - L3 v0.1.63 published and verified (9 assets). v0.1.64 scope fixed: TOTP applies to LDAP (directory) login sessions; admin token remains break-glass without TOTP (cannot enroll); secrets sealed with store.SealSecret; recovery codes hashed; reset via local CLI. Migration 0048. Residual docs: docs/features/access-control/* stale (v0.1.63 fields missing); fix in docs pass later.
+
+- L-v0.1.64-publish: v0.1.64 TOTP MFA published: commits 62de0e1 (Go), bddb2ea (web), ac379c6 (desktop), c748dff (bundle), 371e9ca (notes), 6471c83 (bump), 2aa55ed (docs); ci-linux 51967469648 green; tag v0.1.64 on 2aa55ed; Release 51968362283 success; gh release v0.1.64 has 9 assets (latest.json, latest.json.sig, agent/controld linux tarballs + sha256, platform-setup exe + sha256 + manifest).
