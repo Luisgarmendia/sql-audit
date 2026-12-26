@@ -346,6 +346,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		runReportSchedulerLoop(reportSchedCtx, reportSched, reportScheduleInterval)
 	}()
 	engine := rules.NewEngine(st, router)
+	if err := engine.LoadCoverageState(ctx); err != nil {
+		return fmt.Errorf("rules engine: %w", err)
+	}
 	engine.Logger = log
 	engine.PublicURL = cfg.PublicURL
 	engineCtx, stopEngine := context.WithCancel(ctx)

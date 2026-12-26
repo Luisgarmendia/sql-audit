@@ -3,16 +3,20 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
 
-// maxRuleWindowSeconds is the widest window any rule may have. An event older
+// MaxRuleWindowSeconds is the widest window any rule may have. An event older
 // than this is outside every range a rule counts, so its coverage can be
 // removed (a legacy rule stored with a wider window keeps its own cutoff).
-const maxRuleWindowSeconds = 7 * 86400
+const MaxRuleWindowSeconds = 7 * 86400
+
+// maxRuleWindowSeconds is the package-local name used by rule validation.
+const maxRuleWindowSeconds = MaxRuleWindowSeconds
 
 // asciiLower folds as SQLite's lower() does.
 func asciiLower(s string) string {
@@ -82,6 +86,86 @@ func (s *Store) keepIncidentSpelling(ctx context.Context, r AlarmRule, groups []
 
 // CoverageCursor is where the next cleanup step of the covered events starts.
 type CoverageCursor struct{ IncidentID, EventID string }
+
+// The settings rows that persist covered-event cleanup progress across
+// restarts: the next cleanup cursor and the latest evaluation time seen (the
+// monotonic coverage watermark).
+const (
+	coverageCursorKey    = "rules.coverage_prune_cursor"
+	coverageWatermarkKey = "rules.coverage_watermark"
+)
+
+// LoadCoverageCursor returns the persisted covered-event cleanup cursor, the
+// zero cursor when none was saved.
+func (s *Store) LoadCoverageCursor(ctx context.Context) (CoverageCursor, error) {
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, coverageCursorKey).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return CoverageCursor{}, nil
+	}
+	if err != nil {
+		return CoverageCursor{}, fmt.Errorf("read coverage cursor: %w", err)
+	}
+	var cursor CoverageCursor
+	if raw != "" {
+		if err := json.Unmarshal([]byte(raw), &cursor); err != nil {
+			return CoverageCursor{}, fmt.Errorf("decode coverage cursor: %w", err)
+		}
+	}
+	return cursor, nil
+}
+
+// SaveCoverageCursor persists the next covered-event cleanup position.
+func (s *Store) SaveCoverageCursor(ctx context.Context, cursor CoverageCursor) error {
+	raw, err := json.Marshal(cursor)
+	if err != nil {
+		return fmt.Errorf("encode coverage cursor: %w", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?)
+		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, coverageCursorKey, string(raw)); err != nil {
+		return fmt.Errorf("write coverage cursor: %w", err)
+	}
+	return nil
+}
+
+// AdvanceCoverageWatermark returns max(now, persisted watermark) and stores now
+// when it is later. The watermark only moves forward, so a clock moved backwards
+// never lowers the time coverage retention and rule evaluation use.
+func (s *Store) AdvanceCoverageWatermark(ctx context.Context, now time.Time) (time.Time, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("advance coverage watermark: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var raw string
+	err = tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, coverageWatermarkKey).Scan(&raw)
+	var watermark time.Time
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return time.Time{}, fmt.Errorf("read coverage watermark: %w", err)
+	case raw != "":
+		if watermark, err = time.Parse(timeLayout, raw); err != nil {
+			return time.Time{}, fmt.Errorf("parse coverage watermark: %w", err)
+		}
+	}
+	now = now.UTC()
+	if !now.After(watermark) {
+		if err := tx.Commit(); err != nil {
+			return time.Time{}, fmt.Errorf("advance coverage watermark: %w", err)
+		}
+		return watermark, nil
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?)
+		ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+		coverageWatermarkKey, now.Format(timeLayout)); err != nil {
+		return time.Time{}, fmt.Errorf("write coverage watermark: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return time.Time{}, fmt.Errorf("advance coverage watermark: %w", err)
+	}
+	return now, nil
+}
 
 // PruneCoveredEvents looks at the next limit rows of coverage after after and,
 // in one short write, removes those that can no longer matter: the event is

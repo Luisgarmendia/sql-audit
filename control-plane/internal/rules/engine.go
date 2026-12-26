@@ -29,13 +29,20 @@ type Engine struct {
 	router      *Router
 	// pruneAt is where the next cleanup step of covered events starts.
 	pruneAt store.CoverageCursor
+	// stateLoaded reports whether pruneAt was loaded from the store.
+	stateLoaded bool
 }
 
 const (
 	// latestIncidentScan bounds the resolved incidents examined per rule and tick.
 	latestIncidentScan = 500
-	// pruneStep bounds the covered events examined per tick.
+	// pruneStep bounds the covered events examined per cleanup step.
 	pruneStep = 100
+	// pruneBudget bounds the covered-event rows examined per Evaluate tick. The
+	// engine runs pruneStep-sized steps until the budget is spent or the list
+	// ends, so a backlog drains faster than one step per tick without unbounded
+	// work in a single tick.
+	pruneBudget = 1000
 )
 
 // NewEngine returns an engine that delivers through router to the channels
@@ -45,32 +52,68 @@ func NewEngine(s *store.Store, router *Router) *Engine {
 	return &Engine{Clock: time.Now, Logger: slog.Default(), store: s, router: router}
 }
 
-// Evaluate runs every enabled rule at now. Every rule counts only the events
-// no resolved incident covers: each incident covers the events it was
-// evaluated over. For each group with at least threshold uncovered matching
-// events in [now-window, now) it opens an incident (and notifies) or updates
-// the active one. A resolved incident never counts its covered events again,
-// so a new incident opens only when uncovered events reach the threshold on
-// their own; resolved incidents are never continued and never escalate. Active
-// incidents whose group has not breached the threshold for a full window since
-// its last event are resolved.
+// LoadCoverageState restores the persisted covered-event cleanup cursor so a
+// restarted engine resumes where the previous run stopped. Evaluate calls it on
+// first use when it has not been loaded explicitly.
+func (e *Engine) LoadCoverageState(ctx context.Context) error {
+	cursor, err := e.store.LoadCoverageCursor(ctx)
+	if err != nil {
+		return fmt.Errorf("load coverage state: %w", err)
+	}
+	e.pruneAt = cursor
+	e.stateLoaded = true
+	return nil
+}
+
+// Evaluate runs every enabled rule at now, clamped by the persisted monotonic
+// coverage watermark when needed. The watermark is the latest evaluation time
+// ever seen; it is persisted and only moves forward. Coverage retention/pruning
+// always uses the watermark as its effective now. Each rule evaluates at the
+// requested now unless moving the clock back from the watermark could expose an
+// event pruned at the watermark: an event pruned for a rule of window w is older
+// than max(w, MaxRuleWindowSeconds), so the rule is evaluated at the watermark
+// whenever watermark-now exceeds MaxRuleWindowSeconds-w. Otherwise it keeps the
+// requested now, preserving late-event evaluation for small backward steps.
+// Rule time decisions clamped with that evaluation time include window bounds,
+// incident opened/resolved/cleared timestamps, silence, maintenance windows and
+// notification times. A clock moved backwards near or past the coverage window
+// therefore cannot bring a pruned event back into a window or repeat an alert.
+// Real-time scheduling outside evaluation (the Clock input and Run's ticker) is
+// not clamped.
+// Every rule counts only the events no resolved incident covers: each incident
+// covers the events it was evaluated over. For each group with at least
+// threshold uncovered matching events in [now-window, now) it opens an incident
+// (and notifies) or updates the active one. A resolved incident never counts its
+// covered events again, so a new incident opens only when uncovered events
+// reach the threshold on their own; resolved incidents are never continued and
+// never escalate. Active incidents whose group has not breached the threshold
+// for a full window since its last event are resolved.
 // A failing rule does not stop the others; errors are joined.
 func (e *Engine) Evaluate(ctx context.Context, now time.Time) error {
 	rules, err := e.store.ListRules(ctx)
 	if err != nil {
 		return fmt.Errorf("evaluate: %w", err)
 	}
+	if !e.stateLoaded {
+		if err := e.LoadCoverageState(ctx); err != nil {
+			return fmt.Errorf("evaluate: %w", err)
+		}
+	}
+	requestedNow := now
+	watermark, err := e.store.AdvanceCoverageWatermark(ctx, requestedNow)
+	if err != nil {
+		return fmt.Errorf("evaluate: %w", err)
+	}
 	var errs []error
 	var zone *time.Location
-	next, err := e.store.PruneCoveredEvents(ctx, e.pruneAt, pruneStep, now)
-	if err != nil {
+	if err := e.prune(ctx, watermark); err != nil {
 		errs = append(errs, err)
 	}
-	e.pruneAt = next
 	for _, r := range rules {
 		if !r.Enabled {
 			continue
 		}
+		ruleNow := evaluationTime(requestedNow, watermark, time.Duration(r.WindowSeconds)*time.Second)
 		if r.OutsideSchedule != nil {
 			if zone == nil {
 				// a schedule read in the wrong zone raises false alarms: skip
@@ -85,12 +128,55 @@ func (e *Engine) Evaluate(ctx context.Context, now time.Time) error {
 		}
 		var err error
 		if isBaselineRule(r) {
-			err = e.evaluateBaselineRule(ctx, r, now)
+			err = e.evaluateBaselineRule(ctx, r, ruleNow)
 		} else {
-			err = e.evaluateRule(ctx, r, now)
+			err = e.evaluateRule(ctx, r, ruleNow)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("rule %s: %w", r.ID, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// evaluationTime returns the time a rule is evaluated at. Coverage retention
+// always uses the watermark. A rule keeps the requested time when moving the
+// clock back cannot bring a pruned event into its window: an event pruned at
+// the watermark is older than max(window, MaxRuleWindowSeconds), so when the
+// backward gap is at most MaxRuleWindowSeconds-window no event in
+// [requested-window, requested) could have been pruned. Larger gaps clamp the
+// rule to the watermark.
+func evaluationTime(requested, watermark time.Time, window time.Duration) time.Time {
+	if !requested.Before(watermark) {
+		return requested
+	}
+	maxWindow := time.Duration(store.MaxRuleWindowSeconds) * time.Second
+	if watermark.Sub(requested) > maxWindow-window {
+		return watermark
+	}
+	return requested
+}
+
+// prune advances covered-event cleanup through at most pruneBudget rows in
+// pruneStep-sized batches, saving the cursor after each batch that moved it so
+// a restart resumes from the last completed batch.
+func (e *Engine) prune(ctx context.Context, now time.Time) error {
+	var errs []error
+	for range (pruneBudget + pruneStep - 1) / pruneStep {
+		next, err := e.store.PruneCoveredEvents(ctx, e.pruneAt, pruneStep, now)
+		if err != nil {
+			errs = append(errs, err)
+			break
+		}
+		if next != e.pruneAt {
+			e.pruneAt = next
+			if err := e.store.SaveCoverageCursor(ctx, next); err != nil {
+				errs = append(errs, err)
+				break
+			}
+		}
+		if next == (store.CoverageCursor{}) {
+			break
 		}
 	}
 	return errors.Join(errs...)

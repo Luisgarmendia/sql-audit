@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -145,6 +146,19 @@ func TestPruneCoveredEventsPlainRule(t *testing.T) {
 	}
 	if len(left) != 1 || left[0] != "recent" {
 		t.Fatalf("left = %v, want only recent", left)
+	}
+}
+
+// The case-folded lookup of a folding rule's newest incident spelling searches
+// the expression index matching its query.
+func TestKeepIncidentSpellingUsesExpressionIndex(t *testing.T) {
+	s := openPerfStore(t)
+	plan := queryPlan(t, s, `SELECT group_key FROM alarm_incidents
+		WHERE rule_id = ? AND lower(group_key) = lower(?) ORDER BY opened_at DESC, id LIMIT 1`,
+		"r1", `{"principal":"Alice"}`)
+	t.Logf("plan: %s", plan)
+	if !strings.Contains(plan, "idx_alarm_incidents_rule_lower_group") {
+		t.Fatalf("plan = %q, want expression index idx_alarm_incidents_rule_lower_group", plan)
 	}
 }
 
