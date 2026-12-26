@@ -5,6 +5,47 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.61] - 2026-12-25
+
+### Antes de actualizar
+
+- Haga una copia de seguridad.
+- Actualice el servidor y las consolas; esta versión cambia el servidor (agrega las copias de
+  seguridad programadas y su programador), la consola web integrada y la aplicación de
+  escritorio; no incluye migración de base de datos.
+- Defina la variable de entorno `CONTROLD_BACKUP_PASSPHRASE` del servidor antes de activar las
+  copias programadas o de usar "Back up now"/"Crear copia ahora": la frase de contraseña no
+  se guarda ni se muestra, consérvela para las restauraciones.
+- Elija un directorio de destino en el servidor con permisos de escritura para el servicio.
+
+### Novedades
+
+- Copias de seguridad programadas y cifradas de la base de datos del plano de control y del
+  directorio de datos: sección `Backups` en la consola web y "Copias de seguridad" en la de
+  escritorio, con activación, frecuencia diaria o semanal, día de la semana, hora en la zona
+  horaria de la plataforma, directorio de destino, retención de 1 a 50 copias, lista de copias
+  con tamaños y fechas y ejecución manual.
+- La API de administración expone `GET /api/backup-schedule`, `PUT /api/backup-schedule`,
+  `GET /api/backups` y `POST /api/backups/run`.
+- Un programador por minuto crea archivos `.sqlbackup` con el mismo formato cifrado que las
+  descargas manuales y conserva las N copias más recientes creadas por la plataforma
+  (retención por cantidad).
+- La restauración usa la herramienta `restore-backup` existente con la misma frase de
+  contraseña.
+
+### Mejoras
+
+- Ambas consolas muestran la última ejecución, su estado, el error y el archivo generado.
+- Los fallos se registran sin detener el programador.
+- Se muestra si la frase de contraseña está configurada, con una advertencia cuando falta.
+- El directorio de destino se valida como escribible antes de guardar la configuración.
+- Las escrituras de las copias son atómicas.
+
+### Correcciones
+
+- El estado y los errores de la copia programada se muestran en ambas consolas en lugar de
+  quedar solo en el servidor.
+
 ## [0.1.60] - 2026-12-25
 
 ### Antes de actualizar
