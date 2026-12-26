@@ -5,6 +5,46 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.63] - 2026-12-26
+
+### Antes de actualizar
+
+- Haga una copia de seguridad.
+- Actualice el servidor y las consolas; esta versión cambia el servidor (incluye la migración
+  automática de base de datos 0047, que agrega las tablas nuevas de tokens de API y de
+  auditoría de administración) y las dos consolas (agregan la sección `Seguridad` en Ajustes).
+- El token de administrador `admin.token` y las sesiones de LDAP existentes siguen funcionando
+  sin cambios.
+
+### Novedades
+
+- Tokens de API con ámbito: cree, liste, rote y revoque tokens con nombre, ámbito `read` o
+  `admin` y caducidad opcional; el secreto `sqlaudit_pat_…` se muestra una sola vez y se guarda
+  como hash.
+- Gestión de sesiones activas: liste las sesiones de directorio activas con la marca de sesión
+  actual y revoque las que no necesite.
+- Los tokens, las sesiones y la auditoría están disponibles por API y en Ajustes › Seguridad de
+  las consolas web y de escritorio.
+- Registro de auditoría de administración: registra quién, cuándo, el método, la ruta y el
+  estado de cada cambio administrativo, se consulta con paginación y se muestra en ambas
+  consolas.
+- El token `admin.token` sigue siendo el acceso de emergencia.
+
+### Mejoras
+
+- Prioridad de autenticación: token de administrador, luego token de API, luego sesión de LDAP.
+- Los tokens de API aplican su ámbito de lectura o administración y su caducidad; la revocación
+  es inmediata y se registra el último uso de cada token.
+- Las sesiones caducadas se purgan y la auditoría de administración se poda en el bucle de 10
+  minutos (90 días y 10 000 entradas como máximo).
+- Un usuario de solo lectura ve los controles deshabilitados con el aviso de que requieren
+  administrador.
+
+### Correcciones
+
+- La consola ya no depende solo del token de administrador único: los accesos quedan acotados
+  por ámbito y auditados.
+
 ## [0.1.62] - 2026-12-26
 
 ### Antes de actualizar
