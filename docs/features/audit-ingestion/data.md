@@ -143,10 +143,16 @@ Server answers no rows and no error for a deleted file. A file that never gave a
 not confirmed unless its size is zero. A file removed between the last read of it as the written file and the next poll is
 reported even when nothing was lost.
 
-A file no audit writes that has nothing new is asked about at growing intervals, up to 4
-minutes, until it is named or its size or write time changes (write time has one second
-resolution, so a record can wait those 4 minutes). A file whose query times out waits from
-1 minute up to an hour and holds back no other.
+A file — whether an audit names it as open or not — whose last read found nothing new is
+asked about at growing intervals, 5 s doubling up to 4 minutes, while the folder listing
+still reports the same facts. New or changed listing facts, a names-only listing, a file
+becoming named, a missing file that an audit names, and an agent restart force an
+immediate check. New data is detected on the next poll when the listing facts change, or
+within at most 4 minutes if SQL Server keeps listing a file stale while it grows (write
+time has one second resolution, so a record can wait those 4 minutes). A file whose query
+times out waits from 1 minute up to an hour and holds back no other. In a simulated
+10-minute, 16-named-file post-restart scenario this cut per-file newest queries from 1920
+to 112 (about 17x); query counts are the proxy, with no real CPU measurement.
 
 **Upgrading:** if the first listing is short, a file it misses that is older than the old
 position is read from its start later, and its records are stored twice. Taking older
@@ -161,7 +167,7 @@ start.
 
 | File | What happens |
 | --- | --- |
-| Written by an audit of this instance | Read, and kept open. |
+| Written by an audit of this instance | Read, and kept open; quiet polls back off up to 4 minutes while the listing facts stay the same. |
 | New, written by none | Read from its start if the `server_instance_name` of its first record is a name this instance has had; otherwise ignored, logged once with that name. |
 | With no record yet | Looked at again when it changes, when an audit is said to write it, and hourly. Never finished. |
 | Known, written by none | Finished when its end is found twice, ten minutes apart, with nothing changed. None is finished while SQL Server names no written file. |

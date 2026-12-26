@@ -74,6 +74,13 @@ sequenceDiagram
   `run rules engine: interval must be positive, got <d>`; configuration
   validation already rejects it (`control-plane/internal/config/config.go:190`).
 - Cancellation returns `ctx.Err()` and is not logged as a failure.
+- Each `Evaluate` tick advances the persisted coverage watermark and cleans
+  covered events with `PruneCoveredEvents` in at most ten 100-row steps
+  (`pruneStep`, `pruneBudget` = 1000), saving `rules.coverage_prune_cursor`
+  after each moved batch. Cleanup uses the watermark as its effective now; a
+  rule clamps to the watermark only when a backward clock step could expose
+  already-pruned coverage (`evaluationTime`, see
+  [Data](data.md#alarm_incident_events)).
 
 ## Incident open and close
 

@@ -180,6 +180,7 @@ store their own namespace inside it. It is created empty; nothing is seeded in S
 | `health.notify_channel`, `health.notify_target` | [Agents](../agents/README.md) | Legacy health notification target: read once by the channel migration, then ignored (kept for one version) |
 | `health.channel_ids` | [Notification channels](../notification-channels/README.md#routing) | JSON array of the channel ids audit health changes are sent to |
 | `notify.channels_migrated` | [Notification channels](../notification-channels/README.md#migration-of-legacy-targets) | `1` once the legacy targets became channels |
+| `rules.coverage_prune_cursor`, `rules.coverage_watermark` | [Alarms](../alarms/data.md#alarm_incident_events) | Covered-event cleanup cursor and monotonic evaluation watermark (RFC 3339 UTC) persisted across restarts |
 
 ### `retention_days`
 
@@ -203,6 +204,7 @@ other than those on `audit_events`.
 |---|---|---|---|
 | `idx_agents_instance_id` | `(instance_id)` | `agents` | `0001_init.sql:23` |
 | `idx_alarm_incidents_rule_id` | `(rule_id)` | `alarm_incidents` | `0001_init.sql:74` |
+| `idx_alarm_incidents_rule_lower_group` | `(rule_id, lower(group_key), opened_at, id)` | `alarm_incidents` | `0044_alarm_incident_spelling_index.sql` |
 | `idx_exclusion_rules_instance_id` | `(instance_id)` | `exclusion_rules` | `0004_exclusions.sql:18` |
 | `idx_auth_sessions_expires` | `(expires_at)` | `auth_sessions` | `0008_auth_sessions.sql:13` |
 | `idx_issued_certificates_identity` | `(identity, issued_at)` | `issued_certificates` | `0009_certificates.sql:16` |

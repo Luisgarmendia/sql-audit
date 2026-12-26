@@ -8,6 +8,7 @@ sources:
   - control-plane/internal/store/migrations/0001_init.sql
   - control-plane/internal/store/migrations/0006_alarm_notifications.sql
   - control-plane/internal/store/migrations/0016_incident_activity.sql
+  - control-plane/internal/store/migrations/0044_alarm_incident_spelling_index.sql
   - control-plane/internal/store/incident_notes.go
 verified: 1769dc3
 status: current
@@ -132,11 +133,24 @@ One row per event an incident of the rule covers; every alarm rule records
 these rows for the events an incident was evaluated over (`CoverIncident`).
 Once an incident is resolved its covered events never count again toward
 `threshold`, `event_count`, notification, breakdown or the related events of a
-later incident. Rows are deleted with the rule (`DeleteRule`), and `pruneStep`
-(100) rows per evaluation are cleaned once the event is gone or older than 7
-days (or the legacy rule's wider stored window) and no other incident of the
-group spans it (`PruneCoveredEvents`). Resolved incidents that predate this
-change have no rows here; there is no backfill.
+later incident. Rows are deleted with the rule (`DeleteRule`) and cleaned once
+the event is gone or older than 7 days (or the legacy rule's wider stored
+window) and no other incident of the group spans it (`PruneCoveredEvents`).
+Each evaluation tick drains at most 1000 covered rows (`pruneBudget`) in ten
+100-row steps (`pruneStep`); the next cleanup position
+(`rules.coverage_prune_cursor` in `settings`) is saved after each step that
+moved it and restored when the engine starts, so a restart resumes where it
+stopped. The engine also persists a monotonic coverage watermark
+(`rules.coverage_watermark`, the latest evaluation time ever seen) and always
+uses it as the effective now for cleanup. A rule keeps the requested
+`now` unless moving the clock back from the watermark could expose already
+pruned coverage (`watermark - now > MaxRuleWindowSeconds - window`); in that
+case its evaluation time, window bounds and incident/notification timestamps
+clamp to the watermark, so pruned events cannot re-alert. Small backward steps
+keep late-event evaluation and real-time scheduling is not clamped. A
+far-future clock raises the watermark permanently until wall time catches up
+(conservative). Resolved incidents that predate this change have no rows here;
+there is no backfill.
 
 | Field | Type | Meaning | Valid values | Who writes it |
 |---|---|---|---|---|
@@ -163,8 +177,12 @@ Migration `0025_incident_continuation.sql` is additive too: it adds
 `0032_alarm_incident_events_by_event.sql` indexes its `event_id`; both are
 additive and existing resolved incidents start without covered rows.
 
-Only `idx_alarm_incidents_rule_id` exists (`0001_init.sql:74`). There is no
-unique index for an active incident; uniqueness of one active incident per
+`alarm_incidents` has `idx_alarm_incidents_rule_id` (`0001_init.sql:74`) and,
+from additive migration `0044_alarm_incident_spelling_index.sql`, the
+expression index `idx_alarm_incidents_rule_lower_group` on
+`(rule_id, lower(group_key), opened_at, id)`, which serves the case-folded
+past-incident lookup used by `keepIncidentSpelling`. There is no unique index
+for an active incident; uniqueness of one active incident per
 `(rule_id, group_key)` is enforced by the `INSERT ... WHERE NOT EXISTS` in
 `OpenIncident` (`alarms.go:554-559`) plus the engine's in-memory check
 (`control-plane/internal/rules/engine.go:evaluateRule`).

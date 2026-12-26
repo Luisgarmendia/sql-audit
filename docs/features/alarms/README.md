@@ -11,6 +11,7 @@ sources:
   - control-plane/internal/store/migrations/0001_init.sql
   - control-plane/internal/store/migrations/0006_alarm_notifications.sql
   - control-plane/internal/store/migrations/0016_incident_activity.sql
+  - control-plane/internal/store/migrations/0044_alarm_incident_spelling_index.sql
   - control-plane/internal/store/incident_notes.go
   - docs/images/alarm-incidents.svg
 verified: db5df24
@@ -46,6 +47,16 @@ Figure — Alarms: rule evaluation over stored events, the incident lifecycle an
   count again for any rule: a new incident opens only when uncovered events
   reach the threshold on their own, and resolved incidents are never continued
   or escalated.
+- Covered-event cleanup is persistent and clock-safe: the next cleanup position
+  (`rules.coverage_prune_cursor`) and a monotonic evaluation watermark
+  (`rules.coverage_watermark`) are stored in `settings` and loaded at startup,
+  and each evaluation tick cleans at most 1000 covered rows in 100-row steps,
+  saving the cursor after each moved batch. Cleanup uses the watermark as its
+  effective now; when a backward clock step could expose already-pruned
+  coverage, rule evaluation times, window bounds and incident/notification
+  timestamps clamp to the watermark so pruned events cannot re-alert (small
+  backward steps keep late-event evaluation; real-time scheduling is not
+  clamped). See [Data](data.md#alarm_incident_events).
 - On opening an incident the engine notifies the rule's `notify_channel`
   (`log`, `webhook`, `email` or `slack`) unless the rule's silence window
   suppresses it (`(*Engine).notify`, `engine.go:108`).

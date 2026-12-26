@@ -151,6 +151,10 @@ hurry it; an interrupted migration is rolled back and starts again on the next s
 On a development PC, 627k events (624 MiB) took about 2-3 s and grew the file by
 28 MiB. This depends on disk, CPU and data; expect longer on a larger database or a
 slower disk, and check for free disk space (the index and the write-ahead log need it).
+Additive migration `0044_alarm_incident_spelling_index.sql` also builds the expression
+index `idx_alarm_incidents_rule_lower_group` on `alarm_incidents` (for the case-folded
+past-incident lookup) during the same first start; it only covers incident rows, not
+audit events, so it is small next to `0027`.
 
 `install-service` (and therefore the platform setup and the in-app update on Windows)
 waits for this first start (`control-plane/internal/svc/wait.go`). A normal start returns
