@@ -16,6 +16,7 @@ import (
 const (
 	defaultSessionHours = 8
 	maxLoginNameLen     = 256
+	maxSessionLifetime  = time.Duration(maxSessionHours) * time.Hour
 
 	errLoginNotConfigured = "directory login is not configured"
 	errLoginInvalid       = "invalid username or password"
@@ -191,7 +192,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnauthorized, "mfa_required")
 			return
 		}
-		kind, step, hash := matchMFACode(enrollment, code, now)
+		kind, step, hash := matchMFACode(s.smtpKey, enrollment, code, now)
 		accepted := false
 		switch kind {
 		case mfaCodeTOTP:
@@ -202,7 +203,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			}
 			accepted = ok
 		case mfaCodeRecovery:
-			ok, err := s.store.ConsumeMFARecoveryHash(r.Context(), mfaUsername, hash)
+			ok, err := s.store.ConsumeMFARecoveryHash(r.Context(), s.smtpKey, mfaUsername, hash)
 			if err != nil {
 				s.internalError(w, "consume mfa recovery code failed", err)
 				return
@@ -225,7 +226,13 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if hours <= 0 {
 		hours = defaultSessionHours
 	}
+	if hours > maxSessionHours {
+		hours = maxSessionHours
+	}
 	expires := now.Add(time.Duration(hours) * time.Hour)
+	if hard := now.Add(maxSessionLifetime); expires.After(hard) {
+		expires = hard
+	}
 	if err := s.store.CreateSession(r.Context(), store.Session{
 		TokenHash: auth.HashToken(token), Username: user.Username, DisplayName: user.DisplayName, Role: user.Role,
 		CreatedAt: now, ExpiresAt: expires, LastSeenAt: now,

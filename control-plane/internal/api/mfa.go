@@ -31,7 +31,7 @@ type MFAStore interface {
 	ConfirmMFAEnrollment(ctx context.Context, username string, now time.Time, step int64) (bool, error)
 	DeleteMFAEnrollment(ctx context.Context, username string) (bool, error)
 	AcceptMFAStep(ctx context.Context, username string, step int64) (bool, error)
-	ConsumeMFARecoveryHash(ctx context.Context, username, hash string) (bool, error)
+	ConsumeMFARecoveryHash(ctx context.Context, masterKey []byte, username, hash string) (bool, error)
 }
 
 type mfaStatusResponse struct {
@@ -64,7 +64,7 @@ const (
 
 // matchMFACode reports whether code is a valid current TOTP code or an unused
 // recovery code, without changing stored state.
-func matchMFACode(m store.MFAEnrollment, code string, now time.Time) (mfaCodeKind, int64, string) {
+func matchMFACode(masterKey []byte, m store.MFAEnrollment, code string, now time.Time) (mfaCodeKind, int64, string) {
 	code = strings.TrimSpace(code)
 	if code == "" {
 		return mfaCodeInvalid, 0, ""
@@ -72,7 +72,7 @@ func matchMFACode(m store.MFAEnrollment, code string, now time.Time) (mfaCodeKin
 	if step, ok := auth.VerifyTOTP(m.Secret, code, now, m.LastStep); ok {
 		return mfaCodeTOTP, step, ""
 	}
-	if hash, ok := auth.MatchRecoveryHash(m.RecoveryHashes, code); ok {
+	if hash, ok := auth.MatchRecoveryHash(masterKey, m.RecoveryHashes, code); ok {
 		return mfaCodeRecovery, 0, hash
 	}
 	return mfaCodeInvalid, 0, ""
@@ -129,7 +129,7 @@ func (s *server) handleMFAEnroll(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "generate mfa secret failed", err)
 		return
 	}
-	codes, hashes, err := auth.GenerateRecoveryCodes()
+	codes, hashes, err := auth.GenerateRecoveryCodes(s.smtpKey)
 	if err != nil {
 		s.internalError(w, "generate mfa recovery codes failed", err)
 		return
@@ -295,7 +295,7 @@ func (s *server) handleMFADisable(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errMFANotEnrolled)
 		return
 	}
-	kind, _, _ := matchMFACode(m, req.Code, now)
+	kind, _, _ := matchMFACode(s.smtpKey, m, req.Code, now)
 	if kind == mfaCodeInvalid {
 		s.mfaFail(username, ip, userKey, ipKey, "invalid_code", now)
 		writeError(w, http.StatusBadRequest, errMFAInvalidCode)

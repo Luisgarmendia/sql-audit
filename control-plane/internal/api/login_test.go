@@ -374,6 +374,92 @@ func TestSessionExpiryAndPurge(t *testing.T) {
 	}
 }
 
+func TestSessionHardMaximumLifetime(t *testing.T) {
+	e := newLoginEnv(t)
+	e.enable(t)
+	if w := e.admin("PUT", "/api/settings/ldap", `{"session_hours":168}`); w.Code != 200 {
+		t.Fatalf("save 168 hours = %d %s", w.Code, w.Body)
+	}
+	for _, hours := range []int{169, 720} {
+		w := e.admin("PUT", "/api/settings/ldap", fmt.Sprintf(`{"session_hours":%d}`, hours))
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "session_hours must be between 1 and 168") {
+			t.Fatalf("%d hours = %d %s, want 400 range error", hours, w.Code, w.Body)
+		}
+		if got := e.admin("GET", "/api/settings/ldap", "").Body.String(); !strings.Contains(got, `"session_hours":168`) {
+			t.Fatalf("rejected %d changed stored session_hours: %s", hours, got)
+		}
+	}
+
+	out := e.login(t, "alice", "pw-alice")
+	if want := e.clock.Add(168 * time.Hour).UTC().Format(time.RFC3339); out.ExpiresAt != want {
+		t.Fatalf("expires_at = %q, want %q", out.ExpiresAt, want)
+	}
+	// Demoting the directory user does not rewrite the existing session, but
+	// the cached admin role cannot outlive the hard 168 h bound.
+	e.dir.users["alice"] = fakeUser{password: "pw-alice", user: auth.User{Username: "alice", DisplayName: "Alice Admin", Role: auth.RoleViewer}}
+	e.advance(167 * time.Hour)
+	if w := e.call("GET", "/api/settings/ldap", "", out.Token, ""); w.Code != 200 {
+		t.Fatalf("session inside bound = %d %s", w.Code, w.Body)
+	}
+	e.advance(time.Hour)
+	if w := e.call("GET", "/api/auth/me", "", out.Token, ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("session at hard maximum = %d %s, want 401", w.Code, w.Body)
+	}
+	if _, err := e.st.SessionByHash(context.Background(), auth.HashToken(out.Token)); err == nil {
+		t.Fatal("hard-expired session must be deleted on use")
+	}
+
+	// A stored pre-upgrade session_hours above the cap is clamped on login.
+	key := bytes.Repeat([]byte{9}, 32)
+	cfg := store.LDAPSettings{
+		Enabled: true, URL: "ldaps://dc.test:636", BindPassword: "svc-secret", BaseDN: "dc=test",
+		UserFilter: auth.DefaultUserFilter, AdminGroupDN: "cn=admins,dc=test", ViewerGroupDN: "cn=viewers,dc=test", SessionHours: 720,
+	}
+	if err := e.st.SaveLDAP(context.Background(), key, cfg); err != nil {
+		t.Fatal(err)
+	}
+	clamped := e.login(t, "alice", "pw-alice")
+	if want := e.clock.Add(168 * time.Hour).UTC().Format(time.RFC3339); clamped.ExpiresAt != want {
+		t.Fatalf("clamped expires_at = %q, want %q", clamped.ExpiresAt, want)
+	}
+
+	// A pre-existing session row whose expires_at exceeds created_at + 168 h is
+	// still rejected at the hard bound.
+	now := *e.clock
+	direct := "legacy-long-session"
+	if err := e.st.CreateSession(context.Background(), store.Session{
+		TokenHash: auth.HashToken(direct), Username: "alice", DisplayName: "Alice Admin", Role: auth.RoleAdmin,
+		CreatedAt: now, ExpiresAt: now.Add(720 * time.Hour), LastSeenAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.advance(168 * time.Hour)
+	if w := e.call("GET", "/api/auth/me", "", direct, ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("over-long stored session = %d %s, want 401", w.Code, w.Body)
+	}
+}
+
+func TestAdminRevokeSessionCascadesToUserSessions(t *testing.T) {
+	e := newLoginEnv(t)
+	e.enable(t)
+	alice := e.login(t, "alice", "pw-alice")
+	bobA := e.login(t, "bob", "pw-bob")
+	time.Sleep(1 * time.Millisecond)
+	bobB := e.login(t, "bob", "pw-bob")
+	id := store.SessionID(auth.HashToken(bobA.Token))
+	if w := e.admin("DELETE", "/api/auth/sessions/"+id, ""); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"revoked":true}` {
+		t.Fatalf("revoke bob session = %d %s", w.Code, w.Body)
+	}
+	for _, tok := range []string{bobA.Token, bobB.Token} {
+		if w := e.call("GET", "/api/auth/me", "", tok, ""); w.Code != http.StatusUnauthorized {
+			t.Fatalf("revoked bob token = %d %s, want 401", w.Code, w.Body)
+		}
+	}
+	if w := e.call("GET", "/api/auth/me", "", alice.Token, ""); w.Code != http.StatusOK {
+		t.Fatalf("unrelated alice session = %d %s, want 200", w.Code, w.Body)
+	}
+}
+
 func TestLogoutRevokes(t *testing.T) {
 	e := newLoginEnv(t)
 	e.enable(t)
@@ -535,7 +621,7 @@ func TestLDAPSettingsValidation(t *testing.T) {
 		"filter":            {`{"user_filter":"(uid=bob)"}`, "{username}"},
 		"bad ca":            {`{"ca_pem":"not a cert"}`, "ca_pem"},
 		"hours low":         {`{"session_hours":0}`, "session_hours"},
-		"hours high":        {`{"session_hours":721}`, "session_hours"},
+		"hours high":        {`{"session_hours":169}`, "session_hours must be between 1 and 168"},
 		"no base":           {`{"enabled":true}`, "base_dn"},
 		"no groups":         {`{"enabled":true,"base_dn":"dc=t"}`, "group_dn"},
 		"unknown field":     {`{"bogus":1}`, "invalid JSON"},
@@ -554,6 +640,9 @@ func TestLDAPSettingsValidation(t *testing.T) {
 	e := newLoginEnv(t)
 	if w := e.admin("PUT", "/api/settings/ldap", `{"url":"ldap://dc.test:389","start_tls":true,"insecure_skip_verify":true}`); w.Code != 200 {
 		t.Fatalf("starttls: %d %s", w.Code, w.Body)
+	}
+	if w := e.admin("PUT", "/api/settings/ldap", `{"session_hours":168}`); w.Code != 200 {
+		t.Fatalf("max session_hours 168: %d %s", w.Code, w.Body)
 	}
 }
 

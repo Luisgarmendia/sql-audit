@@ -96,6 +96,68 @@ func TestSessionListAndDeleteByID(t *testing.T) {
 	}
 }
 
+func TestSessionRevocationCascadesToUser(t *testing.T) {
+	st, ctx := openTest(t), context.Background()
+	base := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	mk := func(hash, username string) Session {
+		return Session{TokenHash: hash, Username: username, DisplayName: username, Role: "viewer",
+			CreatedAt: base, ExpiresAt: base.Add(time.Hour), LastSeenAt: base}
+	}
+	for _, sess := range []Session{mk("alice-1", "alice"), mk("bob-1", "bob"), mk("bob-2", "bob"), mk("carol-1", "carol")} {
+		if err := st.CreateSession(ctx, sess); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deleted, err := st.DeleteSessionByID(ctx, SessionID("bob-1"))
+	if err != nil || !deleted {
+		t.Fatalf("delete by id = %v, %v; want true", deleted, err)
+	}
+	for _, hash := range []string{"bob-1", "bob-2"} {
+		if _, err := st.SessionByHash(ctx, hash); !errors.Is(err, ErrSessionNotFound) {
+			t.Fatalf("bob session %s err = %v, want ErrSessionNotFound", hash, err)
+		}
+	}
+	for _, hash := range []string{"alice-1", "carol-1"} {
+		if _, err := st.SessionByHash(ctx, hash); err != nil {
+			t.Fatalf("unrelated session %s deleted: %v", hash, err)
+		}
+	}
+	if deleted, err := st.DeleteSessionByID(ctx, SessionID("bob-1")); err != nil || deleted {
+		t.Fatalf("second delete = %v, %v; want false", deleted, err)
+	}
+
+	if n, err := st.DeleteSessionsByUsername(ctx, "  ALICE "); err != nil || n != 1 {
+		t.Fatalf("delete sessions for alice = %d, %v; want 1", n, err)
+	}
+	if _, err := st.SessionByHash(ctx, "alice-1"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("alice session after delete by username err = %v", err)
+	}
+	if _, err := st.SessionByHash(ctx, "carol-1"); err != nil {
+		t.Fatalf("carol session deleted by alice cleanup: %v", err)
+	}
+	if n, err := st.DeleteSessionsByUsername(ctx, "missing"); err != nil || n != 0 {
+		t.Fatalf("delete sessions missing = %d, %v; want 0", n, err)
+	}
+}
+
+func TestPurgeExpiredSessionsHonorsHardMaximum(t *testing.T) {
+	st, ctx := openTest(t), context.Background()
+	base := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	if err := st.CreateSession(ctx, Session{TokenHash: "long", Username: "alice", DisplayName: "Alice", Role: "viewer",
+		CreatedAt: base, ExpiresAt: base.Add(720 * time.Hour), LastSeenAt: base}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.PurgeExpiredSessions(ctx, base.Add(167*time.Hour)); err != nil || n != 0 {
+		t.Fatalf("purge before hard maximum = %d, %v; want 0", n, err)
+	}
+	if n, err := st.PurgeExpiredSessions(ctx, base.Add(168*time.Hour)); err != nil || n != 1 {
+		t.Fatalf("purge at hard maximum = %d, %v; want 1", n, err)
+	}
+	if _, err := st.SessionByHash(ctx, "long"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("long session err = %v, want ErrSessionNotFound", err)
+	}
+}
+
 func TestLDAPSettingsSealBindPassword(t *testing.T) {
 	st, ctx := openTest(t), context.Background()
 	key := bytes.Repeat([]byte{3}, 32)

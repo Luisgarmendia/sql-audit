@@ -7,11 +7,41 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
+// MaxSessionLifetime is the hard upper bound on any directory-login session.
+const MaxSessionLifetime = 168 * time.Hour
+
 // ErrSessionNotFound reports an unknown session token hash.
 var ErrSessionNotFound = errors.New("session not found")
+
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func normalizeSessionUsername(username string) string {
+	return strings.ToLower(strings.TrimSpace(username))
+}
+
+func deleteSessionsForUsername(ctx context.Context, ex execer, username string) (int64, error) {
+	res, err := ex.ExecContext(ctx, `DELETE FROM auth_sessions WHERE lower(trim(username)) = ?`, normalizeSessionUsername(username))
+	if err != nil {
+		return 0, fmt.Errorf("delete sessions for user: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("delete sessions for user: %w", err)
+	}
+	return n, nil
+}
+
+// DeleteSessionsByUsername removes every session belonging to username
+// (case-insensitive) and returns how many were deleted.
+func (s *Store) DeleteSessionsByUsername(ctx context.Context, username string) (int64, error) {
+	return deleteSessionsForUsername(ctx, s.db, username)
+}
 
 // Session is a directory-login session. TokenHash is the hex SHA-256 of the
 // bearer token; the token itself is never stored.
@@ -118,21 +148,29 @@ func (s *Store) DeleteSession(ctx context.Context, tokenHash string) error {
 }
 
 // DeleteSessionByID deletes the session whose public id (SessionID of its
-// token hash) matches id. It reports whether a session was deleted.
+// token hash) matches id, revoking every session of that user. It reports
+// whether a session was deleted.
 func (s *Store) DeleteSessionByID(ctx context.Context, id string) (bool, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT token_hash FROM auth_sessions`)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("delete session by id: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `SELECT token_hash, username FROM auth_sessions`)
 	if err != nil {
 		return false, fmt.Errorf("list sessions for delete: %w", err)
 	}
-	var matches []string
+	matched := false
+	username := ""
 	for rows.Next() {
-		var hash string
-		if err := rows.Scan(&hash); err != nil {
+		var hash, user string
+		if err := rows.Scan(&hash, &user); err != nil {
 			_ = rows.Close()
 			return false, fmt.Errorf("scan session for delete: %w", err)
 		}
 		if SessionID(hash) == id {
-			matches = append(matches, hash)
+			matched = true
+			username = user
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -142,18 +180,24 @@ func (s *Store) DeleteSessionByID(ctx context.Context, id string) (bool, error) 
 	if err := rows.Close(); err != nil {
 		return false, fmt.Errorf("close sessions for delete: %w", err)
 	}
-	for _, hash := range matches {
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE token_hash = ?`, hash); err != nil {
-			return false, fmt.Errorf("delete session by id: %w", err)
-		}
+	if !matched {
+		return false, nil
 	}
-	return len(matches) > 0, nil
+	if _, err := deleteSessionsForUsername(ctx, tx, username); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("delete session by id: %w", err)
+	}
+	return true, nil
 }
 
-// PurgeExpiredSessions deletes sessions that expired at or before now and
-// returns how many were removed.
+// PurgeExpiredSessions deletes sessions past their expiry or past the hard
+// lifetime bound and returns how many were removed.
 func (s *Store) PurgeExpiredSessions(ctx context.Context, now time.Time) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE expires_at <= ?`, now.UTC().Format(timeLayout))
+	cutoff := now.Add(-MaxSessionLifetime).UTC().Format(timeLayout)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE expires_at <= ? OR created_at <= ?`,
+		now.UTC().Format(timeLayout), cutoff)
 	if err != nil {
 		return 0, fmt.Errorf("purge sessions: %w", err)
 	}

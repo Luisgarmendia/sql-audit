@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sqlaudit/control-plane/internal/auth"
 )
 
 func mfaTestHash(code string) string {
@@ -152,30 +154,76 @@ func TestMFARecoveryHashSingleUse(t *testing.T) {
 	if err := st.CreateMFAEnrollment(ctx, key, "alice", secret, []string{"h1", "h2", "h3"}, now); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := st.ConsumeMFARecoveryHash(ctx, "alice", "h1"); err != nil || ok {
+	if ok, err := st.ConsumeMFARecoveryHash(ctx, key, "alice", "h1"); err != nil || ok {
 		t.Fatalf("consume while pending = %v, %v; want false", ok, err)
 	}
 	if ok, err := st.ConfirmMFAEnrollment(ctx, "alice", now, 10); err != nil || !ok {
 		t.Fatalf("confirm = %v, %v", ok, err)
 	}
-	if ok, err := st.ConsumeMFARecoveryHash(ctx, "ALICE", "h2"); err != nil || !ok {
+	if ok, err := st.ConsumeMFARecoveryHash(ctx, key, "ALICE", "h2"); err != nil || !ok {
 		t.Fatalf("consume h2 = %v, %v; want true", ok, err)
 	}
 	got, _, err := st.GetMFAEnrollment(ctx, key, "alice")
 	if err != nil || len(got.RecoveryHashes) != 2 || got.RecoveryHashes[0] != "h1" || got.RecoveryHashes[1] != "h3" {
 		t.Fatalf("after consume = %+v, err %v", got.RecoveryHashes, err)
 	}
-	if ok, err := st.ConsumeMFARecoveryHash(ctx, "alice", "h2"); err != nil || ok {
+	if ok, err := st.ConsumeMFARecoveryHash(ctx, key, "alice", "h2"); err != nil || ok {
 		t.Fatalf("second consume h2 = %v, %v; want false", ok, err)
 	}
-	if ok, err := st.ConsumeMFARecoveryHash(ctx, "alice", "missing"); err != nil || ok {
+	if ok, err := st.ConsumeMFARecoveryHash(ctx, key, "alice", "missing"); err != nil || ok {
 		t.Fatalf("consume missing = %v, %v; want false", ok, err)
 	}
-	if ok, err := st.ConsumeMFARecoveryHash(ctx, "nobody", "h1"); err != nil || ok {
+	if ok, err := st.ConsumeMFARecoveryHash(ctx, key, "nobody", "h1"); err != nil || ok {
 		t.Fatalf("consume unknown user = %v, %v; want false", ok, err)
 	}
 	var n int
 	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mfa_enrollments WHERE username = 'alice'`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("rejected consumes changed rows: %d, %v", n, err)
+	}
+}
+
+func TestLegacyRecoveryCodeVerifiesOnceThenUpgrades(t *testing.T) {
+	st, ctx := openTest(t), context.Background()
+	key := bytes.Repeat([]byte{8}, 32)
+	now := time.Date(2026, 5, 1, 9, 0, 0, 0, time.UTC)
+	secret := "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+	const code1, code2 = "A1B2C3D4E5", "0F1E2D3C4B"
+	legacy := func(code string) string {
+		sum := sha256.Sum256([]byte(code))
+		return hex.EncodeToString(sum[:])
+	}
+	hashes := []string{legacy(code1), legacy(code2)}
+	if err := st.CreateMFAEnrollment(ctx, key, "alice", secret, hashes, now); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.ConfirmMFAEnrollment(ctx, "alice", now, 10); err != nil || !ok {
+		t.Fatalf("confirm = %v, %v", ok, err)
+	}
+	matched, ok := auth.MatchRecoveryHash(key, hashes, code1)
+	if !ok || matched != hashes[0] {
+		t.Fatalf("legacy match = %q, %v; want %q, true", matched, ok, hashes[0])
+	}
+	if ok, err := st.ConsumeMFARecoveryHash(ctx, key, "alice", matched); err != nil || !ok {
+		t.Fatalf("consume legacy = %v, %v; want true", ok, err)
+	}
+	if ok, err := st.ConsumeMFARecoveryHash(ctx, key, "alice", matched); err != nil || ok {
+		t.Fatalf("reuse consumed legacy hash = %v, %v; want false", ok, err)
+	}
+	got, _, err := st.GetMFAEnrollment(ctx, key, "alice")
+	if err != nil || len(got.RecoveryHashes) != 1 {
+		t.Fatalf("after legacy consume = %+v, err %v", got, err)
+	}
+	if auth.IsLegacyRecoveryHash(got.RecoveryHashes[0]) {
+		t.Fatalf("remaining hash %q was not upgraded to the keyed format", got.RecoveryHashes[0])
+	}
+	matched2, ok := auth.MatchRecoveryHash(key, got.RecoveryHashes, code2)
+	if !ok || matched2 != got.RecoveryHashes[0] {
+		t.Fatalf("upgraded remaining legacy code match = %q, %v; want %q, true", matched2, ok, got.RecoveryHashes[0])
+	}
+	if ok, err := st.ConsumeMFARecoveryHash(ctx, key, "alice", matched2); err != nil || !ok {
+		t.Fatalf("consume upgraded legacy = %v, %v; want true", ok, err)
+	}
+	if got, _, _ := st.GetMFAEnrollment(ctx, key, "alice"); len(got.RecoveryHashes) != 0 {
+		t.Fatalf("recovery hashes left = %+v, want empty", got.RecoveryHashes)
 	}
 }

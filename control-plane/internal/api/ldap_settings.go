@@ -16,7 +16,7 @@ import (
 
 const (
 	defaultLDAPURL       = "ldaps://dc.example.com:636"
-	maxSessionHours      = 24 * 30
+	maxSessionHours      = 168
 	errLDAPStoreMissing  = "directory settings storage is not available"
 	errLDAPNotConfigured = "directory is not configured"
 
@@ -213,7 +213,7 @@ func validateLDAP(ctx context.Context, c store.LDAPSettings) string {
 		return "ca_pem must contain a PEM certificate"
 	}
 	if c.SessionHours < 1 || c.SessionHours > maxSessionHours {
-		return "session_hours must be between 1 and 720"
+		return "session_hours must be between 1 and 168"
 	}
 	if c.Enabled {
 		if c.BaseDN == "" {
