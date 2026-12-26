@@ -14,6 +14,7 @@ use anyhow::{bail, Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::time::Duration;
 
 /// Runs `program args`, failing with its output unless it exits 0.
 pub fn run_checked(program: &str, args: &[String]) -> Result<String> {
@@ -145,6 +146,69 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
         .enable_all()
         .build()
         .context("starting the async runtime")
+}
+
+/// How long an installed service must stay running after start before the
+/// installer accepts it (S4). A failure during it triggers the existing rollback.
+pub(crate) const STABLE_HOLD: Duration = Duration::from_secs(4);
+
+/// Timing of the installer's service start check: how long to wait for the
+/// first running observation, how often to poll, and how long it must keep
+/// running afterwards.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StartTiming {
+    pub timeout: Duration,
+    pub poll: Duration,
+    pub hold: Duration,
+}
+
+/// Why [`wait_until_stable`] did not accept the service.
+#[derive(Debug)]
+pub(crate) enum StabilityFailure {
+    /// The service never reported running within the timeout.
+    Timeout,
+    /// It reported running and then stopped during the hold window.
+    Stopped,
+    /// Reading its state failed.
+    Probe(anyhow::Error),
+}
+
+/// Waits for the service to report running within `timeout`, then requires it to
+/// keep reporting running for `hold`, polling every `poll`. `now` and `sleep` are
+/// injected so the sustained check is deterministic in unit tests.
+pub(crate) fn wait_until_stable(
+    timing: StartTiming,
+    mut running: impl FnMut() -> Result<bool>,
+    mut now: impl FnMut() -> Duration,
+    mut sleep: impl FnMut(Duration),
+) -> std::result::Result<(), StabilityFailure> {
+    let start = now();
+    loop {
+        match running() {
+            Ok(true) => break,
+            Ok(false) => {}
+            Err(error) => return Err(StabilityFailure::Probe(error)),
+        }
+        if now().saturating_sub(start) >= timing.timeout {
+            return Err(StabilityFailure::Timeout);
+        }
+        sleep(timing.poll);
+    }
+    if timing.hold.is_zero() {
+        return Ok(());
+    }
+    let running_since = now();
+    loop {
+        sleep(timing.poll);
+        match running() {
+            Ok(true) => {}
+            Ok(false) => return Err(StabilityFailure::Stopped),
+            Err(error) => return Err(StabilityFailure::Probe(error)),
+        }
+        if now().saturating_sub(running_since) >= timing.hold {
+            return Ok(());
+        }
+    }
 }
 
 /// Directories the service of one instance may live in: the requested one, the
@@ -1388,6 +1452,86 @@ mod tests {
             assert!(parse_uninstall_args(&s(bad)).is_err());
             assert!(parse_status_args(&s(bad)).is_err());
         }
+    }
+
+    #[test]
+    fn installer_requires_the_service_to_stay_running_for_the_hold_window() {
+        use std::cell::Cell;
+        let timing = StartTiming {
+            timeout: Duration::from_secs(5),
+            poll: Duration::from_millis(500),
+            hold: Duration::from_secs(4),
+        };
+        let now = Cell::new(Duration::ZERO);
+        let polls = Cell::new(0);
+        let outcome = wait_until_stable(
+            timing,
+            || {
+                polls.set(polls.get() + 1);
+                Ok(true)
+            },
+            || now.get(),
+            |step| now.set(now.get() + step),
+        );
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(now.get(), timing.hold);
+        assert_eq!(polls.get(), 1 + 8);
+    }
+
+    #[test]
+    fn installer_rejects_a_service_that_stops_during_the_hold_window() {
+        use std::cell::Cell;
+        let timing = StartTiming {
+            timeout: Duration::from_secs(5),
+            poll: Duration::from_millis(500),
+            hold: Duration::from_secs(4),
+        };
+        let now = Cell::new(Duration::ZERO);
+        let polls = Cell::new(0);
+        let outcome = wait_until_stable(
+            timing,
+            || {
+                let n = polls.get();
+                polls.set(n + 1);
+                // Running at start and 0.5s, stopped at 1s.
+                Ok(n < 2)
+            },
+            || now.get(),
+            |step| now.set(now.get() + step),
+        );
+        assert!(
+            matches!(outcome, Err(StabilityFailure::Stopped)),
+            "{outcome:?}"
+        );
+        assert_eq!(now.get(), Duration::from_secs(1));
+        assert_eq!(polls.get(), 3);
+    }
+
+    #[test]
+    fn installer_times_out_when_the_service_never_reaches_running() {
+        use std::cell::Cell;
+        let timing = StartTiming {
+            timeout: Duration::from_secs(1),
+            poll: Duration::from_millis(250),
+            hold: Duration::from_secs(4),
+        };
+        let now = Cell::new(Duration::ZERO);
+        let polls = Cell::new(0);
+        let outcome = wait_until_stable(
+            timing,
+            || {
+                polls.set(polls.get() + 1);
+                Ok(false)
+            },
+            || now.get(),
+            |step| now.set(now.get() + step),
+        );
+        assert!(
+            matches!(outcome, Err(StabilityFailure::Timeout)),
+            "{outcome:?}"
+        );
+        assert_eq!(now.get(), timing.timeout);
+        assert_eq!(polls.get(), 5);
     }
 
     #[test]

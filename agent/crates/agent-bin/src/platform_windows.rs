@@ -1,7 +1,7 @@
 //! Windows side of install/uninstall/status: SCM, Add/Remove Programs, ACLs.
 
 use crate::command;
-use crate::install::run_checked;
+use crate::install::{run_checked, wait_until_stable, StabilityFailure, StartTiming, STABLE_HOLD};
 use crate::plan::{self, Naming, RegValue};
 use crate::recovery::{self, FailureAction, FailureSettings, OwnService};
 use crate::winacl;
@@ -28,6 +28,11 @@ const ERROR_SERVICE_NOT_ACTIVE: i32 = 1062;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(500);
+const START_TIMING: StartTiming = StartTiming {
+    timeout: WAIT,
+    poll: POLL,
+    hold: STABLE_HOLD,
+};
 
 /// Current state of the service, for `status` and the install summary.
 pub struct ServiceInfo {
@@ -190,15 +195,51 @@ pub fn stop_service(naming: &Naming) -> Result<bool> {
     Ok(true)
 }
 
-/// Starts a registered service and waits until it is Running.
+/// Starts a registered service, waits until it is Running and requires it to
+/// stay Running for the sustained hold window.
 pub fn start_service(naming: &Naming) -> Result<()> {
     let svc = open(naming, ServiceAccess::QUERY_STATUS | ServiceAccess::START)?
         .context("the service is not registered")?;
     svc.start::<&str>(&[]).context("starting the service")?;
-    if !wait_for(&svc, ServiceState::Running)? {
-        bail!("the service did not reach Running");
+    wait_until_running(&svc, None)
+}
+
+/// Maps the shared sustained-running check to the Windows service state.
+fn check_running(
+    timing: StartTiming,
+    log: Option<&Path>,
+    running: impl FnMut() -> Result<bool>,
+    now: impl FnMut() -> Duration,
+    sleep: impl FnMut(Duration),
+) -> Result<()> {
+    let hint = log.map_or_else(String::new, |path| format!("; see {}", path.display()));
+    match wait_until_stable(timing, running, now, sleep) {
+        Ok(()) => Ok(()),
+        Err(StabilityFailure::Timeout) => bail!("the service did not reach Running{hint}"),
+        Err(StabilityFailure::Stopped) => bail!(
+            "the service did not stay Running for {} seconds after starting{hint}",
+            STABLE_HOLD.as_secs()
+        ),
+        Err(StabilityFailure::Probe(error)) => Err(error),
     }
-    Ok(())
+}
+
+/// Waits for `svc` to reach Running and stay there for [`STABLE_HOLD`].
+fn wait_until_running(svc: &Service, log: Option<&Path>) -> Result<()> {
+    let start = Instant::now();
+    check_running(
+        START_TIMING,
+        log,
+        || {
+            Ok(svc
+                .query_status()
+                .context("querying the service")?
+                .current_state
+                == ServiceState::Running)
+        },
+        || start.elapsed(),
+        std::thread::sleep,
+    )
 }
 
 /// Stops and deletes the service when it exists. Returns whether one was removed.
@@ -351,12 +392,7 @@ pub fn register_and_start(naming: &Naming, dir: &Path) -> Result<()> {
     register_uninstall_entry(naming, &dir_str)?;
 
     svc.start::<&str>(&[]).context("starting the service")?;
-    if !wait_for(&svc, ServiceState::Running)? {
-        bail!(
-            "the service did not reach Running; see {}",
-            dir.join("logs").join("agent.log").display()
-        );
-    }
+    wait_until_running(&svc, Some(&dir.join("logs").join("agent.log")))?;
     Ok(())
 }
 
@@ -554,4 +590,98 @@ pub fn existing_binary_path(naming: &Naming) -> Result<Option<String>> {
         .query_config()
         .context("reading the service configuration")?;
     Ok(Some(config.executable_path.to_string_lossy().into_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn local_timing() -> StartTiming {
+        StartTiming {
+            timeout: Duration::from_secs(5),
+            poll: Duration::from_millis(500),
+            hold: STABLE_HOLD,
+        }
+    }
+
+    #[test]
+    fn start_check_requires_running_to_hold_for_the_window() {
+        let now = Cell::new(Duration::ZERO);
+        let polls = Cell::new(0);
+        let outcome = check_running(
+            local_timing(),
+            None,
+            || {
+                polls.set(polls.get() + 1);
+                Ok(true)
+            },
+            || now.get(),
+            |step| now.set(now.get() + step),
+        );
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(now.get(), STABLE_HOLD);
+        assert_eq!(polls.get(), 1 + 8);
+    }
+
+    #[test]
+    fn a_service_that_stops_during_the_hold_fails_with_its_log_hint() {
+        let now = Cell::new(Duration::ZERO);
+        let polls = Cell::new(0);
+        let outcome = check_running(
+            local_timing(),
+            Some(Path::new(r"C:\agent\logs\agent.log")),
+            || {
+                let n = polls.get();
+                polls.set(n + 1);
+                Ok(n < 2)
+            },
+            || now.get(),
+            |step| now.set(now.get() + step),
+        );
+        let error = outcome.expect_err("stopped during hold").to_string();
+        assert!(
+            error.contains("did not stay Running for 4 seconds after starting"),
+            "{error}"
+        );
+        assert!(error.contains(r"C:\agent\logs\agent.log"), "{error}");
+    }
+
+    #[test]
+    fn a_service_that_never_reaches_running_times_out() {
+        let now = Cell::new(Duration::ZERO);
+        let timing = StartTiming {
+            timeout: Duration::from_secs(1),
+            poll: Duration::from_millis(250),
+            hold: STABLE_HOLD,
+        };
+        let outcome = check_running(
+            timing,
+            Some(Path::new(r"C:\agent\logs\agent.log")),
+            || Ok(false),
+            || now.get(),
+            |step| now.set(now.get() + step),
+        );
+        let error = outcome.expect_err("never running").to_string();
+        assert!(
+            error.contains("did not reach Running; see C:\\agent\\logs\\agent.log"),
+            "{error}"
+        );
+        assert_eq!(now.get(), timing.timeout);
+    }
+
+    #[test]
+    fn a_state_query_error_is_propagated() {
+        let outcome = check_running(
+            local_timing(),
+            None,
+            || anyhow::bail!("querying the service"),
+            || Duration::ZERO,
+            |_| {},
+        );
+        assert_eq!(
+            outcome.expect_err("probe error").to_string(),
+            "querying the service"
+        );
+    }
 }

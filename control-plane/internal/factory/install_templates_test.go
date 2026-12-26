@@ -135,6 +135,64 @@ func TestWindowsInstallNeverDowngrades(t *testing.T) {
 	}
 }
 
+func TestInstallersRequireTheServiceToStayRunning(t *testing.T) {
+	sh, ps, _ := scriptsFor(t, "inst-01")
+	for name, c := range map[string]struct{ script, want string }{
+		"install-systemd.sh":  {sh, "stopped within $holds seconds of starting"},
+		"install-windows.ps1": {ps, "stopped within $($i + 1) seconds of starting"},
+	} {
+		if !strings.Contains(c.script, c.want) {
+			t.Errorf("%s missing hold check %q", name, c.want)
+		}
+	}
+	before(t, sh, `systemctl is-active --quiet "$SERVICE_NAME.service"`, "DONE=1")
+	before(t, sh, "stopped within $holds seconds of starting", "DONE=1")
+	before(t, ps, "sc.exe start $ServiceName", "stopped within $($i + 1) seconds of starting")
+	before(t, ps, "stopped within $($i + 1) seconds of starting", "catch {")
+}
+
+func TestSystemdInstallRequiresTheUnitToStayActive(t *testing.T) {
+	sh, _, _ := scriptsFor(t, "inst-01")
+
+	// Success: the first active is followed through the whole hold window.
+	h := newSHHarness(t)
+	if err, log := h.run(sh); err != nil {
+		t.Fatalf("install failed: %v", err)
+	} else if got := strings.Count(log, "is-active --quiet sqlaudit-agent-inst-01.service"); got != 5 {
+		t.Fatalf("expected 1 start check + 4 hold checks, got %d:\n%s", got, log)
+	}
+
+	// A unit that is active once and then stops during the hold rolls back.
+	h = newSHHarness(t)
+	h.seedLegacy("INSTANCE_ID=inst-01\n", true)
+	h.write(filepath.Join(h.root, "bin", "systemctl"), `#!/bin/sh
+echo "systemctl $*" >> "$STUB_LOG"
+case "$1" in
+  is-active)
+    n=$(cat "$COUNTER" 2>/dev/null || echo 0)
+    n=$((n + 1))
+    echo "$n" > "$COUNTER"
+    [ "$n" -le 2 ] || exit 3
+    ;;
+esac
+exit 0
+`)
+	counter := filepath.Join(h.root, "is-active.count")
+	err, log := h.run(sh, "COUNTER="+slash(counter))
+	if err == nil {
+		t.Fatal("install must fail when the unit stops during the hold window")
+	}
+	if !h.exists(filepath.Join(h.etc, "sqlaudit-agent.service")) ||
+		h.exists(filepath.Join(h.etc, "sqlaudit-agent-inst-01.service")) ||
+		h.exists(h.newDir) ||
+		h.read(filepath.Join(h.legacy, "audit-buffer.dat")) != "legacy-buffer" {
+		t.Fatal("a hold failure did not restore the legacy service and remove the partial install")
+	}
+	if idx(t, log, "stop sqlaudit-agent.service") > idx(t, log, "start sqlaudit-agent.service") {
+		t.Fatalf("legacy not restarted after the hold failure:\n%s", log)
+	}
+}
+
 func TestSystemdInstallRunsCommandInstallAndSurvivesItsFailure(t *testing.T) {
 	sh, _, _ := scriptsFor(t, "inst-01")
 	for _, exit := range []string{"0", "1"} {
@@ -194,6 +252,13 @@ function Get-Service {
     [CmdletBinding()] param([string]$Name)
     if ($PSBoundParameters.ContainsKey('ErrorAction')) {
         if (($env:FACTORY_STUB_EXISTING -split ',') -contains $Name) { [pscustomobject]@{ Status = 'Stopped' } }
+    } elseif ($env:FACTORY_STUB_STOP_AFTER) {
+        $seen = 0
+        if (Test-Path -LiteralPath $env:FACTORY_STUB_COUNTER) { $seen = [int](Get-Content -LiteralPath $env:FACTORY_STUB_COUNTER) }
+        $seen++
+        Set-Content -LiteralPath $env:FACTORY_STUB_COUNTER -Value $seen
+        if ($seen -ge [int]$env:FACTORY_STUB_STOP_AFTER) { [pscustomobject]@{ Status = 'Stopped' } }
+        else { [pscustomobject]@{ Status = $env:FACTORY_STUB_STATUS } }
     } else {
         [pscustomobject]@{ Status = $env:FACTORY_STUB_STATUS }
     }
@@ -234,13 +299,14 @@ func TestWindowsInstallServiceCalls(t *testing.T) {
 	}
 	for _, shell := range []string{"powershell.exe", "pwsh.exe"} {
 		for _, c := range []struct {
-			name, existing, status, fail string
-			legacy, failed               bool
+			name, existing, status, fail, stopAfter string
+			legacy, failed                          bool
 		}{
 			{name: "fresh install", status: "Running"},
 			{name: "re-run repairs an existing service", existing: svc, status: "Running"},
 			{name: "start fails", status: "Running", fail: "start", failed: true},
 			{name: "never Running restores legacy", existing: legacy, status: "Stopped", legacy: true, failed: true},
+			{name: "stops during the hold restores legacy", existing: legacy, status: "Running", stopAfter: "3", legacy: true, failed: true},
 		} {
 			t.Run(shell+" "+c.name, func(t *testing.T) {
 				path, err := exec.LookPath(shell)
@@ -273,7 +339,8 @@ func TestWindowsInstallServiceCalls(t *testing.T) {
 				cmd := exec.Command(path, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
 					"-File", filepath.Join(root, "run.ps1"))
 				cmd.Env = append(os.Environ(), "FACTORY_STUB_LOG="+log, "FACTORY_STUB_EXISTING="+c.existing,
-					"FACTORY_STUB_STATUS="+c.status, "FACTORY_STUB_FAIL="+c.fail)
+					"FACTORY_STUB_STATUS="+c.status, "FACTORY_STUB_FAIL="+c.fail,
+					"FACTORY_STUB_STOP_AFTER="+c.stopAfter, "FACTORY_STUB_COUNTER="+filepath.Join(root, "get-service.count"))
 				out, err := cmd.CombinedOutput()
 				if (err != nil) != c.failed {
 					t.Fatalf("failed=%v want %v: %s", err != nil, c.failed, out)

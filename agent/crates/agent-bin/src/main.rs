@@ -290,6 +290,15 @@ pub fn run_foreground(args: Vec<String>) -> Result<ExitCode> {
     let mut startup = pipeline.then(|| runner::startup(&data_dir, &guard));
     if let Some(startup) = startup.as_mut() {
         if let Some(exit) = startup.take_exit() {
+            // Tracing is initialized after the early rollback: emit its notice to
+            // stderr, which the foreground and journal capture.
+            let written = {
+                let mut stderr = std::io::stderr().lock();
+                startup.write_early_notice(&mut stderr)
+            };
+            if let Err(error) = written {
+                eprintln!("warning: could not write the startup rollback notice: {error}");
+            }
             return exit.map(|()| ExitCode::SUCCESS);
         }
     }

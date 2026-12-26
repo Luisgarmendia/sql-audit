@@ -26,6 +26,37 @@ pub(crate) struct Startup {
     applier: Option<Arc<SelfApplier>>,
     exit: Option<Result<()>>,
     notice: Option<RollbackNotice>,
+    early: Option<EarlyNotice>,
+}
+
+/// Lines of a verified startup rollback. Logging is initialized later, so the
+/// caller writes them to its early sink (stderr or the service log file) before
+/// returning the exit.
+pub(crate) struct EarlyNotice {
+    lines: Vec<String>,
+}
+
+impl EarlyNotice {
+    fn verified(attempts: u64, swapped: &Result<(), ApplyError>) -> Self {
+        let mut lines = vec![format!(
+            "ERROR agent update did not start cleanly; rolling back (attempts={attempts})"
+        )];
+        match swapped {
+            Ok(()) => lines.push(
+                "ERROR previous agent version restored; the restart guard verified that service recovery will start the agent again"
+                    .to_string(),
+            ),
+            Err(error) => lines.push(format!("ERROR agent update rollback failed: {error}")),
+        }
+        Self { lines }
+    }
+
+    pub(crate) fn write_to(&self, writer: &mut impl std::io::Write) -> std::io::Result<()> {
+        for line in &self.lines {
+            writeln!(writer, "{line}")?;
+        }
+        writer.flush()
+    }
 }
 
 struct RollbackNotice {
@@ -50,6 +81,16 @@ impl Startup {
     pub(crate) fn log_notice(&self) {
         if let Some(notice) = &self.notice {
             notice.log();
+        }
+    }
+
+    pub(crate) fn write_early_notice(
+        &self,
+        writer: &mut impl std::io::Write,
+    ) -> std::io::Result<()> {
+        match &self.early {
+            Some(notice) => notice.write_to(writer),
+            None => Ok(()),
         }
     }
 
@@ -96,16 +137,21 @@ pub(crate) fn startup(data_dir: &Path, guard: &RestartGuard) -> Startup {
             applier: None,
             exit: None,
             notice: None,
+            early: None,
         };
     };
     if let StartupAction::Rollback { attempts } = applier.on_start() {
         let outcome = rollback_outcome(guard, || applier.rollback());
         return match outcome {
-            RollbackOutcome::Verified(swapped) => Startup {
-                applier: Some(applier),
-                exit: Some(rolled_back(swapped)),
-                notice: None,
-            },
+            RollbackOutcome::Verified(swapped) => {
+                let early = EarlyNotice::verified(attempts, &swapped);
+                Startup {
+                    applier: Some(applier),
+                    exit: Some(rolled_back(swapped)),
+                    notice: None,
+                    early: Some(early),
+                }
+            }
             RollbackOutcome::Blocked { swapped, blocker } => Startup {
                 applier: Some(applier),
                 exit: None,
@@ -114,6 +160,7 @@ pub(crate) fn startup(data_dir: &Path, guard: &RestartGuard) -> Startup {
                     swapped,
                     blocker,
                 }),
+                early: None,
             },
         };
     }
@@ -121,6 +168,7 @@ pub(crate) fn startup(data_dir: &Path, guard: &RestartGuard) -> Startup {
         applier: Some(applier),
         exit: None,
         notice: None,
+        early: None,
     }
 }
 
@@ -702,6 +750,34 @@ mod tests {
             rollback_outcome(&blocked, failed),
             RollbackOutcome::Blocked { .. }
         ));
+    }
+
+    #[test]
+    fn a_verified_startup_rollback_logs_the_guard_verified_restore() {
+        let mut out = Vec::new();
+        EarlyNotice::verified(4, &Ok(()))
+            .write_to(&mut out)
+            .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("previous agent version restored; the restart guard verified"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("nothing is verified to start the agent again"),
+            "{text}"
+        );
+
+        let mut out = Vec::new();
+        EarlyNotice::verified(4, &Err(ApplyError::Swap("locked".into())))
+            .write_to(&mut out)
+            .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("agent update rollback failed: locked"),
+            "{text}"
+        );
+        assert!(!text.contains("restart guard verified"), "{text}");
     }
 
     #[test]

@@ -68,9 +68,11 @@ fn only_restarts(actions: &[FailureAction]) -> bool {
 }
 
 /// Adds the recovery settings that are missing and returns what was changed:
-/// restart actions when none are configured, and the non-crash flag only when
-/// every action is a restart. Anything else is an administrator's choice, and
-/// arming the flag would run it on every ordered exit.
+/// restart actions only for an older install that never configured any (empty
+/// actions and no non-crash flag), and the non-crash flag only when every
+/// action is a restart. Empty actions with the flag are a deliberate operator
+/// choice and stay untouched; other choices are left alone too, and arming the
+/// flag would run them on every ordered exit.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn repair_windows(service: &dyn OwnService) -> Vec<&'static str> {
     let Ok(settings) = service.settings() else {
@@ -89,6 +91,10 @@ pub fn repair_windows(service: &dyn OwnService) -> Vec<&'static str> {
         ),
     };
     if settings.actions.is_empty() {
+        if settings.non_crash_flag {
+            // Empty actions with the flag is a deliberate operator choice.
+            return changes;
+        }
         let created = service.set_restart_actions();
         let failed = created.is_err();
         apply("restart actions", created);

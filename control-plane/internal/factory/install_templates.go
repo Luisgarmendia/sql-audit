@@ -222,6 +222,16 @@ until systemctl is-active --quiet "$SERVICE_NAME.service"; do
     fi
     sleep 1
 done
+# A first active is not enough: require the unit to stay active for a few seconds.
+holds=0
+while [ "$holds" -lt 4 ]; do
+    sleep 1
+    holds=$((holds + 1))
+    if ! systemctl is-active --quiet "$SERVICE_NAME.service"; then
+        echo "$SERVICE_NAME stopped within $holds seconds of starting" >&2
+        exit 1
+    fi
+done
 DONE=1
 
 # The new service runs: only now is the legacy service and its old files removed.
@@ -472,6 +482,13 @@ try {
         Start-Sleep -Seconds 1
     }
     if ((Get-Service -Name $ServiceName).Status -ne 'Running') { throw "service $ServiceName did not reach Running" }
+    # A first Running is not enough: require the service to stay Running for a few seconds.
+    for ($i = 0; $i -lt 4; $i++) {
+        Start-Sleep -Seconds 1
+        if ((Get-Service -Name $ServiceName).Status -ne 'Running') {
+            throw "service $ServiceName stopped within $($i + 1) seconds of starting"
+        }
+    }
 }
 catch {
     # Undo the partial install and bring the legacy service back.

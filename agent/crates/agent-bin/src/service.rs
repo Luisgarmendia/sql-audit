@@ -149,6 +149,7 @@ mod windows {
             .parent()
             .map(std::path::Path::to_path_buf)
             .unwrap_or_default();
+        let log_path = log_path(&args, &exe_dir);
         let data_dir =
             crate::config::early_data_dir(&args, |key| std::env::var(key).ok(), Some(&exe_dir));
         let _lock = crate::platform::acquire_instance_lock(&data_dir)?;
@@ -161,10 +162,16 @@ mod windows {
         let guard = crate::platform::service_guard(name);
         let mut startup = runner::startup(&data_dir, &guard);
         if let Some(exit) = startup.take_exit() {
+            // Tracing is initialized below: write the verified rollback notice to
+            // the same service log before exiting.
+            let written = SizeCappedLog::open(&log_path, MAX_LOG_BYTES)
+                .and_then(|mut log| startup.write_early_notice(&mut log));
+            if let Err(error) = written {
+                eprintln!("warning: could not write the startup rollback notice: {error}");
+            }
             return exit;
         }
 
-        let log_path = log_path(&args, &exe_dir);
         let log = SizeCappedLog::open(&log_path, MAX_LOG_BYTES).context("opening the log file")?;
         let logs = log_path
             .parent()

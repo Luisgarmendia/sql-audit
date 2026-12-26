@@ -123,6 +123,30 @@ fn systemd_restarts_only_its_own_unit_with_restart_always_or_on_failure() {
 }
 
 #[test]
+fn repair_respects_a_deliberately_empty_action_list() {
+    // The operator emptied the actions: the non-crash flag stays true, so this
+    // is not an older install with nothing configured.
+    let svc = fake(true, &[]);
+    assert!(repair_windows(&svc).is_empty());
+    let after = svc.settings.borrow();
+    assert!(after.non_crash_flag);
+    assert!(
+        after.actions.is_empty(),
+        "deliberate empty actions were replaced"
+    );
+    drop(after);
+    assert_eq!(check_windows(&svc), NOT_CONFIGURED);
+
+    // Never configured (older install): empty actions and no flag: repair sets both.
+    let svc = fake(false, &[]);
+    assert_eq!(
+        repair_windows(&svc),
+        ["restart actions", "non-crash failure flag"]
+    );
+    assert_eq!(check_windows(&svc), Ok(()));
+}
+
+#[test]
 fn repair_never_changes_an_administrators_choice_nor_arms_it() {
     for actions in [
         &[Other, Other, Other][..],

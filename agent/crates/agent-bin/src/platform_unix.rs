@@ -1,7 +1,7 @@
 //! Linux (systemd) side of install/uninstall/status.
 
 use crate::command;
-use crate::install::run_checked;
+use crate::install::{run_checked, wait_until_stable, StabilityFailure, StartTiming, STABLE_HOLD};
 use crate::plan::{self, Naming};
 use crate::recovery;
 use agent_core::pb::RestartBlocker;
@@ -16,6 +16,12 @@ use std::time::{Duration, Instant};
 
 const UNIT_DIR: &str = "/etc/systemd/system";
 const WAIT: Duration = Duration::from_secs(15);
+const POLL: Duration = Duration::from_millis(500);
+const START_TIMING: StartTiming = StartTiming {
+    timeout: WAIT,
+    poll: POLL,
+    hold: STABLE_HOLD,
+};
 
 /// Current state of the service, for `status` and the install summary.
 pub struct ServiceInfo {
@@ -229,9 +235,42 @@ pub fn stop_service(naming: &Naming) -> Result<bool> {
     Ok(true)
 }
 
-/// Starts an installed unit.
+/// Maps the shared sustained-running check to the systemd active state.
+fn check_active(
+    unit: &str,
+    timing: StartTiming,
+    active: impl FnMut() -> Result<bool>,
+    now: impl FnMut() -> Duration,
+    sleep: impl FnMut(Duration),
+) -> Result<()> {
+    let hint = format!("; see `journalctl -u {unit}`");
+    match wait_until_stable(timing, active, now, sleep) {
+        Ok(()) => Ok(()),
+        Err(StabilityFailure::Timeout) => bail!("the service did not become active{hint}"),
+        Err(StabilityFailure::Stopped) => bail!(
+            "the service did not stay active for {} seconds after starting{hint}",
+            STABLE_HOLD.as_secs()
+        ),
+        Err(StabilityFailure::Probe(error)) => Err(error),
+    }
+}
+
+/// Waits for the unit to become active and stay active for [`STABLE_HOLD`].
+fn wait_until_active(naming: &Naming) -> Result<()> {
+    let start = Instant::now();
+    check_active(
+        &naming.unit,
+        START_TIMING,
+        || service_state(naming).map(|state| state.running),
+        || start.elapsed(),
+        std::thread::sleep,
+    )
+}
+
+/// Starts an installed unit and requires it to stay active for the hold window.
 pub fn start_service(naming: &Naming) -> Result<()> {
-    systemctl(&["start", naming.unit.as_str()]).map(|_| ())
+    systemctl(&["start", naming.unit.as_str()])?;
+    wait_until_active(naming)
 }
 
 /// Creates the `sqlaudit` group and user when missing (same account as the factory script).
@@ -287,19 +326,7 @@ pub fn register_and_start(naming: &Naming, dir: &Path) -> Result<()> {
     systemctl(&["daemon-reload"])?;
     systemctl(&["enable", naming.unit.as_str()])?;
     systemctl(&["restart", naming.unit.as_str()])?;
-    let start = Instant::now();
-    loop {
-        if service_state(naming)?.running {
-            return Ok(());
-        }
-        if start.elapsed() > WAIT {
-            bail!(
-                "the service did not become active; see `journalctl -u {}`",
-                naming.unit
-            );
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
+    wait_until_active(naming)
 }
 
 /// Removes the unit file (absent is fine).
@@ -422,6 +449,80 @@ pub fn existing_binary_path(naming: &Naming) -> Result<Option<String>> {
 
 #[cfg(test)]
 mod tests {
+    use super::{check_active, StartTiming, STABLE_HOLD};
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    #[test]
+    fn active_check_requires_the_unit_to_stay_active_for_the_hold_window() {
+        let timing = StartTiming {
+            timeout: Duration::from_secs(15),
+            poll: Duration::from_millis(500),
+            hold: STABLE_HOLD,
+        };
+        let now = Cell::new(Duration::ZERO);
+        let calls = Cell::new(0);
+        let outcome = check_active(
+            "sqlaudit-agent-a.service",
+            timing,
+            || {
+                calls.set(calls.get() + 1);
+                Ok(true)
+            },
+            || now.get(),
+            |step| now.set(now.get() + step),
+        );
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(now.get(), STABLE_HOLD);
+        assert_eq!(calls.get(), 1 + 8);
+
+        let now = Cell::new(Duration::ZERO);
+        let calls = Cell::new(0);
+        let outcome = check_active(
+            "sqlaudit-agent-a.service",
+            timing,
+            || {
+                let n = calls.get();
+                calls.set(n + 1);
+                Ok(n < 2)
+            },
+            || now.get(),
+            |step| now.set(now.get() + step),
+        );
+        let error = outcome.expect_err("stops during hold").to_string();
+        assert!(
+            error.contains("did not stay active for 4 seconds after starting"),
+            "{error}"
+        );
+        assert!(
+            error.contains("journalctl -u sqlaudit-agent-a.service"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn active_check_times_out_when_the_unit_never_becomes_active() {
+        let timing = StartTiming {
+            timeout: Duration::from_secs(1),
+            poll: Duration::from_millis(250),
+            hold: STABLE_HOLD,
+        };
+        let now = Cell::new(Duration::ZERO);
+        let outcome = check_active(
+            "sqlaudit-agent-a.service",
+            timing,
+            || Ok(false),
+            || now.get(),
+            |step| now.set(now.get() + step),
+        );
+        let error = outcome.expect_err("never active").to_string();
+        assert!(
+            error.contains("did not become active; see `journalctl -u sqlaudit-agent-a.service`"),
+            "{error}"
+        );
+        assert_eq!(now.get(), timing.timeout);
+    }
+
     #[cfg(target_os = "linux")]
     mod linux_lock {
         use super::super::{acquire_instance_lock, instance_lock};

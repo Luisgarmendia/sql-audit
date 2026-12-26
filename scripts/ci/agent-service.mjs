@@ -404,7 +404,15 @@ async function crashingUpdateRollsBack() {
     });
     assert(run(path.join(svc.dir, exe('agent-bin')), ['--version']).trim() === OLD, 'the old binary is not back');
     assert(svc.pid() > 0 && svc.pid() !== pid, 'the service process did not change');
-    assert(svc.log(100000).includes('did not start cleanly'), 'the new version never reached its startup rollback');
+    const log = svc.log(100000);
+    assert(
+      log.includes('previous agent version restored; the restart guard verified'),
+      'the verified startup rollback was not logged',
+    );
+    assert(
+      !log.includes('nothing is verified to start the agent again'),
+      'the startup rollback logged a blocked restart guard',
+    );
   } finally {
     fs.copyFileSync(oldAgent, served);
   }
