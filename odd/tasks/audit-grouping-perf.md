@@ -23,3 +23,5 @@
 ## Log
 - L1 Live report S1; root cause S2; scope S3-S6 and tasks T1-T4.
 - L2 T3 web 2ccfa2c + bundle 5a1d36c (509 web tests); T2 desktop dc990cc (lib 400/bin 404); T1 backend latest commit (bounded scanCap, migration 0049 indexes, scan_capped top-level grouped response; go test ./... + vet green). Docs/notes/bump pending.
+
+- L3 v0.1.69 published: commits 2ccfa2c + 5a1d36c (web notice + bundle), dc990cc (desktop timeout/scan_capped), dcef8be (backend bounded scan + migration 0049), 84c021d (tracking), 8b1c8e6/e206894/1fded8c (notes/bump/docs); ci-linux green on 1fded8c; tag v0.1.69; Release success 14m26s; gh release v0.1.69 9 assets verified.
