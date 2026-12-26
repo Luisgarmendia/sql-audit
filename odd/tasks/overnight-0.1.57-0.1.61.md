@@ -30,7 +30,7 @@ Work autonomously through five consecutive releases and publish each one on GitH
 
 ## Tasks
 - T1 v0.1.57: agent robustness — DONE & PUBLISHED v0.1.57 (commits 5410364, 8b945da, 463b8d3, fec6fb9, 37435be; ci-linux 51892223018 green incl. Linux lock/tests; release run 51892465193 success; gh release v0.1.57 9 assets 2026-12-26T08:40Z approx; it was 2026-12-26 UTC).
-- T2 v0.1.58: observability (reading mode AuditHealth + structured blocker in consoles), publish.
+- T2 v0.1.58: observability — DONE & PUBLISHED v0.1.58 (6a94f4c feat, 445b1fc notes, 2a1cc34 bump, 4f79e14 docs; ci-linux 51895710505 green; Release 51895949570 success; gh release v0.1.58 9 assets).
 - T3 v0.1.59: coverage/performance (persistent prune + clock-safe, case-fold index, idle CPU), publish.
 - T4 v0.1.60: advisory triage, publish.
 - T5 v0.1.61: scheduled backups + retention (server + web + desktop ES/EN + docs), publish.
