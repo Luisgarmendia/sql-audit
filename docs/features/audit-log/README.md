@@ -54,12 +54,19 @@ Who uses it:
 - **Other console views**, which link into a filtered audit log: alarms to
   their rule's events (`openRuleEvents`, `web/src/App.svelte:509`) and the
   dashboard to its charts (`dashboardFilterAudit`, `web/src/App.svelte:706`).
-- **Integrity and reconciliation panel** (`IntegrityPanel.svelte`,
-  `web/src/lib/integrity.js`): opened from the `Integridad` button on an
-  Agents row, it compares delivered vs stored events per audit file and lists
-  the integrity seals, with JSON export, verification and (admin only)
-  on-demand sealing. Viewers keep the read-only actions. See
+- **Integrity and reconciliation view** (`IntegrityPanel.svelte`,
+  `web/src/lib/integrity.js`, `?view=integrity`;
+  `desktop/src/app/integrity_view.rs`): a dedicated view in both consoles, also
+  opened from the `Integridad` button on an Agents row or an integrity attention
+  item; it compares delivered vs stored events per audit file and lists the
+  integrity seals, with JSON export, verification and (admin only) on-demand
+  sealing. Viewers keep the read-only actions. See
   [agent audit health](../agents/README.md#web-console).
+- **Signed evidence download**: both consoles offer the signed evidence ZIP
+  (`GET /api/evidence`) from the audit log with the current filters (desktop
+  **Evidencia firmada**, shortcut `v`) and from an incident's detail with the
+  incident package. See
+  [Signed evidence packages](../../operations/evidence-package.md#export).
 - **Timeline view**: the navigation entry "Línea de tiempo" (`view=timeline`)
   searches one account/principal and/or client IP across instances with a
   1h/24h/7d/30d/all range (`GET /api/timeline`), groups the chronological rows

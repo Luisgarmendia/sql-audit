@@ -75,7 +75,7 @@ runs and the limits it guarantees.
 - [SQL Server on Linux](operations/sql-server-on-linux.md) - how the agent detects a Linux SQL Server host, builds POSIX audit paths and handles permissions and free disk.
 - [Remote agent actions](operations/remote-agent-actions.md) - restart an agent or request an inventory read from the console, with service-manager checks, order states and manual fallbacks.
 - [Audit integrity](operations/audit-integrity.md) - sealing, verification, off-site seal export, reconciliation and coverage/degraded-exclusion readings.
-- [Signed evidence packages and scheduled reports](operations/evidence-package.md) - signed evidence ZIP export and offline verification, verification-key publication, scheduled reports and maintenance windows.
+- [Signed evidence packages and scheduled reports](operations/evidence-package.md) - signed evidence ZIP export and offline verification, verification-key publication, scheduled reports and maintenance windows in the web and desktop consoles.
 - [Configuration](operations/config.md) - every configuration input grouped by the program that reads it (`controld` flags and environment variables, `agent.conf` keys, desktop console and web UI settings), each with its reading code and default.
 - [Error surfaces](operations/errors.md) - where the platform produces errors and what it emits there: HTTP API, control-plane startup and migrations, agent runtime and logs, service control.
 - [Update troubleshooting](operations/update-troubleshooting.md) - manual fixes for host and agent updates: the agent update loop, a partial host upgrade, a stale agent target, an agent that does not stage, and a host that does not see a new release.
@@ -109,7 +109,7 @@ wire entities), `flows.md` and `states.md` (lifecycles).
 
 ### Audit log
 
-- [Audit log](features/audit-log/README.md) - the read side of the audit trail: listing, search, filters, pagination, event detail and per-instance or per-database drill-down.
+- [Audit log](features/audit-log/README.md) - the read side of the audit trail: listing, search, filters, pagination, event detail, per-instance or per-database drill-down, and signed evidence ZIP download.
 - [Audit log - data model](features/audit-log/data.md) - `audit_events`, the read models built on it, and `exclusion_rules`.
 - [Audit log - flows](features/audit-log/flows.md) - query with filters and pagination, event detail, drill-down, and how exclusion rules change what is stored or shown.
 
@@ -134,15 +134,15 @@ wire entities), `flows.md` and `states.md` (lifecycles).
 
 ### Agents
 
-- [Agent audit health](features/agents/README.md) - SQL Server audit coverage health, configuration drift, health notifications, baseline snapshot, reconciliation and integrity seals, including the desktop Integridad view.
+- [Agent audit health](features/agents/README.md) - SQL Server audit coverage health, configuration drift, health notifications, baseline snapshot, reconciliation and integrity seals, including the web and desktop Integridad views.
 
 ### Reports
 
-- [Management reports](features/reports/README.md) - per-principal, per-instance, risk and trends reports, saved decisions, CSV/PDF export, scheduled reports and the Informes views in web and desktop.
+- [Management reports](features/reports/README.md) - per-principal, per-instance, risk and trends reports, saved decisions, CSV/PDF export, scheduled reports managed from Reports, and the Informes views in web and desktop.
 
 ### Dashboard and attention
 
-- [Dashboard and attention](features/dashboard-attention/README.md) - dashboard panels and filters, the additive `attention` object and «Requiere atención» band, widgets and the desktop Integridad view.
+- [Dashboard and attention](features/dashboard-attention/README.md) - dashboard panels and filters, the additive `attention` object and «Requiere atención» band, widgets and the web and desktop Integridad views.
 
 ### Instances and certificates
 

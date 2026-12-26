@@ -65,7 +65,8 @@ it renewed, and an admin can revoke it.
   (`GET /api/instances/{id}/agent-bundle`) or a self-contained per-OS
   installer (`GET /api/instances/{id}/agent-installer`)
   (`control-plane/internal/factory/prepare.go:PrepareAgent`,
-  `control-plane/internal/factory/installer.go:PrepareInstaller`).
+  `control-plane/internal/factory/installer.go:PrepareInstaller`). Both
+  consoles offer the bundle and installer downloads.
 - **Generates** T-SQL for SQL Server audit setup, permissions, verification
   and rollback (`GET /api/instances/{id}/scripts[/{name}]` →
   `factory.GenerateScript`, `control-plane/internal/factory/scripts.go`).

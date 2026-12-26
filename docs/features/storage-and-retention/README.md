@@ -212,8 +212,9 @@ under the data directory included in backups and must be writable by the
 `controld` service account. Notification attempts for scheduled reports use
 `source = report` in `notification_deliveries` (migration
 `0042_evidence_reports_maintenance.sql`). The admin screens for evidence,
-scheduled reports and maintenance windows are in the web console; desktop is
-out of scope for those admin screens in this version.
+scheduled reports and maintenance windows are in both the web and desktop
+consoles: signed evidence packages download from the audit log or incident
+detail, scheduled reports from Reports, and maintenance windows from Alarms.
 
 ## Cold archive
 

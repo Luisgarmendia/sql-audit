@@ -182,6 +182,14 @@ Settings (`desktop/src/api.rs`):
 | `--token`, `SQLAUDIT_TOKEN`, `--token-file`, `SQLAUDIT_TOKEN_FILE` | `controld-data/admin.token`, then platform install paths | admin bearer token (`resolve_token`) |
 | `--ca-cert`, `SQLAUDIT_CA_CERT` | unset | extra CA bundle for an HTTPS API whose certificate is not system-trusted (`resolve_ca_cert`) |
 
+Feature parity between the web and desktop consoles covers, among others,
+maintenance windows in Alarms, scheduled reports in Reports, signed evidence
+download from the audit log and incident detail, and Integrity as a dedicated
+view. The desktop console also has the Ctrl/Cmd+K command palette, downloads the
+manual agent bundle beside the installer, and opens the local log folder or file
+from Ajustes (**Abrir carpeta de logs** / **Abrir el log**), a local-only
+capability with no browser equivalent.
+
 ## Agent configuration for local use
 
 The agent reads `agent.conf`, a `KEY=VALUE` file

@@ -54,7 +54,9 @@ Figure — Alarms: rule evaluation over stored events, the incident lifecycle an
   (`control-plane/internal/store/incident_events.go`; endpoints in [HTTP API](../../api/http.md)).
   Batch/RPC_COMPLETED rows are hidden from ordinary incident views; a `rows_over`
   (massread) incident lists the access events linked to its batches instead of
-  the batch rows and its `event_count` follows that view.
+  the batch rows and its `event_count` follows that view. The incident detail in
+  both consoles also downloads its signed evidence ZIP
+  (`GET /api/evidence?incident_id=<id>`).
 - An incident records who acknowledged and resolved it and when (the session
   display name, `token de administrador` for the admin token, `sistema` for the
   engine's auto-resolve) and carries team notes of up to 2000 characters added
@@ -194,8 +196,9 @@ it on every send (`NewLiveEmailNotifier`, `control-plane/internal/rules/notify.g
 
 ## Maintenance windows
 
-The Alarms view includes a "Ventanas de mantenimiento" section (viewer read-only;
-admin create, edit and delete through `GET/POST/PUT/DELETE /api/maintenance-windows`).
+The Alarms view includes a **Ventanas de mantenimiento** section in both the web
+and desktop consoles (desktop **Mantenimiento** pane; viewer read-only, admin
+create, edit and delete through `GET/POST/PUT/DELETE /api/maintenance-windows`).
 Each window has an optional instance (empty means all instances), `starts_at` and
 `ends_at` edited as local times in the platform time zone and sent as RFC3339 UTC,
 and an optional note; the server requires `ends_at > starts_at` and the UI mirrors

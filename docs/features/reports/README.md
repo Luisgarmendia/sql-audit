@@ -27,9 +27,8 @@ The "Informes" feature turns the audit trail into per-user and per-instance
 management views, prepared risk queries, day/hour trends with a previous-period
 comparison, saved decisions on a report subject, and CSV/PDF export. This
 document covers the control-plane API and the **Informes** views in the web
-console and the desktop console. The scheduled reports admin screen is in the
-web console (since 0.1.52); the desktop console has no scheduled-reports screen
-in this version.
+console and the desktop console. Scheduled reports are managed from **Informes**
+in both consoles (web since 0.1.52; desktop **Programados** tab).
 
 ![Scheduled reports and maintenance windows](../../images/scheduled-reports-maintenance.svg)
 
@@ -176,9 +175,9 @@ period; one failing schedule never stops the loop. See
 [HTTP API § Scheduled reports](../../api/http.md#scheduled-reports) and the
 [evidence runbook](../../operations/evidence-package.md#scheduled-reports-and-maintenance-windows).
 
-The scheduled reports admin screen is in the web console; the desktop app has
-no scheduled-reports screen in this version. The HTTP API remains available for
-automation and other clients.
+The scheduled reports admin screen is in both consoles: **Informes** in the web
+console and the **Programados** tab in desktop **Informes**. The HTTP API remains
+available for automation and other clients.
 
 ## Performance and indexes
 

@@ -26,9 +26,10 @@ the control plane in the web and desktop clients. Both read
 `GET /api/dashboard`; its response fields, range predicates and errors are
 documented in [HTTP API § Overview and dashboard](../../api/http.md#overview-and-dashboard).
 Since v0.1.53 the response carries an additive `attention` object that drives
-the «Requiere atención» band and its integrity, delivery and baseline widgets;
-since v0.1.54 the desktop console also has an **Integridad** view reached from
-those findings.
+the «Requiere atención» band and its integrity, delivery and baseline widgets.
+Both consoles expose Integrity as a dedicated view (**Integridad** in the desktop
+sidebar since v0.1.54; **Integridad** / **Integrity** as `?view=integrity` after
+Reports in the web console), reached from those findings.
 
 ![Dashboard attention band and desktop Integridad view](../../images/dashboard-integrity-ui.svg)
 
@@ -162,8 +163,8 @@ information only. Navigation:
 
 - **Agent findings** — open Agentes filtered to the item's instance (or Agentes
   without a filter if the item has none).
-- **Integrity findings** — open `IntegrityPanel` for that instance; if the panel
-  is unavailable or the item has no instance, fall back to Agentes.
+- **Integrity findings** — open the **Integridad** view with the item's instance
+  preselected (or its first known instance when the item has none).
 - **Failed deliveries** — open Ajustes, which contains the notification
   channels and delivery history sections.
 - **Active maintenance windows** — a separate «Mantenimiento activo» list whose
@@ -201,8 +202,8 @@ dashboard:
   switch views).
 
 Non-actionable rows (baseline changes) remain visible but are not selectable;
-active maintenance notices are non-actionable because the desktop console has
-no maintenance-window screen. Actionable rows also respond to a click.
+active maintenance notices are non-actionable (maintenance windows are managed
+from Alarms → **Mantenimiento**). Actionable rows also respond to a click.
 
 Desktop destinations:
 
@@ -211,13 +212,14 @@ Desktop destinations:
   preselected (since v0.1.54).
 - **Failed deliveries** — Ajustes, where the notification channels and
   delivery history sections live.
-- **Baseline changes and active maintenance** — information only; there is no
-  baseline or maintenance destination in the desktop console.
+- **Baseline changes and active maintenance** — information only; maintenance
+  windows are managed from Alarms → **Mantenimiento** (see
+  [Maintenance windows](../alarms/README.md#maintenance-windows)).
 
 ## Desktop Integridad view
 
-Since v0.1.54 the desktop sidebar has an **Integridad** entry that replicates the
-web integrity panel:
+Since v0.1.54 the desktop sidebar has an **Integridad** entry at parity with the
+web **Integridad** view:
 
 - **Instance picker.** Lists registered instances (and agent instances) and
   falls back to the first known instance; attention integrity items open the
@@ -233,25 +235,30 @@ web integrity panel:
 - **Sellar ahora.** Administrator-only (`POST /api/integrity/seal` with
   `{"instance_id":"<id>"}`); it seals all pending closed hours of the selected
   instance, which can take a while with long history. Viewers see it disabled
-  with the administrator hint and can still list seals, verify and read
+  with the administrator hint and can still list seals, verify, export and read
   reconciliation. Use the API with explicit `from`/`to` for a specific range.
-- **Keys and refresh.** `i` opens the instance picker, `s` seals, `v` verifies,
-  `r` refreshes, `j`/`k` select seal rows and `F2` changes the theme; read
-  errors show a retry action.
-- **JSON export is not in the desktop view.** Use the web **Integridad** panel
-  or `GET /api/integrity/seals?instance_id=<id>&format=json`; offline evidence
-  and archive verification remain available through the `controld` CLI
-  (`verify-evidence`, `verify-archive`).
+- **Keys and refresh.** `i` opens the instance picker, `s` seals, `e` exports
+  JSON, `v` verifies, `r` refreshes, `j`/`k` select seal rows and `F2` changes
+  the theme; read errors show a retry action.
+- **Exportar JSON.** Downloads `GET /api/integrity/seals?instance_id=<id>&format=json`
+  and asks for a save location when available; offline evidence and archive
+  verification remain available through the `controld` CLI (`verify-evidence`,
+  `verify-archive`).
 
-## Web IntegrityPanel
+## Web Integrity view
 
-The web **Integridad** panel opens from the `Integridad` button on an Agents row
-or from an integrity attention item. It loads the reconciliation and seals
-endpoints for the instance and offers **Reconciliación**, **Sellos**, `Verificar`
-(same range rule as the desktop view), `Exportar JSON` and `Sellar ahora`
-(admin only, disabled for viewers). Read failures show a retry action; sealing,
-export and verification errors appear next to their controls; strings are
-available in Spanish and English. Full API shapes are in
+The web **Integridad** view is a first-class navigation item (`?view=integrity`,
+after Reports), also opened from the `Integridad` button on an Agents row or from
+an integrity attention item with the instance preselected. It has an instance
+selector, the selected instance's missing seal hours from the dashboard
+`attention` data, a seals summary, a refresh button and the `i` (instance), `s`
+(seal), `v` (verify) and `r` (refresh) shortcuts. It hosts `IntegrityPanel.svelte`,
+which loads the reconciliation and seals endpoints for the instance and offers
+**Reconciliación**, **Sellos**, `Verificar` (same range rule as the desktop
+view), `Exportar JSON` and `Sellar ahora` (admin only, disabled for viewers).
+Read failures show a retry action; sealing, export and verification errors appear
+next to their controls; strings are available in Spanish and English. Full API
+shapes are in
 [HTTP API § Integrity and reconciliation](../../api/http.md#integrity-and-reconciliation).
 
 ## Related documents

@@ -77,19 +77,19 @@ open hour is never sealed. Invalid input is 400. Success returns
 seal a known closed range after maintenance or before exporting, including
 earlier missing hours before any later seal exists.
 
-From the desktop console, open **Integridad** in the sidebar, choose the instance
-and use **Sellar ahora** to seal its pending closed hours (`POST /api/integrity/seal`
-with `{"instance_id":"<id>"}`). The action requires an administrator role; the
-button is disabled with the administrator hint for viewers, who can still list
-seals, verify and read reconciliation. The web **Integridad** panel offers the
-same action and also exports the seal JSON. The API above remains available for
-scripts and explicit `from`/`to` ranges.
+From either console, open **Integridad** (desktop sidebar; web `?view=integrity`,
+after Reports), choose the instance and use **Sellar ahora** to seal its pending
+closed hours (`POST /api/integrity/seal` with `{"instance_id":"<id>"}`). The
+action requires an administrator role; the button is disabled with the
+administrator hint for viewers, who can still list seals, verify, export and read
+reconciliation. The API above remains available for scripts and explicit
+`from`/`to` ranges.
 
 ## Verifying seals
 
-Verify from the desktop console **Integridad** view or the web **Integridad**
-panel (both verify the instance's listed seal range, or the last 24 hours when
-there are no seals), or from the API as a viewer:
+Verify from the **Integridad** view in either console (both verify the
+instance's listed seal range, or the last 24 hours when there are no seals), or
+from the API as a viewer:
 
 `GET /api/integrity/verify?instance_id=<id>&from=<RFC3339>&to=<RFC3339>`
 
@@ -124,7 +124,9 @@ Download seals as JSON as a viewer:
 `format` defaults to and accepts only `json`; `format=json` returns an
 attachment named for the instance. Each item contains `id`, `instance_id`,
 `period_start`, `period_end`, `event_count`, `prev_hash`, `hash` and
-`created_at`. Store the downloaded file outside the control-plane host (a
+`created_at`. Both consoles offer **Exportar JSON** for the selected instance
+(`GET /api/integrity/seals?instance_id=<id>&format=json`). Store the downloaded
+file outside the control-plane host (a
 separate backup/WORM location or offline vault), for example weekly and after
 major maintenance, keeping copies across rotations. Never rely on a copy on the
 same server: an attacker who can rewrite the database could also rewrite its

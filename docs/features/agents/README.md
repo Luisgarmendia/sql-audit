@@ -203,9 +203,13 @@ for degraded exclusions; without a message the descriptor title alone is shown. 
 remains listed in the agent details and the most severe one is used by the
 dashboard card and badge, so a new reason never hides another.
 
-`AgentsTable.svelte` offers an `Integridad` button per instance that opens
-`IntegrityPanel.svelte` (wired from `web/src/App.svelte`). The panel loads
-`GET /api/integrity/reconciliation?instance_id=` and
+In the web console, Integrity is a dedicated **Integridad** view
+(`?view=integrity`, after Reports). It has an instance selector, the selected
+instance's missing seal hours from the dashboard `attention` data, a seals
+summary, a refresh button and the `i` (instance), `s` (seal), `v` (verify) and
+`r` (refresh) shortcuts; the `Integridad` button on an Agents row and integrity
+attention items open it with the instance preselected. `IntegrityPanel.svelte`
+inside the view loads `GET /api/integrity/reconciliation?instance_id=` and
 `GET /api/integrity/seals?instance_id=`:
 
 - **Reconciliación:** summary (`archivos`, `entregadas`, `guardadas`, `ok`)
@@ -271,10 +275,10 @@ changed (`hash_mismatch`), removed or added (`event_count_mismatch`) events and
 chain breaks (`prev_hash_mismatch`).
 
 The desktop console adds an **Integridad** view (0.1.54) with an instance picker,
-the seal list, reconciliation, **Verificar**, and **Sellar ahora** for
-administrators; integrity items in the dashboard «Requiere atención» band open
-this view with the instance preselected. It does not export seal JSON; use the
-web **Integridad** panel or the API for that. See
+the seal list, missing seal hours and seals summary, reconciliation, **Verificar**,
+**Sellar ahora** for administrators and **Exportar JSON** (`e`); integrity items
+in the dashboard «Requiere atención» band open this view with the instance
+preselected. Both consoles expose the same Integrity view capabilities; see
 [Audit integrity](../../operations/audit-integrity.md).
 
 **Operating procedure:** see [Audit integrity](../../operations/audit-integrity.md)

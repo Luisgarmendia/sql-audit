@@ -120,7 +120,9 @@ signature check.
   event coverage; health notices are unaffected. See
   [HTTP API § Maintenance windows](../api/http.md#maintenance-windows).
 
-The admin screens for these features are in the web console; the desktop app is
-out of scope for these admin screens in this version (the HTTP API is available,
-and evidence packages can be verified offline with the `controld verify-evidence`
-CLI).
+The admin screens for these features are in both the web and desktop consoles:
+scheduled reports are managed from Reports (desktop **Programados** tab),
+maintenance windows from Alarms (desktop **Mantenimiento** pane), and signed
+evidence packages download from the audit log or an incident's detail. The HTTP
+API remains available for automation, and evidence packages can be verified
+offline with the `controld verify-evidence` CLI.
