@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 const {
+  withGroupedMode,
   buildAuditEventsPath,
   childrenOf,
   childCount,
@@ -41,6 +42,16 @@ test("audit events path keeps the archive base and explicit grouped false", () =
   assert.equal(out.pathname, "/api/archive/consult/s1/events");
   assert.equal(out.searchParams.get("grouped"), "0");
   assert.equal(out.searchParams.get("statement_q"), "alter");
+});
+
+test("withGroupedMode preserves relative paths, encoding and hashes", () => {
+  assert.equal(withGroupedMode("/api/events?q=a%20b&grouped=0#audit", true), "/api/events?q=a+b&grouped=1#audit");
+  assert.equal(withGroupedMode("events?x=1#frag", false), "events?x=1&grouped=0#frag");
+  assert.equal(withGroupedMode("/api/events#audit"), "/api/events?grouped=1#audit");
+  assert.equal(withGroupedMode("/api/events", false), "/api/events?grouped=0");
+  assert.equal(withGroupedMode("/api/events?a=1&a=2#h", true), "/api/events?a=1&a=2&grouped=1#h");
+  assert.equal(withGroupedMode("/api/events?q=%C3%B1&x=a%26b#h", true), "/api/events?q=%C3%B1&x=a%26b&grouped=1#h");
+  assert.equal(withGroupedMode("/api/events?grouped=0&grouped=1#h", true), "/api/events?grouped=1#h");
 });
 
 test("group children helpers read counts and bound children", () => {

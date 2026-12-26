@@ -6,11 +6,21 @@ import { buildEventsPath } from "./eventsQuery.js";
 const GROUPED_PARAM = "grouped";
 
 // withGroupedMode adds the explicit grouped mode to an events URL. The API
-// keeps grouped=0/flat when absent, so both modes are sent explicitly.
+// keeps grouped=0/flat when absent, so both modes are sent explicitly. The
+// path is split manually so relative paths and hashes are preserved without
+// introducing a base URL literal.
 export function withGroupedMode(path, grouped = true) {
-  const url = new URL(path, "http://local");
-  url.searchParams.set(GROUPED_PARAM, grouped === false ? "0" : "1");
-  return url.pathname + url.search;
+  const value = grouped === false ? "0" : "1";
+  const input = typeof path === "string" ? path : "";
+  const hashAt = input.indexOf("#");
+  const hash = hashAt >= 0 ? input.slice(hashAt) : "";
+  const withoutHash = hashAt >= 0 ? input.slice(0, hashAt) : input;
+  const queryAt = withoutHash.indexOf("?");
+  const base = queryAt >= 0 ? withoutHash.slice(0, queryAt) : withoutHash;
+  const query = queryAt >= 0 ? withoutHash.slice(queryAt + 1) : "";
+  const params = new URLSearchParams(query);
+  params.set(GROUPED_PARAM, value);
+  return base + "?" + params.toString() + hash;
 }
 
 // buildAuditEventsPath builds the audit log URL with the same filters, range
