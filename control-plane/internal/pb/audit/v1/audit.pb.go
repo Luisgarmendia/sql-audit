@@ -2116,7 +2116,12 @@ type AuditHealth struct {
 	// busiest first then newest; files with 0 rows are omitted.
 	FileProgress []*FileProgress `protobuf:"bytes,17,rep,name=file_progress,json=fileProgress,proto3" json:"file_progress,omitempty"`
 	// How the path is being read right now; unspecified when unknown.
-	ReadingMode   ReadingMode `protobuf:"varint,18,opt,name=reading_mode,json=readingMode,proto3,enum=audit.v1.ReadingMode" json:"reading_mode,omitempty"`
+	ReadingMode ReadingMode `protobuf:"varint,18,opt,name=reading_mode,json=readingMode,proto3,enum=audit.v1.ReadingMode" json:"reading_mode,omitempty"`
+	// Informational reading notices (unreadable audit records, not-read path,
+	// other non-error notices), separated from last_error_code and
+	// last_error_message which are reserved for real read errors; empty when
+	// there are none.
+	Notice        *string `protobuf:"bytes,19,opt,name=notice,proto3,oneof" json:"notice,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2275,6 +2280,13 @@ func (x *AuditHealth) GetReadingMode() ReadingMode {
 		return x.ReadingMode
 	}
 	return ReadingMode_READING_MODE_UNSPECIFIED
+}
+
+func (x *AuditHealth) GetNotice() string {
+	if x != nil && x.Notice != nil {
+		return *x.Notice
+	}
+	return ""
 }
 
 // FileProgress is the rows delivered from one audit file since the agent
@@ -2997,7 +3009,7 @@ const file_audit_v1_audit_proto_rawDesc = "" +
 	"\x11audit_action_name\x18\x01 \x01(\tR\x0fauditActionName\x12\x14\n" +
 	"\x05class\x18\x02 \x01(\tR\x05class\x12\x16\n" +
 	"\x06schema\x18\x03 \x01(\tR\x06schema\x12\x16\n" +
-	"\x06object\x18\x04 \x01(\tR\x06object\"\xaf\a\n" +
+	"\x06object\x18\x04 \x01(\tR\x06object\"\xd7\a\n" +
 	"\vAuditHealth\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x1d\n" +
 	"\n" +
@@ -3021,7 +3033,8 @@ const file_audit_v1_audit_proto_rawDesc = "" +
 	"\x12max_rollover_files\x18\x0f \x01(\rR\x10maxRolloverFiles\x12)\n" +
 	"\x10degraded_message\x18\x10 \x01(\tR\x0fdegradedMessage\x12;\n" +
 	"\rfile_progress\x18\x11 \x03(\v2\x16.audit.v1.FileProgressR\ffileProgress\x128\n" +
-	"\freading_mode\x18\x12 \x01(\x0e2\x15.audit.v1.ReadingModeR\vreadingModeB\n" +
+	"\freading_mode\x18\x12 \x01(\x0e2\x15.audit.v1.ReadingModeR\vreadingMode\x12\x1b\n" +
+	"\x06notice\x18\x13 \x01(\tH\bR\x06notice\x88\x01\x01B\n" +
 	"\n" +
 	"\b_enabledB\x0e\n" +
 	"\f_status_descB\x17\n" +
@@ -3030,7 +3043,8 @@ const file_audit_v1_audit_proto_rawDesc = "" +
 	"\x10_disk_free_bytesB\x13\n" +
 	"\x11_disk_total_bytesB\x12\n" +
 	"\x10_last_error_codeB\x15\n" +
-	"\x13_last_error_message\"R\n" +
+	"\x13_last_error_messageB\t\n" +
+	"\a_notice\"R\n" +
 	"\fFileProgress\x12\x1b\n" +
 	"\tfile_name\x18\x01 \x01(\tR\bfileName\x12%\n" +
 	"\x0erows_delivered\x18\x02 \x01(\x04R\rrowsDelivered\"\x98\x01\n" +

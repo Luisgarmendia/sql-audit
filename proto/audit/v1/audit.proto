@@ -354,6 +354,11 @@ message AuditHealth {
   repeated FileProgress file_progress = 17;
   // How the path is being read right now; unspecified when unknown.
   ReadingMode reading_mode = 18;
+  // Informational reading notices (unreadable audit records, not-read path,
+  // other non-error notices), separated from last_error_code and
+  // last_error_message which are reserved for real read errors; empty when
+  // there are none.
+  optional string notice = 19;
 }
 
 // FileProgress is the rows delivered from one audit file since the agent
