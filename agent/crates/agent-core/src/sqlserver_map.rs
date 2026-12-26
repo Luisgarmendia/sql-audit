@@ -1029,6 +1029,7 @@ mod tests {
         assert!(e.success);
         assert_eq!(e.session_id, "57");
         assert_eq!(e.received_at, None);
+        assert!(!e.recovered);
         let ts = e.occurred_at.unwrap();
         assert_eq!(ts.seconds, t().and_utc().timestamp());
         assert_eq!(ts.nanos, 123_456_700);

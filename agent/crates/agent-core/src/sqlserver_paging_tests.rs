@@ -1024,6 +1024,18 @@ impl Agent {
         self.run.state.path().join("c.cursor")
     }
 
+    /// Emulates the `.recover` marker at startup: positions are reset, the
+    /// sequence and server names kept, and the recovery pass turns on.
+    fn begin_recovery(&mut self) {
+        self.run.cursor = Cursor {
+            sequence: self.run.cursor.sequence,
+            server_names: std::mem::take(&mut self.run.cursor.server_names),
+            recovering: true,
+            ..Cursor::default()
+        };
+        self.tracker = Tracker::default();
+    }
+
     /// The agent's loop with its real files: read, stage, buffer, commit. The
     /// buffer is durable, so what reaches it reaches controld. Returns how many
     /// events the poll had.
@@ -1389,6 +1401,159 @@ async fn the_position_kept_before_is_adopted_without_repeats_or_loss() {
     agent.restart();
     agent.drain().await;
     agent.check("rolled back");
+}
+
+#[tokio::test]
+async fn recovery_marks_the_whole_pass_and_clears_only_after_draining() {
+    let mut agent = Agent::new(3);
+    agent.roll(1, 100);
+    agent.write(1, 8, true);
+    agent.roll(2, 200);
+    agent.write(2, 5, true);
+    agent.run.cursor = Cursor {
+        sequence: 10,
+        server_names: vec!["SRV".into()],
+        ..Cursor::default()
+    };
+    agent.begin_recovery();
+    assert!(agent.run.cursor.recovering);
+
+    let first = agent.poll(true).await.unwrap();
+    assert!(first > 0);
+    assert!(agent.run.events.iter().all(|e| e.recovered));
+    assert!(agent.run.cursor.recovering, "cleared while rows remained");
+
+    // No clock advance: recovery must not be postponed by quiet/idle backoff,
+    // and must not clear before every file is drained.
+    for _ in 0..100 {
+        let at = agent.run.events.len();
+        let n = agent.poll(true).await.unwrap();
+        assert!(agent.run.events[at..].iter().all(|e| e.recovered));
+        if !agent.run.cursor.recovering {
+            assert_eq!(n, 0);
+            assert_eq!(agent.run.events.len(), 13, "cleared before draining");
+            break;
+        }
+        assert!(n > 0 || agent.full, "stalled while recovery was active");
+    }
+    assert!(!agent.run.cursor.recovering, "recovery did not finish");
+    agent.check("recovery pass");
+
+    // Rows arriving after the pass are normal events.
+    agent.run.sim.clock += 60_000;
+    agent.write(1, 2, true);
+    let at = agent.run.events.len();
+    for _ in 0..3 {
+        let _ = agent.poll(true).await;
+    }
+    assert!(agent.run.events.len() > at);
+    assert!(agent.run.events[at..].iter().all(|e| !e.recovered));
+    agent.check("after recovery");
+}
+
+#[tokio::test]
+async fn recovery_ignores_idle_backoff_for_files_that_got_new_rows() {
+    let mut agent = Agent::new(2);
+    agent.roll(1, 100);
+    agent.write(1, 1, true);
+    agent.roll(2, 200);
+    agent.write(2, 5, true);
+    agent.run.cursor = Cursor {
+        server_names: vec!["SRV".into()],
+        ..Cursor::default()
+    };
+    agent.begin_recovery();
+    // The first file is read to its end and put off as idle while the second
+    // still has rows.
+    for _ in 0..2 {
+        let _ = agent.poll(true).await;
+    }
+    assert!(agent.run.cursor.recovering);
+    // The listing no longer moves while real-time rows land in the first file.
+    agent.run.sim.clock += 1_000;
+    agent.run.sim.fault = Fault::Stale;
+    agent.write(1, 1, true);
+    for _ in 0..100 {
+        let at = agent.run.events.len();
+        let _ = agent.poll(true).await;
+        assert!(agent.run.events[at..].iter().all(|e| e.recovered));
+        if !agent.run.cursor.recovering {
+            break;
+        }
+    }
+    assert!(!agent.run.cursor.recovering, "recovery did not complete");
+    assert_eq!(
+        agent.delivered(),
+        (0..7).collect::<Vec<u64>>(),
+        "a row added during recovery was deferred or lost"
+    );
+}
+
+#[tokio::test]
+async fn recovery_marks_files_and_rows_added_during_the_pass_until_it_drains() {
+    let mut agent = Agent::new(4);
+    agent.roll(1, 100);
+    agent.write(1, 5, true);
+    agent.run.cursor = Cursor {
+        server_names: vec!["SRV".into()],
+        ..Cursor::default()
+    };
+    agent.begin_recovery();
+    assert!(agent.poll(true).await.unwrap() > 0);
+    assert!(agent.run.cursor.recovering);
+    agent.roll(1, 200);
+    agent.write(1, 4, true);
+    for _ in 0..50 {
+        let at = agent.run.events.len();
+        let _ = agent.poll(true).await;
+        assert!(agent.run.events[at..].iter().all(|e| e.recovered));
+        if !agent.run.cursor.recovering {
+            break;
+        }
+    }
+    assert!(!agent.run.cursor.recovering, "recovery did not finish");
+    assert_eq!(agent.delivered(), (0..9).collect::<Vec<u64>>());
+    assert!(agent.run.events.iter().all(|e| e.recovered));
+}
+
+#[tokio::test]
+async fn a_crash_mid_recovery_resumes_and_finishes_with_recovered_events() {
+    let mut agent = Agent::new(2);
+    agent.roll(1, 100);
+    agent.write(1, 7, true);
+    agent.roll(2, 200);
+    agent.write(2, 6, true);
+    agent.run.cursor = Cursor {
+        sequence: 5,
+        server_names: vec!["SRV".into()],
+        ..Cursor::default()
+    };
+    agent.begin_recovery();
+    let state = agent.state();
+    agent.run.cursor.save(&state).unwrap();
+    let _ = agent.poll(true).await;
+    let _ = agent.poll(true).await;
+    assert!(agent.run.cursor.recovering, "pass finished too early");
+    let delivered_before = agent.run.events.len();
+    assert!(delivered_before > 0 && delivered_before < 13);
+    agent.run.cursor.save(&state).unwrap();
+
+    // Restart: only the cursor file survives.
+    agent.restart();
+    assert!(agent.run.cursor.recovering, "recovery flag lost on restart");
+    for _ in 0..100 {
+        let at = agent.run.events.len();
+        let _ = agent.poll(true).await;
+        assert!(agent.run.events[at..].iter().all(|e| e.recovered));
+        if !agent.run.cursor.recovering {
+            break;
+        }
+    }
+    assert!(!agent.run.cursor.recovering, "recovery did not finish");
+    assert_eq!(agent.delivered(), (0..13).collect::<Vec<u64>>());
+    assert!(agent.run.events.iter().all(|e| e.recovered));
+    agent.run.cursor.save(&state).unwrap();
+    assert!(!Cursor::load(&state).unwrap().recovering);
 }
 
 #[tokio::test]

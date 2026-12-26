@@ -435,14 +435,16 @@ impl Tracker {
     ) -> Result<Poll, String> {
         let page = self.whole.page(folder, cursor, batch).await?;
         let (next, events) = settle(cursor, &page, instance_id, categories);
-        Ok(Poll {
+        let mut poll = Poll {
             next,
             events,
             full: page.full,
             rows: page.rows.len(),
             whole_pattern: true,
             ..Poll::default()
-        })
+        };
+        finish_recovery(cursor, &mut poll);
+        Ok(poll)
     }
 
     async fn by_file(
@@ -455,6 +457,7 @@ impl Tracker {
         listing: Result<Listing, String>,
     ) -> Result<Poll, String> {
         let started = folder.now_ms();
+        let recovering = cursor.recovering;
         let mut poll = Poll {
             next: cursor.clone(),
             ..Poll::default()
@@ -554,7 +557,7 @@ impl Tracker {
                 for (file, state) in &mut files {
                     if state.stage != Stage::Unidentified
                         || state.missing.is_some()
-                        || waits(&self.slow, file, state.facts.as_ref(), started)
+                        || (!recovering && waits(&self.slow, file, state.facts.as_ref(), started))
                     {
                         continue;
                     }
@@ -606,8 +609,12 @@ impl Tracker {
             // alone: it is read again if it comes back.
             let due = |file: &str, state: &FileState| match state.stage {
                 _ if state.missing.is_some() && !named(file) => false,
+                // During recovery every existing file must be scanned, so quiet
+                // and idle waits do not postpone them until the pass drains.
                 Stage::Open => {
-                    if named(file) {
+                    if recovering {
+                        true
+                    } else if named(file) {
                         !(listed_facts.contains(file)
                             && named_waits(&self.idle, file, state.facts.as_ref(), started))
                     } else {
@@ -616,8 +623,9 @@ impl Tracker {
                     }
                 }
                 Stage::Closing => {
-                    started.saturating_sub(state.checked.unwrap_or(0)) >= QUIET_MS
-                        && !waits(&self.slow, file, state.facts.as_ref(), started)
+                    recovering
+                        || (started.saturating_sub(state.checked.unwrap_or(0)) >= QUIET_MS
+                            && !waits(&self.slow, file, state.facts.as_ref(), started))
                 }
                 _ => false,
             };
@@ -659,6 +667,7 @@ impl Tracker {
                     resume: state.resume.clone(),
                     done: state.done.clone(),
                     floor: state.floor.clone(),
+                    recovering: cursor.recovering,
                     ..Cursor::default()
                 };
                 folder.target(Some(&file));
@@ -735,7 +744,16 @@ impl Tracker {
         poll.next.resume = None;
         poll.next.done = Vec::new();
         poll.next.floor.clone_from(&poll.next.last);
+        finish_recovery(cursor, &mut poll);
         Ok(poll)
+    }
+}
+
+/// Ends the recovery pass once a complete poll found nothing left to emit: not
+/// full (more pages or files were not cut off), no read error and no events.
+fn finish_recovery(cursor: &Cursor, poll: &mut Poll) {
+    if cursor.recovering && !poll.full && poll.events.is_empty() && poll.error.is_none() {
+        poll.next.recovering = false;
     }
 }
 

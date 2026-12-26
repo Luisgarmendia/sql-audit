@@ -17,6 +17,9 @@ pub struct Cursor {
     /// The last row delivered.
     pub last: Option<Position>,
     pub sequence: u64,
+    /// A safe recovery pass (`<cursor>.recover`) is re-reading existing files.
+    /// Persisted until every existing audit file has been drained once.
+    pub recovering: bool,
     /// The block passed to `fn_get_audit_file`: it and everything before it was
     /// delivered. `None` reads every file.
     pub resume: Option<Block>,
@@ -203,6 +206,9 @@ struct Stored {
     #[serde(default = "legacy_row_seq")]
     row_seq: i64,
     sequence: u64,
+    /// Present only from agents that support the safe recovery marker.
+    #[serde(default)]
+    recovering: bool,
     /// Absent in the files of older agents.
     #[serde(default)]
     version: u32,
@@ -281,6 +287,7 @@ impl Cursor {
         Ok(Self {
             last,
             sequence: stored.sequence,
+            recovering: stored.recovering,
             resume: stored.resume,
             done: stored.done,
             floor,
@@ -308,6 +315,7 @@ impl Cursor {
             offset: self.last.as_ref().map_or(0, |p| p.offset),
             row_seq: self.last.as_ref().map_or(0, |p| p.row_seq),
             sequence: self.sequence,
+            recovering: self.recovering,
             version: VERSION,
             resume: self.resume.clone(),
             done: self.done.clone(),
@@ -590,5 +598,24 @@ mod tests {
         let path = dir.path().join("c.cursor");
         std::fs::write(&path, "not json").unwrap();
         assert!(Cursor::load(&path).is_err());
+    }
+
+    #[test]
+    fn old_cursor_without_recovering_loads_false_and_flag_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.cursor");
+        std::fs::write(
+            &path,
+            r#"{"event_time":"2024-03-01T01:02:03.123456700","file_name":"f","offset":8,"sequence":4}"#,
+        )
+        .unwrap();
+        assert!(!Cursor::load(&path).unwrap().recovering);
+        let recovering = Cursor {
+            sequence: 4,
+            recovering: true,
+            ..Cursor::default()
+        };
+        recovering.save(&path).unwrap();
+        assert!(Cursor::load(&path).unwrap().recovering);
     }
 }

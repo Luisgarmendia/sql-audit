@@ -354,7 +354,9 @@ pub(crate) fn settle(
                     "audit record not read in full; sent marked as unreadable"
                 );
             }
-            events.push(normalize(row, instance_id, next.sequence));
+            let mut event = normalize(row, instance_id, next.sequence);
+            event.recovered = cursor.recovering;
+            events.push(event);
         }
         if let Some(block) = placed {
             next.last = Some(Position {

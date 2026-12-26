@@ -696,9 +696,13 @@ impl SqlServerSource {
     /// Validates the connection settings and loads the persisted cursor. No connection yet.
     pub fn new(cfg: SqlServerConfig) -> Result<Self, SourceError> {
         let tds = cfg.connection.tds()?;
-        let needs_init = !cfg.state_path.exists();
+        let mut needs_init = !cfg.state_path.exists();
         let mut cursor = Cursor::load(&cfg.state_path)?;
+        let recover_marker = recover_if_asked(&cfg.state_path, &mut cursor)?;
         reread_if_asked(&cfg.state_path, &mut cursor)?;
+        if recover_marker {
+            needs_init = false;
+        }
         let (pending, damaged) = Staged::recover(&cfg.state_path, &cursor)?;
         let categories = SharedCategories::new(cfg.categories.clone());
         Ok(Self {
@@ -1861,6 +1865,7 @@ impl SqlServerSource {
         self.record_ignored(&poll.ignored);
         self.pattern_hint_logged = false;
         self.polls += 1;
+        let recovery_completed = self.cursor.recovering && !poll.next.recovering;
         let Poll {
             next,
             events,
@@ -1877,6 +1882,14 @@ impl SqlServerSource {
                     return Ok(self.failed(&error.to_string()).await);
                 }
                 self.cursor = next;
+            }
+            if recovery_completed {
+                tracing::info!(
+                    instance_id = %self.cfg.instance_id,
+                    cursor = %self.cursor.describe(),
+                    "recovery pass complete: every surviving audit file was drained and new rows \
+                     are normal events"
+                );
             }
             if let Some(error) = error {
                 // The other files had nothing: wait before retrying.
@@ -1961,6 +1974,40 @@ fn reread_if_asked(state_path: &std::path::Path, cursor: &mut Cursor) -> Result<
         .map_err(|e| SourceError::Read(format!("removing {}: {e}", marker.display())))?;
     tracing::warn!("reading every audit file again, as asked; rows already sent are sent again");
     Ok(())
+}
+
+/// An operator asks for a safe recovery pass by creating `<cursor file>.recover`.
+/// The position resets like `.reread`, but the recovery flag is persisted until
+/// every existing file is drained, and events emitted meanwhile are marked
+/// recovered. Re-read rows get new sequence numbers like `.reread`; the control
+/// plane deduplicates them by their source position.
+fn recover_if_asked(
+    state_path: &std::path::Path,
+    cursor: &mut Cursor,
+) -> Result<bool, SourceError> {
+    let mut marker = state_path.as_os_str().to_owned();
+    marker.push(".recover");
+    let marker = PathBuf::from(marker);
+    if !marker.exists() {
+        return Ok(false);
+    }
+    *cursor = Cursor {
+        sequence: cursor.sequence,
+        // A renamed server still owns the files it wrote before.
+        server_names: std::mem::take(&mut cursor.server_names),
+        recovering: true,
+        ..Cursor::default()
+    };
+    cursor.save(state_path)?;
+    // Its numbers are already marked as used in the cursor.
+    discard(state_path)?;
+    std::fs::remove_file(&marker)
+        .map_err(|e| SourceError::Read(format!("removing {}: {e}", marker.display())))?;
+    tracing::warn!(
+        "recovery pass started: re-reading the existing audit files for recovery; \
+         rows already stored will not be duplicated"
+    );
+    Ok(true)
 }
 
 /// Timeouts and dropped connections: retrying with a full scan would not help.
@@ -2286,6 +2333,127 @@ mod tests {
         assert_eq!(cursor, fresh);
         assert_eq!(Cursor::load(&path).unwrap(), fresh);
         assert!(!dir.path().join("c.cursor.reread").exists());
+    }
+
+    #[test]
+    fn recover_marker_resets_position_keeps_sequence_and_removes_the_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.cursor");
+        let cursor = Cursor {
+            last: Some(Position {
+                event_time: NaiveDate::from_ymd_opt(2024, 3, 1)
+                    .unwrap()
+                    .and_hms_opt(1, 2, 3)
+                    .unwrap(),
+                file_name: "f_1.sqlaudit".into(),
+                offset: 4096,
+                row_seq: 1,
+            }),
+            resume: Some(Block {
+                file: "f_1.sqlaudit".into(),
+                offset: 1,
+            }),
+            done: vec![7],
+            floor: Some(Position {
+                event_time: Default::default(),
+                file_name: "f_1.sqlaudit".into(),
+                offset: 1,
+                row_seq: 1,
+            }),
+            files: Some(std::collections::BTreeMap::from([(
+                "f_1.sqlaudit".to_string(),
+                Default::default(),
+            )])),
+            sequence: 41,
+            server_names: vec!["SRV".into()],
+            recovering: false,
+        };
+        cursor.save(&path).unwrap();
+        Staged {
+            next: cursor.clone(),
+            events: vec![AuditEvent {
+                id: "i-41".into(),
+                sequence_no: 41,
+                ..Default::default()
+            }],
+        }
+        .stage(&path, &cursor)
+        .unwrap();
+        std::fs::write(dir.path().join("s.cursor.recover"), "").unwrap();
+
+        let source = source(dir.path(), CONN).unwrap();
+        let fresh = Cursor {
+            sequence: 41,
+            server_names: vec!["SRV".into()],
+            recovering: true,
+            ..Cursor::default()
+        };
+        assert_eq!(source.cursor, fresh);
+        assert_eq!(Cursor::load(&path).unwrap(), fresh);
+        assert!(!dir.path().join("s.cursor.recover").exists());
+        assert!(!pending_path(&path).exists());
+        assert!(source.pending.is_none());
+    }
+
+    #[test]
+    fn reread_stays_destructive_and_emits_normal_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.cursor");
+        let mut cursor = Cursor {
+            last: Some(Position {
+                event_time: NaiveDate::from_ymd_opt(2024, 3, 1)
+                    .unwrap()
+                    .and_hms_opt(1, 2, 3)
+                    .unwrap(),
+                file_name: "f_1.sqlaudit".into(),
+                offset: 4096,
+                row_seq: 1,
+            }),
+            sequence: 41,
+            recovering: true,
+            ..Cursor::default()
+        };
+        cursor.save(&path).unwrap();
+        std::fs::write(dir.path().join("c.cursor.reread"), "").unwrap();
+        reread_if_asked(&path, &mut cursor).unwrap();
+        let fresh = Cursor {
+            sequence: 41,
+            ..Cursor::default()
+        };
+        assert_eq!(cursor, fresh);
+        assert!(!Cursor::load(&path).unwrap().recovering);
+        let (_, events) = build_batch(&cursor, &[row("SL", 1)], "i", &[]);
+        assert_eq!(events.len(), 1);
+        assert!(!events[0].recovered);
+    }
+
+    #[test]
+    fn events_emitted_during_recovery_are_marked_and_after_clearing_are_not() {
+        let rows = [row("SL", 1), row("CR", 2)];
+        let recovering = Cursor {
+            sequence: 10,
+            recovering: true,
+            ..Cursor::default()
+        };
+        let page = Page {
+            rows: rows.to_vec(),
+            newest: Vec::new(),
+            full: true,
+        };
+        let (next, events) = settle(&recovering, &page, "i", &[]);
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|e| e.recovered));
+        assert_eq!(events[0].sequence_no, 11);
+        assert!(next.recovering);
+
+        let normal = Cursor {
+            sequence: 10,
+            ..Cursor::default()
+        };
+        let (next, events) = settle(&normal, &page, "i", &[]);
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|e| !e.recovered));
+        assert!(!next.recovering);
     }
 
     const CONN: &str = "Server=tcp:localhost,1433;User Id=sa;Password=x";
