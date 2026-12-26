@@ -32,7 +32,7 @@ Work autonomously through five consecutive releases and publish each one on GitH
 - T1 v0.1.57: agent robustness — DONE & PUBLISHED v0.1.57 (commits 5410364, 8b945da, 463b8d3, fec6fb9, 37435be; ci-linux 51892223018 green incl. Linux lock/tests; release run 51892465193 success; gh release v0.1.57 9 assets 2026-12-26T08:40Z approx; it was 2026-12-26 UTC).
 - T2 v0.1.58: observability — DONE & PUBLISHED v0.1.58 (6a94f4c feat, 445b1fc notes, 2a1cc34 bump, 4f79e14 docs; ci-linux 51895710505 green; Release 51895949570 success; gh release v0.1.58 9 assets).
 - T3 v0.1.59: coverage/performance — DONE & PUBLISHED v0.1.59 (b8185f7 Go coverage/watermark/index 0044, a0b4776 agent named-file backoff, 6e6f3d7 notes, 3552232 bump, 63833cb docs; ci-linux 51898765338 green; Release 51898998608 success; gh release v0.1.59 9 assets).
-- T4 v0.1.60: advisory triage, publish.
+- T4 v0.1.60: advisory triage — DONE & PUBLISHED v0.1.60 (cea0f0b proto notice, 9873088 incident unreadable, 6eac450 consoles, ae28c2b factory 50005, 39b5bc6 health notice, 4142aef inventory, 10ee09b bundle, d317d2f notes, d6d59aa bump, 7813060 docs+triage, 0b63e92 flaky guard, fd54fa8 agent notice; ci-linux 51902884597 green; Release 51903134364 success; gh release v0.1.60 9 assets).
 - T5 v0.1.61: scheduled backups + retention (server + web + desktop ES/EN + docs), publish.
 - T6 Night closure: record all releases/commits/verifications in this doc and memory; final report.
 
