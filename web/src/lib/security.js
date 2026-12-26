@@ -319,6 +319,14 @@ export function validateMfaCode(value) {
   return { ok: true, value: code, error: "" };
 }
 
+// Re-authentication password for confirm/disable: kept as typed and never
+// trimmed; empty is the only local error.
+export function validateMfaPassword(value) {
+  const password = typeof value === "string" ? value : "";
+  if (password === "") return { ok: false, value: "", error: "security.err.mfaPasswordRequired" };
+  return { ok: true, value: password, error: "" };
+}
+
 // POST /api/auth/mfa/enroll response: secret, otpauth URI and recovery codes.
 export function mapMfaEnrollment(res) {
   const src = res && typeof res === "object" && !Array.isArray(res) ? res : {};
@@ -349,6 +357,10 @@ export function mfaErrorKey(message) {
       return "security.mfa.noPending";
     case "mfa is not enrolled":
       return "security.mfa.notEnrolled";
+    case "invalid username or password":
+      return "security.mfa.wrongPassword";
+    case "too many failed attempts; try again later":
+      return "security.mfa.lockedOut";
     default:
       return "";
   }

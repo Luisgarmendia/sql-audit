@@ -18,14 +18,25 @@ export async function signOut() {
 }
 
 export class ApiError extends Error {
-  constructor(message, status, code = "", certHosts = []) {
+  constructor(message, status, code = "", certHosts = [], retryAfter = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.cert_hosts = certHosts;
     this.used_by = [];
+    this.retry_after = retryAfter;
   }
+}
+
+// Retry-After header (seconds) of a 429, or null when absent or invalid.
+function retryAfterSeconds(headers) {
+  const raw = headers?.get?.("Retry-After");
+  if (raw === null || raw === undefined) return null;
+  const secs = Number(String(raw).trim());
+  if (!Number.isFinite(secs)) return null;
+  const rounded = Math.ceil(secs);
+  return rounded >= 1 ? rounded : null;
 }
 
 function authHeaders(token, extra = {}) {
@@ -44,11 +55,23 @@ async function failFrom(res, token) {
   } catch {
     body = null;
   }
-  if (res.status === 401 && token === undefined) clearToken(t("login.sessionExpired"));
+  // A 401 from a re-authentication endpoint (wrong account password) is not a
+  // rejected session: keep the signed-in identity so the form can retry.
+  const wrongPassword = body && body.error === "invalid username or password";
+  if (res.status === 401 && token === undefined && !wrongPassword) {
+    clearToken(t("login.sessionExpired"));
+  }
   let msg = body && body.error ? body.error : t("errors.requestFailedStatus", { status: res.status });
   if (res.status === 403 && token === undefined && (!body || body.error === "forbidden")) msg = t("auth.needsAdmin");
   const code = body && (body.code || body.error);
-  const err = new ApiError(msg, res.status, typeof code === "string" ? code : "", Array.isArray(body?.cert_hosts) ? body.cert_hosts : []);
+  const retryAfter = res.status === 429 ? retryAfterSeconds(res.headers) : null;
+  const err = new ApiError(
+    msg,
+    res.status,
+    typeof code === "string" ? code : "",
+    Array.isArray(body?.cert_hosts) ? body.cert_hosts : [],
+    retryAfter,
+  );
   // Delete of a notification channel that is still referenced (409).
   if (Array.isArray(body?.used_by)) err.used_by = body.used_by;
   return err;

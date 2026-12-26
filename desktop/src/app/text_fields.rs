@@ -102,6 +102,14 @@ macro_rules! field_slot {
                         ..EditOpts::default()
                     },
                 )),
+                security_model::MFA_PASSWORD_FIELD => Some((
+                    &$($m)? $this.security.mfa.password,
+                    &$($m)? $this.security.mfa.password_edit,
+                    EditOpts {
+                        secret: true,
+                        ..EditOpts::default()
+                    },
+                )),
                 _ => None,
             },
             FieldId::Form(i) => $this

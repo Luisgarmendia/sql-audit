@@ -321,6 +321,22 @@ test("MFA helpers map state, validate codes, map enrollment and otpauth display"
     error: "security.err.mfaCodeRequired",
   });
 
+  assert.deepEqual(S.validateMfaPassword(""), {
+    ok: false,
+    value: "",
+    error: "security.err.mfaPasswordRequired",
+  });
+  assert.deepEqual(S.validateMfaPassword(null), {
+    ok: false,
+    value: "",
+    error: "security.err.mfaPasswordRequired",
+  });
+  assert.deepEqual(S.validateMfaPassword(" p@ss "), {
+    ok: true,
+    value: " p@ss ",
+    error: "",
+  });
+
   assert.deepEqual(
     S.mapMfaEnrollment({
       secret: " JBSWY3DPEHPK3PXP ",
@@ -343,6 +359,8 @@ test("MFA helpers map state, validate codes, map enrollment and otpauth display"
   assert.equal(S.mfaErrorKey("no pending enrollment"), "security.mfa.noPending");
   assert.equal(S.mfaErrorKey("mfa is not enrolled"), "security.mfa.notEnrolled");
   assert.equal(S.mfaErrorKey("mfa is already enrolled"), "security.mfa.alreadyEnrolled");
+  assert.equal(S.mfaErrorKey("invalid username or password"), "security.mfa.wrongPassword");
+  assert.equal(S.mfaErrorKey("too many failed attempts; try again later"), "security.mfa.lockedOut");
   assert.equal(S.mfaErrorKey("boom"), "");
 
   assert.equal(S.loginMfaCode(401, { error: "mfa_required" }), "mfa_required");
@@ -367,4 +385,12 @@ test("MFA i18n dictionaries have ES/EN labels for status and actions", () => {
   assert.equal(securityEs["security.mfa.disable"], "Desactivar");
   assert.equal(securityEn["security.mfa.disable"], "Disable");
   assert.equal(securityEs["security.mfa.ldapOnly"], "Solo disponible para sesiones de directorio (LDAP).");
+  assert.equal(securityEs["security.mfa.passwordLabel"], "Contraseña de la cuenta");
+  assert.equal(securityEn["security.mfa.passwordLabel"], "Account password");
+  assert.equal(securityEs["security.mfa.wrongPassword"], "Contraseña de la cuenta incorrecta");
+  assert.equal(securityEn["security.mfa.wrongPassword"], "Incorrect account password");
+  assert.equal(securityEs["security.mfa.lockedOutWait"], "Demasiados intentos fallidos. Inténtalo de nuevo en {wait}");
+  assert.equal(securityEn["security.mfa.lockedOutWait"], "Too many failed attempts. Try again in {wait}");
+  assert.equal(securityEs["security.err.mfaPasswordRequired"], "Introduce la contraseña de tu cuenta");
+  assert.equal(securityEn["security.err.mfaPasswordRequired"], "Enter your account password");
 });

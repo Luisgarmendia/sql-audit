@@ -13471,32 +13471,40 @@ pub fn enroll_auth_mfa(
     parse_auth_mfa_enrollment(&bytes)
 }
 
-/// `POST /api/auth/mfa/confirm` (directory session only).
+/// `POST /api/auth/mfa/confirm` (directory session only). It requires the
+/// account password again; request body copies of the code and password are
+/// wiped before returning and never logged.
 pub fn confirm_auth_mfa(
     base: &str,
     token: &str,
     tls: &TlsConfig,
     code: &str,
+    password: &str,
 ) -> Result<MfaEnrolled, String> {
     let path = auth_mfa_confirm_path();
-    let mut body = json!({ "code": code });
+    let mut body = json!({ "code": code, "password": password });
     let result = send_request(base, token, tls, "POST", &path, Some(&body), ACTION_TIMEOUT);
     crate::auth::wipe_code(&mut body);
+    crate::auth::wipe_passwords(&mut body);
     let bytes = result?;
     parse_auth_mfa_enrolled(&bytes)
 }
 
-/// `POST /api/auth/mfa/disable` (directory session only).
+/// `POST /api/auth/mfa/disable` (directory session only). It requires the
+/// account password again; request body copies of the code and password are
+/// wiped before returning and never logged.
 pub fn disable_auth_mfa(
     base: &str,
     token: &str,
     tls: &TlsConfig,
     code: &str,
+    password: &str,
 ) -> Result<MfaEnrolled, String> {
     let path = auth_mfa_disable_path();
-    let mut body = json!({ "code": code });
+    let mut body = json!({ "code": code, "password": password });
     let result = send_request(base, token, tls, "POST", &path, Some(&body), ACTION_TIMEOUT);
     crate::auth::wipe_code(&mut body);
+    crate::auth::wipe_passwords(&mut body);
     let bytes = result?;
     parse_auth_mfa_enrolled(&bytes)
 }
@@ -13525,11 +13533,17 @@ mod security_api_tests {
     fn serve(
         answers: Vec<(u16, &'static str)>,
     ) -> (String, std::thread::JoinHandle<Vec<(String, String)>>) {
+        serve_with_headers(answers.into_iter().map(|(code, body)| (code, body, "")).collect())
+    }
+
+    fn serve_with_headers(
+        answers: Vec<(u16, &'static str, &'static str)>,
+    ) -> (String, std::thread::JoinHandle<Vec<(String, String)>>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let handle = std::thread::spawn(move || {
             let mut seen = Vec::new();
-            for (code, body) in answers {
+            for (code, body, headers) in answers {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
@@ -13552,7 +13566,7 @@ mod security_api_tests {
                     .unwrap_or_default();
                 seen.push((line, sent_body));
                 let response = format!(
-                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 stream.write_all(response.as_bytes()).unwrap();
@@ -13778,9 +13792,9 @@ mod security_api_tests {
         assert!(status.enrolled);
         let enrollment = enroll_auth_mfa(&base, "tok", &tls).unwrap();
         assert_eq!(enrollment.recovery_codes.len(), 10);
-        let confirmed = confirm_auth_mfa(&base, "tok", &tls, "123456").unwrap();
+        let confirmed = confirm_auth_mfa(&base, "tok", &tls, "123456", " pw-confirm ").unwrap();
         assert!(confirmed.enrolled);
-        let disabled = disable_auth_mfa(&base, "tok", &tls, "AAAA-BBBB").unwrap();
+        let disabled = disable_auth_mfa(&base, "tok", &tls, "AAAA-BBBB", " pw-disable ").unwrap();
         assert!(!disabled.enrolled);
 
         let seen = server.join().unwrap();
@@ -13797,11 +13811,41 @@ mod security_api_tests {
         assert_eq!(seen[1].1, "");
         assert_eq!(
             serde_json::from_str::<Value>(&seen[2].1).unwrap(),
-            json!({"code":"123456"})
+            json!({"code":"123456","password":" pw-confirm "})
         );
         assert_eq!(
             serde_json::from_str::<Value>(&seen[3].1).unwrap(),
-            json!({"code":"AAAA-BBBB"})
+            json!({"code":"AAAA-BBBB","password":" pw-disable "})
+        );
+    }
+
+    #[test]
+    fn mfa_reauth_errors_keep_password_failure_and_retry_after() {
+        let tls = TlsConfig::default();
+        let (base, server) = serve_with_headers(vec![
+            (401, r#"{"error":"invalid username or password"}"#, ""),
+            (
+                429,
+                r#"{"error":"too many failed attempts; try again later"}"#,
+                "Retry-After: 90\r\n",
+            ),
+        ]);
+        let err = confirm_auth_mfa(&base, "tok", &tls, "123456", "bad-pw").unwrap_err();
+        assert!(err.contains("HTTP 401"), "{err}");
+        assert!(err.contains("invalid username or password"), "{err}");
+        assert!(!err.contains("bad-pw"), "password must not be echoed: {err}");
+        let err = disable_auth_mfa(&base, "tok", &tls, "123456", "pw").unwrap_err();
+        assert!(err.contains("HTTP 429"), "{err}");
+        assert!(err.contains("Retry-After: 90"), "{err}");
+
+        let seen = server.join().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&seen[0].1).unwrap(),
+            json!({"code":"123456","password":"bad-pw"})
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&seen[1].1).unwrap(),
+            json!({"code":"123456","password":"pw"})
         );
     }
 
@@ -13823,9 +13867,9 @@ mod security_api_tests {
         assert!(err.contains("mfa requires a directory session"), "{err}");
         let err = enroll_auth_mfa(&base, "tok", &tls).unwrap_err();
         assert!(err.contains("mfa is already enrolled"), "{err}");
-        let err = confirm_auth_mfa(&base, "tok", &tls, "000000").unwrap_err();
+        let err = confirm_auth_mfa(&base, "tok", &tls, "000000", "pw").unwrap_err();
         assert!(err.contains("invalid code"), "{err}");
-        let err = disable_auth_mfa(&base, "tok", &tls, "000000").unwrap_err();
+        let err = disable_auth_mfa(&base, "tok", &tls, "000000", "pw").unwrap_err();
         assert!(err.contains("mfa is not enrolled"), "{err}");
         assert_eq!(server.join().unwrap().len(), 5);
     }

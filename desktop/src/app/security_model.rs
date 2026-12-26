@@ -17,6 +17,8 @@ pub const EXPIRY_FIELD: usize = 1;
 pub const FIELD_COUNT: usize = 2;
 /// Verification-code field of the MFA subsection.
 pub const MFA_CODE_FIELD: usize = 2;
+/// Account-password field for MFA confirm/disable re-authentication.
+pub const MFA_PASSWORD_FIELD: usize = 3;
 pub const MAX_NAME_RUNES: usize = 100;
 pub const MAX_EXPIRY_DAYS: i64 = 3650;
 pub const SCOPES: [&str; 2] = ["read", "admin"];
@@ -367,7 +369,11 @@ impl MfaEnrollmentReveal {
 /// Localized error for an MFA endpoint failure; unknown details keep the
 /// generic MFA wrapper.
 pub fn map_mfa_error(error: &str) -> String {
-    if error.contains("mfa requires a directory session") {
+    if error.contains("HTTP 429") || error.contains("too many failed attempts") {
+        auth::map_error(error)
+    } else if error.contains(auth::SERVER_INVALID_CREDENTIALS) {
+        auth::invalid_credentials().to_string()
+    } else if error.contains("mfa requires a directory session") {
         i18n::t("security.mfa_unavailable").to_string()
     } else if error.contains("mfa is already enrolled") {
         i18n::t("security.mfa_err_already").to_string()
@@ -391,6 +397,8 @@ pub struct MfaState {
     pub reveal: Option<MfaEnrollmentReveal>,
     pub code: String,
     pub code_edit: EditState,
+    pub password: String,
+    pub password_edit: EditState,
     pub message: Option<SecurityMessage>,
     generation: u64,
     action_generation: u64,
@@ -412,6 +420,8 @@ impl MfaState {
             reveal: None,
             code: String::new(),
             code_edit: EditState::default(),
+            password: String::new(),
+            password_edit: EditState::default(),
             message: None,
             generation: 0,
             action_generation: 0,
@@ -434,6 +444,11 @@ impl MfaState {
     fn clear_code(&mut self) {
         wipe(&mut self.code);
         self.code_edit.reset();
+    }
+
+    fn clear_password(&mut self) {
+        wipe(&mut self.password);
+        self.password_edit.reset();
     }
 
     pub fn edited(&mut self) {
@@ -530,28 +545,41 @@ impl MfaState {
         true
     }
 
-    pub fn prepare_confirm(&mut self) -> Result<Option<(u64, String)>, &'static str> {
-        if self.busy || self.loading {
-            return Ok(None);
+    fn validate_password(&self) -> Result<(), &'static str> {
+        if self.password.is_empty() {
+            return Err(auth::password_required());
         }
-        let code = auth::validate_mfa_code(&self.code)?;
-        let Some(generation) = self.start_action() else {
-            return Ok(None);
-        };
-        self.clear_code();
-        Ok(Some((generation, code)))
+        Ok(())
     }
 
-    pub fn prepare_disable(&mut self) -> Result<Option<(u64, String)>, &'static str> {
+    pub fn prepare_confirm(&mut self) -> Result<Option<(u64, String, String)>, &'static str> {
         if self.busy || self.loading {
             return Ok(None);
         }
         let code = auth::validate_mfa_code(&self.code)?;
+        self.validate_password()?;
         let Some(generation) = self.start_action() else {
             return Ok(None);
         };
+        let password = std::mem::take(&mut self.password);
         self.clear_code();
-        Ok(Some((generation, code)))
+        self.clear_password();
+        Ok(Some((generation, code, password)))
+    }
+
+    pub fn prepare_disable(&mut self) -> Result<Option<(u64, String, String)>, &'static str> {
+        if self.busy || self.loading {
+            return Ok(None);
+        }
+        let code = auth::validate_mfa_code(&self.code)?;
+        self.validate_password()?;
+        let Some(generation) = self.start_action() else {
+            return Ok(None);
+        };
+        let password = std::mem::take(&mut self.password);
+        self.clear_code();
+        self.clear_password();
+        Ok(Some((generation, code, password)))
     }
 
     pub fn finish_confirm(
@@ -675,6 +703,7 @@ impl MfaState {
         self.message = None;
         self.reveal = None;
         self.clear_code();
+        self.clear_password();
         self.generation = self.generation.wrapping_add(1);
         self.action_generation = self.action_generation.wrapping_add(1);
     }
@@ -1224,7 +1253,7 @@ impl SecurityState {
         match slot {
             NAME_FIELD => self.form_errors.name = None,
             EXPIRY_FIELD => self.form_errors.expiry_days = None,
-            MFA_CODE_FIELD => self.mfa.edited(),
+            MFA_CODE_FIELD | MFA_PASSWORD_FIELD => self.mfa.edited(),
             _ => {}
         }
     }
@@ -1241,8 +1270,9 @@ impl SecurityState {
     }
 
     pub fn focus_field(&mut self, slot: Option<usize>) {
-        self.focused_field =
-            slot.filter(|slot| *slot < FIELD_COUNT || *slot == MFA_CODE_FIELD);
+        self.focused_field = slot.filter(|slot| {
+            *slot < FIELD_COUNT || *slot == MFA_CODE_FIELD || *slot == MFA_PASSWORD_FIELD
+        });
     }
 
     pub fn blur(&mut self) {
@@ -1957,6 +1987,21 @@ mod tests {
             "La MFA no está activada"
         );
         assert_eq!(
+            map_mfa_error(&wrap(401, "invalid username or password")),
+            "Usuario o contraseña incorrectos"
+        );
+        assert_eq!(
+            map_mfa_error(&wrap(
+                429,
+                "too many failed attempts; try again later; Retry-After: 90"
+            )),
+            "Demasiados intentos fallidos: espera 1 min 30 s antes de volver a intentarlo"
+        );
+        assert_eq!(
+            map_mfa_error(&wrap(429, "too many failed attempts; try again later")),
+            "Demasiados intentos fallidos: espera unos minutos antes de volver a intentarlo"
+        );
+        assert_eq!(
             map_mfa_error("boom"),
             "No se pudo completar la operación de MFA: boom"
         );
@@ -2035,13 +2080,20 @@ mod tests {
             Err("security.mfa_err_code_invalid")
         );
         state.mfa.code = " 123456 ".into();
-        let (confirm_gen, code) = state
+        assert_eq!(
+            state.mfa.prepare_confirm(),
+            Err("Escribe la contraseña")
+        );
+        state.mfa.password = " p@ss ".into();
+        let (confirm_gen, code, password) = state
             .mfa
             .prepare_confirm()
             .unwrap()
             .expect("confirm starts");
         assert_eq!(code, "123456");
+        assert_eq!(password, " p@ss ");
         assert!(state.mfa.code.is_empty(), "code cleared after take");
+        assert!(state.mfa.password.is_empty(), "password cleared after take");
         assert!(state.mfa.busy);
         assert_eq!(state.mfa.prepare_confirm(), Ok(None));
         assert!(state.mfa.finish_confirm(
@@ -2060,11 +2112,18 @@ mod tests {
         assert!(state.mfa.input_visible());
 
         state.mfa.code = "000000".into();
-        let (disable_gen, _) = state
+        assert_eq!(
+            state.mfa.prepare_disable(),
+            Err("Escribe la contraseña")
+        );
+        state.mfa.password = " pw ".into();
+        let (disable_gen, _, password) = state
             .mfa
             .prepare_disable()
             .unwrap()
             .expect("disable starts");
+        assert_eq!(password, " pw ");
+        assert!(state.mfa.password.is_empty(), "password cleared after take");
         assert!(state.mfa.finish_disable(
             disable_gen,
             Err("El plano devolvió HTTP 400 para /api/auth/mfa/disable: invalid code".into())
@@ -2079,7 +2138,8 @@ mod tests {
         );
 
         state.mfa.code = "AAAA-BBBB".into();
-        let (disable_gen, code) = state
+        state.mfa.password = " pw ".into();
+        let (disable_gen, code, _) = state
             .mfa
             .prepare_disable()
             .unwrap()
@@ -2133,18 +2193,22 @@ mod tests {
         assert!(state.mfa.finish_enroll(enroll, Ok(mfa_enrollment())));
         assert!(state.mfa.reveal.is_some());
         state.mfa.code = "123456".into();
+        state.mfa.password = "secreto".into();
         state.focus_field(Some(MFA_CODE_FIELD));
         assert_eq!(state.focused_field, Some(MFA_CODE_FIELD));
+        state.focus_field(Some(MFA_PASSWORD_FIELD));
+        assert_eq!(state.focused_field, Some(MFA_PASSWORD_FIELD));
         state.mfa.message = Some(SecurityMessage {
             ok: true,
             text: "old".into(),
         });
-        state.edited(MFA_CODE_FIELD);
+        state.edited(MFA_PASSWORD_FIELD);
         assert_eq!(state.mfa.message, None);
         let status_gen = state.mfa.start_status_load();
         state.leave();
         assert!(state.mfa.reveal.is_none());
         assert!(state.mfa.code.is_empty());
+        assert!(state.mfa.password.is_empty());
         assert!(!state.mfa.loading);
         assert!(!state.mfa.busy);
         assert_eq!(state.mfa.message, None);

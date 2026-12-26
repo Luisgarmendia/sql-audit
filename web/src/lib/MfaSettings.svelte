@@ -16,6 +16,7 @@
     otpauthDisplay,
     supportsMfa,
     validateMfaCode,
+    validateMfaPassword,
   } from "./security.js";
 
   // Settings → Security → TOTP MFA: enroll, confirm and disable for directory
@@ -29,6 +30,8 @@
   let loading = $state(false);
   let confirmCode = $state("");
   let disableCode = $state("");
+  let confirmPassword = $state("");
+  let disablePassword = $state("");
   let errors = $state({});
   let busy = $state("");
   let actionError = $state("");
@@ -45,7 +48,21 @@
     return err instanceof Error ? err.message : String(err);
   }
 
+  // Retry-After seconds -> "5 min 30 s"; empty when absent.
+  function waitText(secs) {
+    if (!Number.isFinite(secs) || secs < 1) return "";
+    const min = Math.floor(secs / 60);
+    const sec = secs % 60;
+    if (min === 0) return t("login.waitSec", { sec });
+    return sec === 0 ? t("login.waitMin", { min }) : t("login.waitMinSec", { min, sec });
+  }
+
   function actionMessage(err, fallbackKey) {
+    if (err?.status === 429) {
+      const wait = waitText(err.retry_after);
+      return wait ? t("security.mfa.lockedOutWait", { wait }) : t("security.mfa.lockedOut");
+    }
+    if (err?.status === 401) return t("security.mfa.wrongPassword");
     const key = mfaErrorKey(errMsg(err));
     return key ? t(key) : t(fallbackKey) + ": " + errMsg(err);
   }
@@ -114,11 +131,17 @@
     actionError = "";
     notice = "";
     const check = validateMfaCode(confirmCode);
-    errors = { ...errors, confirm: check.error };
-    if (!check.ok) return;
+    const pwCheck = validateMfaPassword(confirmPassword);
+    errors = { ...errors, confirm: check.error, confirmPassword: pwCheck.error };
+    if (!check.ok || !pwCheck.ok) return;
+    const password = pwCheck.value;
+    confirmPassword = "";
     busy = "confirm";
     try {
-      await apiJSON(mfaConfirmPath(), { method: "POST", body: { code: check.value } });
+      await apiJSON(mfaConfirmPath(), {
+        method: "POST",
+        body: { code: check.value, password },
+      });
       confirmCode = "";
       enrollment = null;
       copied = "";
@@ -130,7 +153,7 @@
         unavailable = true;
         return;
       }
-      errors = { ...errors, confirm: "" };
+      errors = { ...errors, confirm: "", confirmPassword: "" };
       actionError = actionMessage(err, "security.mfa.confirmFailed");
     } finally {
       busy = "";
@@ -143,11 +166,17 @@
     actionError = "";
     notice = "";
     const check = validateMfaCode(disableCode);
-    errors = { ...errors, disable: check.error };
-    if (!check.ok) return;
+    const pwCheck = validateMfaPassword(disablePassword);
+    errors = { ...errors, disable: check.error, disablePassword: pwCheck.error };
+    if (!check.ok || !pwCheck.ok) return;
+    const password = pwCheck.value;
+    disablePassword = "";
     busy = "disable";
     try {
-      await apiJSON(mfaDisablePath(), { method: "POST", body: { code: check.value } });
+      await apiJSON(mfaDisablePath(), {
+        method: "POST",
+        body: { code: check.value, password },
+      });
       disableCode = "";
       enrollment = null;
       copied = "";
@@ -159,7 +188,7 @@
         unavailable = true;
         return;
       }
-      errors = { ...errors, disable: "" };
+      errors = { ...errors, disable: "", disablePassword: "" };
       actionError = actionMessage(err, "security.mfa.disableFailed");
     } finally {
       busy = "";
@@ -276,6 +305,19 @@
             <em class="fld-err" role="alert">{t(errors.confirm)}</em>
           {/if}
         </label>
+        <label class="fld">
+          <span>{t("security.mfa.passwordLabel")}</span>
+          <input
+            type="password"
+            bind:value={confirmPassword}
+            autocomplete="current-password"
+            aria-invalid={errors.confirmPassword ? "true" : undefined}
+          />
+          <small>{t("security.mfa.passwordHint")}</small>
+          {#if errors.confirmPassword}
+            <em class="fld-err" role="alert">{t(errors.confirmPassword)}</em>
+          {/if}
+        </label>
         <div class="form-actions">
           <button type="button" class="copy-btn primary" disabled={busy === "enroll"} onclick={enrollMfa}>
             {busy === "enroll" ? t("security.mfa.enrolling") : t("security.mfa.enroll")}
@@ -300,6 +342,19 @@
           <small>{t("security.mfa.codeHint")}</small>
           {#if errors.disable}
             <em class="fld-err" role="alert">{t(errors.disable)}</em>
+          {/if}
+        </label>
+        <label class="fld">
+          <span>{t("security.mfa.passwordLabel")}</span>
+          <input
+            type="password"
+            bind:value={disablePassword}
+            autocomplete="current-password"
+            aria-invalid={errors.disablePassword ? "true" : undefined}
+          />
+          <small>{t("security.mfa.passwordHint")}</small>
+          {#if errors.disablePassword}
+            <em class="fld-err" role="alert">{t(errors.disablePassword)}</em>
           {/if}
         </label>
         <div class="form-actions">
