@@ -229,7 +229,7 @@ impl ControlPlane {
             .filter(|form| !form.saving)
         {
             change(form);
-            form.focused_field = None;
+            form.set_focus(None);
             form.save_error = None;
         }
         self.dropdown.close();
@@ -271,7 +271,7 @@ impl ControlPlane {
         if let Some(form) = self.reports.schedules.form.as_mut() {
             form.saving = true;
             form.save_error = None;
-            form.focused_field = None;
+            form.set_focus(None);
         }
         self.reports.schedules.action_error = None;
         self.reports.schedules.notice = None;
@@ -567,6 +567,13 @@ impl ControlPlane {
             match pressed {
                 "escape" if !event.is_held => self.close_report_schedule_form(cx),
                 "enter" if !event.is_held => self.save_report_schedule(cx),
+                "tab" => {
+                    let channels = self.reports.schedules.channels.len();
+                    self.reports
+                        .schedules
+                        .move_focus(!event.keystroke.modifiers.shift, channels);
+                    cx.notify();
+                }
                 _ => {}
             }
             // Editing keys of a focused text field were already handled by
@@ -1039,15 +1046,15 @@ impl ControlPlane {
         let name_input = self
             .report_schedule_text_input(model::NAME_FIELD, "", cx)
             .into_any_element();
-        let kind_control = self
-            .render_filter_control(
-                "report-schedule-kind",
-                "",
-                model::kind_label(&form.kind),
-                Picker::ReportScheduleKind,
-                false,
-                cx,
-            );
+        let focus = self.reports.schedules.focused_control();
+        let kind_control = self.render_filter_control(
+            "report-schedule-kind",
+            "",
+            model::kind_label(&form.kind),
+            Picker::ReportScheduleKind,
+            focus == Some(model::ScheduleFocus::Kind),
+            cx,
+        );
         let instance_label = model::instance_label(
             &form.instance_id,
             self.snapshot
@@ -1055,21 +1062,20 @@ impl ControlPlane {
                 .map(|snapshot| snapshot.instances.as_slice())
                 .unwrap_or(&[]),
         );
-        let instance_control = self
-            .render_filter_control(
-                "report-schedule-instance",
-                "",
-                instance_label,
-                Picker::ReportScheduleInstance,
-                false,
-                cx,
-            );
+        let instance_control = self.render_filter_control(
+            "report-schedule-instance",
+            "",
+            instance_label,
+            Picker::ReportScheduleInstance,
+            focus == Some(model::ScheduleFocus::Instance),
+            cx,
+        );
         let range_control = self.render_filter_control(
             "report-schedule-range",
             "",
             model::range_label(&form.range),
             Picker::ReportScheduleRange,
-            false,
+            focus == Some(model::ScheduleFocus::Range),
             cx,
         );
         let cadence_control = self.render_filter_control(
@@ -1077,7 +1083,7 @@ impl ControlPlane {
             "",
             model::cadence_label(&form.cadence),
             Picker::ReportScheduleCadence,
-            false,
+            focus == Some(model::ScheduleFocus::Cadence),
             cx,
         );
         let time_input = self
@@ -1088,7 +1094,7 @@ impl ControlPlane {
             "",
             model::format_label(&form.format),
             Picker::ReportScheduleFormat,
-            false,
+            focus == Some(model::ScheduleFocus::Format),
             cx,
         );
 
@@ -1167,7 +1173,7 @@ impl ControlPlane {
                 "",
                 preset_label(&form.preset),
                 Picker::ReportSchedulePreset,
-                false,
+                focus == Some(model::ScheduleFocus::Preset),
                 cx,
             );
             block = block.child(field_row(
@@ -1194,7 +1200,7 @@ impl ControlPlane {
                 "",
                 model::weekday_label(weekday),
                 Picker::ReportScheduleWeekday,
-                false,
+                focus == Some(model::ScheduleFocus::Weekday),
                 cx,
             );
             block = block.child(field_row(
@@ -1230,9 +1236,10 @@ impl ControlPlane {
             );
         } else {
             let mut chips = div().flex().flex_wrap().items_center().gap(px(4.0));
-            for channel in &state.channels {
+            for (index, channel) in state.channels.iter().enumerate() {
                 let id = channel.id.clone();
                 let on = form.channel_ids.iter().any(|known| known == &channel.id);
+                let focused = focus == Some(model::ScheduleFocus::Channel(index));
                 let suffix = if channel.enabled == Some(false) {
                     i18n::t("report_schedules.disabledSuffix")
                 } else {
@@ -1242,7 +1249,7 @@ impl ControlPlane {
                     "{} {} ({})",
                     if on { "[x]" } else { "[ ]" },
                     channel.name,
-                    channels_model::kind_label(&channel.kind),
+                    model::channel_kind_label(&channel.kind),
                 );
                 let label = if suffix.is_empty() {
                     base
@@ -1261,7 +1268,9 @@ impl ControlPlane {
                         .px(px(6.0))
                         .rounded_sm()
                         .border_1()
-                        .border_color(rgb(if on {
+                        .border_color(rgb(if focused {
+                            theme().sel_bar
+                        } else if on {
                             theme().success
                         } else {
                             theme().line2
@@ -1321,7 +1330,8 @@ impl ControlPlane {
             None,
         ));
 
-        let enabled_control = div()
+        let enabled_focused = focus == Some(model::ScheduleFocus::Enabled);
+        let mut enabled_control = div()
             .id("report-schedule-enabled")
             .flex()
             .items_center()
@@ -1337,6 +1347,13 @@ impl ControlPlane {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.edit_report_schedule_form(|form| form.enabled = !form.enabled, cx);
             }));
+        if enabled_focused {
+            enabled_control = enabled_control
+                .px(px(4.0))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(theme().sel_bar));
+        }
         block = block.child(field_row(
             i18n::t("report_schedules.fEnabled"),
             enabled_control.into_any_element(),

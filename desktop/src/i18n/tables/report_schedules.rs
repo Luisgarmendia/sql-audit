@@ -42,6 +42,10 @@ pub static ES: &[(&str, &str)] = &[
     ("report_schedules.weekday.6", "sábado"),
     ("report_schedules.format.csv", "CSV"),
     ("report_schedules.format.pdf", "PDF"),
+    ("report_schedules.channel_kind.email", "Correo"),
+    ("report_schedules.channel_kind.webhook", "Webhook"),
+    ("report_schedules.channel_kind.slack", "Slack"),
+    ("report_schedules.channel_kind.teams", "Teams"),
     (
         "report_schedules.noChannels",
         "Sin canales (solo se guarda el archivo)",
@@ -195,6 +199,10 @@ pub static EN: &[(&str, &str)] = &[
     ("report_schedules.weekday.6", "Saturday"),
     ("report_schedules.format.csv", "CSV"),
     ("report_schedules.format.pdf", "PDF"),
+    ("report_schedules.channel_kind.email", "Email"),
+    ("report_schedules.channel_kind.webhook", "Webhook"),
+    ("report_schedules.channel_kind.slack", "Slack"),
+    ("report_schedules.channel_kind.teams", "Teams"),
     (
         "report_schedules.noChannels",
         "No channels (the file is saved only)",

@@ -11600,6 +11600,61 @@ fn parts_summary(parts: usize) -> Option<String> {
     })
 }
 
+/// Sequence ranges of the missing parts of an incomplete statement, in the
+/// web format ("1–2, 4").
+fn missing_parts_text(ranges: &[api::EventPartRange]) -> String {
+    ranges
+        .iter()
+        .map(|range| {
+            if range.from == range.to {
+                range.from.to_string()
+            } else {
+                format!("{}–{}", range.from, range.to)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Warning of an incomplete statement, mirroring the web `missingPartsNotice`
+/// (missing ranges first, otherwise only the missing end).
+fn missing_parts_notice(
+    statement_incomplete: bool,
+    ranges: &[api::EventPartRange],
+    missing_end: bool,
+) -> Option<String> {
+    if !statement_incomplete {
+        return None;
+    }
+    let parts = missing_parts_text(ranges);
+    let mut notice = if parts.is_empty() {
+        i18n::t("statement_parts.missing_end").to_string()
+    } else {
+        i18n::t_fmt("statement_parts.missing", &[("parts", &parts)])
+    };
+    if !parts.is_empty() && missing_end {
+        notice.push(' ');
+        notice.push_str(i18n::t("statement_parts.missing_also_end"));
+    }
+    Some(notice)
+}
+
+/// Heading of the parts block: complete or incomplete summary when the
+/// statement was stored as more than one audit record.
+fn parts_heading(parts: usize, statement_incomplete: bool) -> Option<String> {
+    if parts <= 1 {
+        return None;
+    }
+    if statement_incomplete {
+        Some(i18n::t_fmt(
+            "statement_parts.incomplete_summary",
+            &[("parts", &parts.to_string())],
+        ))
+    } else {
+        parts_summary(parts)
+    }
+}
+
 /// Caption under the joined statement, naming where it comes from.
 fn joined_statement_caption(parts: usize) -> String {
     i18n::t_fmt(
@@ -11635,11 +11690,29 @@ fn statement_section(
     cx: &mut Context<ControlPlane>,
 ) -> Option<Div> {
     let statement = statement_lines(event);
-    let has_parts = detail.is_some_and(|detail| parts_summary(detail.parts()).is_some());
-    if statement.is_none() && !has_parts {
+    let loaded = detail.and_then(|state| state.detail.as_ref());
+    let missing_notice = loaded.and_then(|detail| {
+        missing_parts_notice(
+            detail.statement_incomplete,
+            &detail.missing_parts,
+            detail.missing_end,
+        )
+    });
+    let incomplete = loaded.is_some_and(|detail| detail.statement_incomplete);
+    let has_parts = detail.is_some_and(|detail| parts_heading(detail.parts(), incomplete).is_some());
+    if statement.is_none() && !has_parts && missing_notice.is_none() {
         return None;
     }
     let mut section = div().flex().flex_col().gap(px(4.0)).w_full();
+    if let Some(notice) = missing_notice {
+        section = section.child(
+            div()
+                .text_size(px(10.5))
+                .text_color(rgb(theme().danger))
+                .whitespace_normal()
+                .child(notice),
+        );
+    }
     if let Some((body, truncated)) = statement {
         let mut header = div().flex().items_center().gap(px(6.0)).child(
             div()
@@ -11667,7 +11740,7 @@ fn statement_section(
         );
     }
     if let Some(detail) = detail {
-        if let Some(summary) = parts_summary(detail.parts()) {
+        if let Some(summary) = parts_heading(detail.parts(), incomplete) {
             let open = detail.show_joined;
             section = section.child(
                 div()
@@ -15864,6 +15937,40 @@ mod tests {
             joined_statement_caption(3),
             "Reconstruida a partir de 3 registros de auditoría"
         );
+    }
+
+    #[test]
+    fn incomplete_statement_notice_and_heading_mirror_web() {
+        let ranges = vec![
+            api::EventPartRange { from: 1, to: 2 },
+            api::EventPartRange { from: 4, to: 4 },
+        ];
+        assert_eq!(missing_parts_notice(false, &ranges, true), None);
+        assert_eq!(
+            missing_parts_notice(true, &ranges, false).as_deref(),
+            Some("Faltan partes de esta sentencia (1–2, 4): el texto no está completo.")
+        );
+        assert_eq!(
+            missing_parts_notice(true, &ranges, true).as_deref(),
+            Some("Faltan partes de esta sentencia (1–2, 4): el texto no está completo. También puede faltar el final.")
+        );
+        assert_eq!(
+            missing_parts_notice(true, &[], false).as_deref(),
+            Some("Puede que falte el final de esta sentencia: el texto podría no estar completo.")
+        );
+        assert_eq!(missing_parts_text(&[]), "");
+        assert_eq!(missing_parts_text(&ranges), "1–2, 4");
+
+        assert_eq!(parts_summary(1), None);
+        assert_eq!(
+            parts_heading(3, false).as_deref(),
+            Some("Sentencia completa: 3 partes")
+        );
+        assert_eq!(
+            parts_heading(3, true).as_deref(),
+            Some("Sentencia incompleta: 3 partes")
+        );
+        assert_eq!(parts_heading(1, true), None);
     }
 
     #[test]

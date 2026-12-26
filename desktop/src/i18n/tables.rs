@@ -44,6 +44,7 @@ pub mod setup;
 pub mod sidebar;
 pub mod smtp;
 pub mod smtp_view;
+pub mod statement_parts;
 pub mod tables_view;
 pub mod text_fields;
 pub mod timeline_view;
@@ -138,6 +139,11 @@ pub static TABLES: &[Table] = &[
         name: "report_schedules",
         es: report_schedules::ES,
         en: report_schedules::EN,
+    },
+    Table {
+        name: "statement_parts",
+        es: statement_parts::ES,
+        en: statement_parts::EN,
     },
     Table {
         name: "reports_view",

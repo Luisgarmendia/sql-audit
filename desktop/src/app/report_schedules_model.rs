@@ -29,6 +29,35 @@ pub const TIME_FIELD: usize = 2;
 /// Risk presets offered by the schedule form, in their domain order.
 pub const PRESETS: [RiskPreset; 5] = RiskPreset::ALL;
 
+/// Focusable field or control of the schedule form, in visual order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScheduleFocus {
+    Name,
+    Kind,
+    Instance,
+    Principal,
+    Preset,
+    Range,
+    Cadence,
+    Weekday,
+    Time,
+    Format,
+    Channel(usize),
+    Enabled,
+}
+
+impl ScheduleFocus {
+    /// Text field slot owned by this focus, if it is a text input.
+    pub fn text_slot(self) -> Option<usize> {
+        match self {
+            ScheduleFocus::Name => Some(NAME_FIELD),
+            ScheduleFocus::Principal => Some(PRINCIPAL_FIELD),
+            ScheduleFocus::Time => Some(TIME_FIELD),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScheduleErrors {
     pub name: Option<&'static str>,
@@ -74,6 +103,8 @@ pub struct ScheduleForm {
     pub principal_edit: EditState,
     pub time_edit: EditState,
     pub focused_field: Option<usize>,
+    /// Focused field or control while tabbing across the whole form.
+    pub focus: Option<ScheduleFocus>,
     pub errors: ScheduleErrors,
     pub save_error: Option<String>,
     pub saving: bool,
@@ -106,6 +137,7 @@ impl ScheduleForm {
             principal_edit: EditState::default(),
             time_edit: EditState::default(),
             focused_field: None,
+            focus: None,
             errors: ScheduleErrors::default(),
             save_error: None,
             saving: false,
@@ -114,6 +146,37 @@ impl ScheduleForm {
 
     pub fn editing(&self) -> bool {
         self.editing_id.is_some()
+    }
+
+    /// Focusable controls of the form in visual order, skipping conditional
+    /// fields that are not rendered. Channel chips follow the format picker
+    /// and the enabled checkbox closes the form.
+    pub fn focus_order(&self, channel_count: usize) -> Vec<ScheduleFocus> {
+        focus_order(&self.kind, &self.cadence, channel_count)
+    }
+
+    /// Moves the form focus forward or backward, wrapping around.
+    pub fn move_focus(&mut self, forward: bool, channel_count: usize) -> bool {
+        let order = self.focus_order(channel_count);
+        let next = step_focus(&order, self.focus, forward);
+        self.set_focus(next);
+        next.is_some()
+    }
+
+    pub fn set_focus(&mut self, focus: Option<ScheduleFocus>) {
+        self.focus = focus;
+        self.focused_field = focus.and_then(ScheduleFocus::text_slot);
+    }
+
+    pub fn set_focused_slot(&mut self, slot: Option<usize>) {
+        let focus = match slot {
+            Some(NAME_FIELD) => Some(ScheduleFocus::Name),
+            Some(PRINCIPAL_FIELD) => Some(ScheduleFocus::Principal),
+            Some(TIME_FIELD) => Some(ScheduleFocus::Time),
+            _ => None,
+        };
+        self.focus = focus;
+        self.focused_field = slot;
     }
 
     pub fn clear_field_error(&mut self, slot: usize) {
@@ -311,6 +374,54 @@ pub fn toggle_channel(form: &mut ScheduleForm, id: &str) {
     form.save_error = None;
 }
 
+/// Visual focus order of the schedule form for a kind, cadence and loaded
+/// channel count. Conditional fields match the rendered form: principal only
+/// for kind principal, preset only for kind risk, weekday only for weekly.
+pub fn focus_order(kind: &str, cadence: &str, channel_count: usize) -> Vec<ScheduleFocus> {
+    let mut order = vec![
+        ScheduleFocus::Name,
+        ScheduleFocus::Kind,
+        ScheduleFocus::Instance,
+    ];
+    if kind == "principal" {
+        order.push(ScheduleFocus::Principal);
+    }
+    if kind == "risk" {
+        order.push(ScheduleFocus::Preset);
+    }
+    order.push(ScheduleFocus::Range);
+    order.push(ScheduleFocus::Cadence);
+    if cadence == "weekly" {
+        order.push(ScheduleFocus::Weekday);
+    }
+    order.push(ScheduleFocus::Time);
+    order.push(ScheduleFocus::Format);
+    order.extend((0..channel_count).map(ScheduleFocus::Channel));
+    order.push(ScheduleFocus::Enabled);
+    order
+}
+
+/// Next or previous stop of `order`, wrapping around. A missing or no-longer
+/// visible focus starts at the first (forward) or last (backward) stop.
+pub fn step_focus(
+    order: &[ScheduleFocus],
+    current: Option<ScheduleFocus>,
+    forward: bool,
+) -> Option<ScheduleFocus> {
+    if order.is_empty() {
+        return None;
+    }
+    match current.and_then(|focus| order.iter().position(|known| *known == focus)) {
+        Some(at) => {
+            let step = if forward { 1 } else { -1 };
+            let next = (at as isize + step).rem_euclid(order.len() as isize) as usize;
+            Some(order[next])
+        }
+        None if forward => Some(order[0]),
+        None => Some(order[order.len() - 1]),
+    }
+}
+
 pub fn kind_label(kind: &str) -> String {
     match kind {
         "principal" => i18n::t("report_schedules.kind.principal").to_string(),
@@ -342,6 +453,17 @@ pub fn format_label(format: &str) -> String {
     match format {
         "csv" => i18n::t("report_schedules.format.csv").to_string(),
         "pdf" => i18n::t("report_schedules.format.pdf").to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Localized channel kind shown by the schedule channel picker.
+pub fn channel_kind_label(kind: &str) -> String {
+    match kind {
+        "email" => i18n::t("report_schedules.channel_kind.email").to_string(),
+        "webhook" => i18n::t("report_schedules.channel_kind.webhook").to_string(),
+        "slack" => i18n::t("report_schedules.channel_kind.slack").to_string(),
+        "teams" => i18n::t("report_schedules.channel_kind.teams").to_string(),
         other => other.to_string(),
     }
 }
@@ -591,7 +713,7 @@ impl ReportSchedulesState {
 
     pub fn open_form(&mut self, schedule: Option<&api::ReportSchedule>) {
         let mut form = form_from(schedule);
-        form.focused_field = Some(NAME_FIELD);
+        form.set_focus(Some(ScheduleFocus::Name));
         self.form = Some(form);
         self.confirm_delete = None;
         self.action_error = None;
@@ -628,8 +750,20 @@ impl ReportSchedulesState {
 
     pub fn set_focused_field(&mut self, slot: Option<usize>) {
         if let Some(form) = self.form.as_mut().filter(|form| !form.saving) {
-            form.focused_field = slot;
+            form.set_focused_slot(slot);
         }
+    }
+
+    pub fn focused_control(&self) -> Option<ScheduleFocus> {
+        let form = self.form.as_ref().filter(|form| !form.saving)?;
+        form.focus
+    }
+
+    pub fn move_focus(&mut self, forward: bool, channel_count: usize) -> bool {
+        let Some(form) = self.form.as_mut().filter(|form| !form.saving) else {
+            return false;
+        };
+        form.move_focus(forward, channel_count)
     }
 
     /// First call asks for confirmation; the next on the same id deletes it.
@@ -1001,6 +1135,118 @@ mod tests {
 
     fn schedule_without_run() -> api::ReportSchedule {
         api::ReportSchedule::default()
+    }
+
+    #[test]
+    fn focus_order_follows_kind_cadence_and_controls() {
+        use ScheduleFocus::*;
+        assert_eq!(
+            focus_order("instance", "daily", 0),
+            vec![Name, Kind, Instance, Range, Cadence, Time, Format, Enabled]
+        );
+        assert_eq!(
+            focus_order("principal", "weekly", 2),
+            vec![
+                Name,
+                Kind,
+                Instance,
+                Principal,
+                Range,
+                Cadence,
+                Weekday,
+                Time,
+                Format,
+                Channel(0),
+                Channel(1),
+                Enabled,
+            ]
+        );
+        assert_eq!(
+            focus_order("risk", "daily", 1),
+            vec![
+                Name,
+                Kind,
+                Instance,
+                Preset,
+                Range,
+                Cadence,
+                Time,
+                Format,
+                Channel(0),
+                Enabled,
+            ]
+        );
+        assert_eq!(
+            focus_order("risk", "weekly", 0),
+            vec![
+                Name,
+                Kind,
+                Instance,
+                Preset,
+                Range,
+                Cadence,
+                Weekday,
+                Time,
+                Format,
+                Enabled,
+            ]
+        );
+    }
+
+    #[test]
+    fn focus_cycling_wraps_and_updates_text_slot() {
+        use ScheduleFocus::*;
+        let mut form = ScheduleForm::new();
+        form.kind = "principal".into();
+        form.cadence = "weekly".into();
+        form.focus = Some(Name);
+        form.focused_field = Some(NAME_FIELD);
+        assert_eq!(step_focus(&focus_order("principal", "weekly", 0), None, true), Some(Name));
+        assert_eq!(step_focus(&focus_order("principal", "weekly", 0), None, false), Some(Enabled));
+        assert_eq!(step_focus(&focus_order("principal", "weekly", 0), Some(Enabled), true), Some(Name));
+        assert_eq!(step_focus(&focus_order("principal", "weekly", 0), Some(Name), false), Some(Enabled));
+        // Conditional skip: a hidden field is never a stop, and an old hidden
+        // focus falls back into the current order.
+        form.kind = "instance".into();
+        let order = form.focus_order(0);
+        assert!(!order.contains(&Principal));
+        assert_eq!(step_focus(&order, Some(Principal), true), Some(Name));
+        form.kind = "principal".into();
+
+        form.move_focus(true, 0);
+        assert_eq!(form.focus, Some(Kind));
+        assert_eq!(form.focused_field, None);
+        form.move_focus(true, 0);
+        assert_eq!(form.focus, Some(Instance));
+        form.move_focus(true, 0);
+        assert_eq!(form.focus, Some(Principal));
+        assert_eq!(form.focused_field, Some(PRINCIPAL_FIELD));
+        form.move_focus(false, 0);
+        assert_eq!(form.focus, Some(Instance));
+        assert_eq!(form.focused_field, None);
+        form.focus = Some(Enabled);
+        form.focused_field = None;
+        form.move_focus(true, 0);
+        assert_eq!(form.focus, Some(Name));
+        assert_eq!(form.focused_field, Some(NAME_FIELD));
+        form.move_focus(false, 0);
+        assert_eq!(form.focus, Some(Enabled));
+        assert_eq!(form.focused_field, None);
+
+        let mut state = ReportSchedulesState::default();
+        state.form = Some(form);
+        state.move_focus(true, 0);
+        assert_eq!(state.focused_control(), Some(Name));
+        assert_eq!(state.focused_slot(), Some(NAME_FIELD));
+    }
+
+    #[test]
+    fn channel_kind_labels_localize_email_and_keep_others() {
+        assert_eq!(channel_kind_label("email"), "Correo");
+        assert_eq!(channel_kind_label("webhook"), "Webhook");
+        assert_eq!(channel_kind_label("slack"), "Slack");
+        assert_eq!(channel_kind_label("teams"), "Teams");
+        assert_eq!(channel_kind_label("other"), "other");
     }
 
     #[test]

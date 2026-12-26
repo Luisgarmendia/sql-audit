@@ -273,7 +273,7 @@ impl QueryResult {
     }
 }
 
-/// One audit record of a split statement, as `GET /api/events/{id}` returns it.
+/// One audit part of a split statement, as `GET /api/events/{id}` returns it.
 #[derive(Debug, Clone, Deserialize)]
 pub struct EventPart {
     #[serde(default)]
@@ -286,6 +286,15 @@ pub struct EventPart {
     pub is_this: bool,
 }
 
+/// Missing sequence-number range of an incomplete split statement.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub struct EventPartRange {
+    #[serde(default)]
+    pub from: i64,
+    #[serde(default)]
+    pub to: i64,
+}
+
 /// `GET /api/events/{id}`: the event plus the statement reconstructed from
 /// every contiguous part of the same `occurred_at` and `session_id`.
 #[derive(Debug, Clone, Deserialize)]
@@ -296,6 +305,13 @@ pub struct EventDetail {
     pub parts: Vec<EventPart>,
     #[serde(default, deserialize_with = "null_as_empty_string")]
     pub joined_statement: String,
+    /// The statement text is not known to be whole.
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub statement_incomplete: bool,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub missing_parts: Vec<EventPartRange>,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub missing_end: bool,
     /// Derived result of the linked batch for row-count databases.
     #[serde(default)]
     pub query_result: Option<QueryResult>,
@@ -8421,6 +8437,26 @@ mod tests {
         assert!(detail.parts[1].is_this);
         assert_eq!(detail.parts[1].sequence_no, 2);
         assert_eq!(detail.joined_statement, "A\nB");
+        assert!(!detail.statement_incomplete);
+        assert!(detail.missing_parts.is_empty());
+        assert!(!detail.missing_end);
+    }
+
+    #[test]
+    fn event_detail_parses_incomplete_statement_ranges() {
+        let body = br#"{"id":"p3","occurred_at":"t","received_at":"t","instance_id":"i","engine":"e","category":"c","action":"a","principal":"p","success":true,"severity":"s","session_id":"s","sequence_no":3,"raw":"{}","parts":[],"joined_statement":"","statement_incomplete":true,"missing_parts":[{"from":1,"to":2},{"from":4,"to":4}],"missing_end":true}"#;
+        let detail = parse_event_detail(body).unwrap();
+        assert!(detail.statement_incomplete);
+        assert_eq!(detail.missing_parts.len(), 2);
+        assert_eq!(detail.missing_parts[0], EventPartRange { from: 1, to: 2 });
+        assert_eq!(detail.missing_parts[1], EventPartRange { from: 4, to: 4 });
+        assert!(detail.missing_end);
+
+        let empty = br#"{"id":"p4","occurred_at":"t","received_at":"t","instance_id":"i","engine":"e","category":"c","action":"a","principal":"p","success":true,"severity":"s","session_id":"s","sequence_no":4,"raw":"{}","statement_incomplete":true,"missing_parts":null,"missing_end":false}"#;
+        let detail = parse_event_detail(empty).unwrap();
+        assert!(detail.statement_incomplete);
+        assert!(detail.missing_parts.is_empty());
+        assert!(!detail.missing_end);
     }
 
     #[test]
