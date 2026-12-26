@@ -16,3 +16,5 @@
 ## Log
 - L1 User request verbatim S1; observed defects S2; scope S3-S6 and tasks T1-T3.
 - L2 Published: commits eaac08c (docs mobile header + TOC accordion) and 0399795 (landing mobile overhaul + landing.js scroll motion); verified local CDP 320-1440 EN/ES no overflow; Pages deploy 52015838119 success; live verified home 200 (landing.js referenced, 37663 bytes), docs 200 (docs-toc-toggle, 185115 bytes), assets/landing.js 200.
+
+- L3 Header follow-up: commit 7bf20c2 fixes .header-inner padding override + dynamic nav aria-label/dynamic ES/EN labels; CDP 320-430 EN/ES clean margins (12-17.2px), one toggle icon, no overflow; Pages deploy 52017130422 success; live styles.css 200 contains padding-top: 10px fix.
