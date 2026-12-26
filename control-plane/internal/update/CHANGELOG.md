@@ -5,6 +5,42 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
 ## [Sin publicar]
 
+## [0.1.59] - 2026-12-25
+
+### Antes de actualizar
+
+- Haga una copia de seguridad.
+- Actualice el servidor y los agentes; esta versión cambia el servidor (incluye la migración
+  automática de base de datos 0044 y conserva su avance de limpieza de cobertura tras
+  reiniciar) y el agente (ajusta el sondeo en reposo), mientras que las consolas no cambian.
+
+### Novedades
+
+- La limpieza de cobertura de alarmas recuerda ahora su posición entre reinicios y drena hasta
+  1000 filas por ciclo en pasos acotados.
+- Una marca de agua monotónica de cobertura evita que un salto atrás del reloj repita alertas
+  de eventos cuya cobertura ya se había limpiado.
+- El agente deja de consultar en cada sondeo todos los archivos de auditoría con nombre o
+  abiertos que no cambian, cuando el listado de la carpeta informa datos sin cambios, usando el
+  retroceso acotado de archivos en calma (los datos nuevos se siguen detectando en el
+  siguiente sondeo cuando cambian los datos del listado, y en como máximo 4 minutos con un
+  listado obsoleto).
+
+### Mejoras
+
+- Nuevo índice de expresión (migración 0044) para la búsqueda de grupos de incidentes pasados
+  sin distinguir mayúsculas, verificado en el plan de consulta.
+- En un escenario simulado de 10 minutos con 16 archivos abiertos en reposo, las consultas del
+  archivo más reciente por sondeo bajan de 1920 a 112 (unas 17 veces menos).
+- Relojes muy adelantados al futuro elevan de forma conservadora la marca de agua persistida
+  hasta que la hora real los alcanza.
+
+### Correcciones
+
+- Reiniciar el servidor ya no pierde el avance de la limpieza de cobertura.
+- Un reloj atrasado cerca de la ventana de cobertura de 7 días ya no vuelve a alertar de
+  eventos cuya cobertura ya se había limpiado.
+
 ## [0.1.58] - 2026-12-25
 
 ### Antes de actualizar
