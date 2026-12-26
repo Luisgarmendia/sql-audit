@@ -316,7 +316,7 @@ set with `PUT /api/settings/archive` ([HTTP API § Cold archive settings](../../
   recorded hash) and updates `verified_at`/`status`. `POST /api/archive/consult` loads up to 31 verified days into a
   temporary SQLite database under `<data-dir>/archive-consult/` (at most 3 sessions, 1,000,000 events, 30 minutes idle,
   expired every minute, dropped at shutdown and removed at startup) and `GET /api/archive/consult/{session}/events` answers like `/api/events`, labelled as archived
-  data; `q` is a substring search without the index. Nothing unverifiable is ever loaded. See [HTTP API](../../api/http.md#cold-archive-days-verification-and-consult).
+  data, including grouped parity with `grouped=1`; `q` is a substring search without the index. Nothing unverifiable is ever loaded. See [HTTP API](../../api/http.md#cold-archive-days-verification-and-consult).
 - **Offline verification.** `controld verify-archive <dir> --public-key <pem>` verifies every manifest, signature, hash and row
   count under a copy of the archive without the database and exits non-zero on any failure or orphan file
   ([runbook](../../operations/runbooks/archive.md)).

@@ -25,8 +25,8 @@ endpoints are in the [HTTP API](../../api/http.md#cold-archive-days-verification
 
 1. `POST /api/archive/consult` with `{"from_day": "2026-03-01", "to_day": "2026-03-07"}` (at most 31 days). Files are verified first;
    if any fails the request is refused (422) and nothing is loaded.
-2. Query `GET /api/archive/consult/<session>/events?principal=...&q=...` (same filters and paging as `/api/events`). Responses carry
-   `"archived": true` and `X-Archived-Data: true`.
+2. Query `GET /api/archive/consult/<session>/events?principal=...&q=...` (same filters and paging as `/api/events`, including
+   `grouped=1` with the same grouped contract). Responses carry `"archived": true` and `X-Archived-Data: true`.
 3. `DELETE /api/archive/consult/<session>` when done. At most 3 sessions exist at once; each expires 30 minutes after its last use and
    a background task expires them every minute, they are dropped when controld stops, and any leftover is removed when it starts. The temporary databases live in `<data-dir>/archive-consult/` and count toward disk use while open.
 
