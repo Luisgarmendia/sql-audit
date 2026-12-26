@@ -143,6 +143,14 @@ pub fn verdict(existing: bool, findings: &[Finding]) -> Result<Option<String>, S
     }
 }
 
+/// Rejects a config folder whose findings are not empty, always failing closed and
+/// naming the folder.
+pub fn require_config_dir(dir: &Path, findings: &[Finding]) -> Result<(), String> {
+    verdict(false, findings)
+        .map(|_| ())
+        .map_err(|why| format!("{}: {why}", dir.display()))
+}
+
 /// The warning for an installed agent, given the result of looking at its folder.
 pub fn location_warning(looked: anyhow::Result<Vec<Finding>>) -> Option<String> {
     match looked {
@@ -253,6 +261,17 @@ mod tests {
 
     /// A file owned by one member of Administrators: the elevated command refuses it and
     /// says how to fix it; an upgrade goes on with that warning; a new install does not.
+    #[test]
+    fn a_config_folder_is_never_trusted_when_findings_exist() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::En);
+        let dir = Path::new(r"C:\ProgramData\agent config");
+        assert_eq!(require_config_dir(dir, &[]), Ok(()));
+        let found = untrusted_writers(&format!("A|F|{}|{USERS}|{MODIFY}", dir.display()));
+        let text = require_config_dir(dir, &found).unwrap_err();
+        assert!(text.contains("agent config"), "{text}");
+        assert!(text.contains("can modify"), "{text}");
+    }
+
     #[test]
     fn a_file_owned_by_an_individual_administrator_never_blocks_an_upgrade() {
         let _lang = crate::i18n::use_lang(crate::i18n::Lang::Es);

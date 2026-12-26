@@ -687,7 +687,7 @@ fn early_flag_values(args: &[String]) -> (Option<String>, Option<String>) {
 
 /// `BUFFER_PATH` from a config file without requiring the rest of it to validate.
 fn early_file_buffer_path(path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = crate::safefs::read_plain_text(path).ok()?;
     let mut found = None;
     for raw in text.trim_start_matches('\u{feff}').lines() {
         let line = raw.trim();
@@ -778,7 +778,7 @@ pub fn load(
     });
     let file = match &path {
         Some(p) => {
-            let text = std::fs::read_to_string(p)
+            let text = crate::safefs::read_plain_text(p)
                 .with_context(|| format!("reading config file {}", p.display()))?;
             let dir = p
                 .parent()
