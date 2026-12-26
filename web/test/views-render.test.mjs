@@ -71,7 +71,7 @@ const EXPOSED = {
   "ExclusionBuilder.svelte": "submit, understand: () => (understood = true), preview: () => preview, confirming: () => confirming",
   "DatabasesView.svelte": "toggleGroup, collapsed: () => collapsedGroups, saveFollow, followProcedure, unfollow, unfollowProcedure, toggleRowCounts, downloadRowCountsScript, rowCountsError: () => rowCountsError, scriptError: () => scriptError",
   "DatabasesTable.svelte": "groupKeydown, activateGroup",
-  "IntegrityPanel.svelte": "verify, sealNow, exportSeals, verifyResult: () => verifyResult, sealNotice: () => sealNotice, verifyError: () => verifyError, sealError: () => sealError, exportNotice: () => exportNotice, exportError: () => exportError",
+  "IntegrityPanel.svelte": "verify, sealNow, exportSeals, reload, setAlive: (value) => { alive = value; }, verifyResult: () => verifyResult, sealNotice: () => sealNotice, verifyError: () => verifyError, sealError: () => sealError, exportNotice: () => exportNotice, exportError: () => exportError",
   "IncidentDetail.svelte": "downloadEvidence, actionError: () => actionError",
   "EvidenceDialog.svelte": "submit, error: () => error, notice: () => notice, range: () => ({ fromLocal, toLocal }), setRange: (a, b) => { fromLocal = a; toLocal = b; }",
   "ReportSchedules.svelte": "openNew, openEdit, closeForm, formSaved, loadSchedules, loadChannels, toggleSchedule, deleteSchedule, downloadLatest, schedules: () => schedules, actionError: () => actionError, notice: () => notice, loading: () => loading",
@@ -611,6 +611,11 @@ test("integrity panel is read-only for viewers", async () => {
   }, "viewer");
   has(html, "Exportar JSON", "Verificar", "Sellar ahora");
   assert.match(html, /<button[^>]*disabled[^>]*>\s*Sellar ahora/);
+  assert.match(html, />\s*Requiere rol Administrador\s*</);
+  const admin = await renderView("IntegrityPanel.svelte", { loading: false, recon: recData, seals: sealData }, {
+    instance: { id: "i1" }, now: testNow, onClose() {},
+  });
+  lacks(admin, ">Requiere rol Administrador<");
 });
 
 test("integrity panel shows empty states, load errors and verify results", async () => {
@@ -719,6 +724,35 @@ test("integrity panel exports seals through the json download endpoint", async (
     if (previousWindow === undefined) delete globalThis.window;
     else globalThis.window = previousWindow;
   }
+});
+
+test("integrity panel reports its seals to the host view and reloads on demand", async () => {
+  const calls = [];
+  const reported = [];
+  const refreshed = [
+    {
+      id: 2, instance_id: "i1", period_start: "2026-05-01T01:00:00Z", period_end: "2026-05-01T02:00:00Z",
+      event_count: 7, prev_hash: "p", hash: "c".repeat(64), created_at: "2026-05-01T02:00:05Z",
+    },
+  ];
+  globalThis.fetch = async (path, { method = "GET" } = {}) => {
+    calls.push({ method, path });
+    if (path.startsWith("/api/integrity/seals")) return { ok: true, status: 200, json: async () => refreshed };
+    return { ok: true, status: 200, json: async () => recData };
+  };
+  const html = await renderView("IntegrityPanel.svelte", { loading: false, recon: recData, seals: sealData }, {
+    instance: { id: "i1" }, now: testNow, onSeals: (rows) => reported.push(rows),
+  });
+  has(html, "Integridad · i1", "Reconciliación", "Sellos de integridad");
+  lacks(html, ">cerrar<");
+  const view = globalThis.exposedByComponent["IntegrityPanel.svelte"];
+  // A server render runs onDestroy right after rendering; simulate the mounted view.
+  view.setAlive(true);
+  await view.reload();
+  assert.ok(calls.some((call) => call.path === "/api/integrity/reconciliation?instance_id=i1"));
+  assert.ok(calls.some((call) => call.path === "/api/integrity/seals?instance_id=i1"));
+  assert.equal(reported.length, 1);
+  assert.deepEqual(reported[0], refreshed);
 });
 
 test("integrity and resilience strings exist in ES and EN", () => {
@@ -1140,6 +1174,38 @@ test("a partial preview needs the acknowledgement in the quick panel and to re-e
     await view.confirmExclude();
     assert.equal(writes(calls).length, 1);
   }
+});
+
+test("navigation lists the dedicated integrity view after reports and its icon is known", async () => {
+  const { NAV_ITEMS, VIEW_IDS } = await load("constants.js");
+  const ids = NAV_ITEMS.map((item) => item.id);
+  assert.equal(ids.indexOf("integrity"), ids.indexOf("reports") + 1);
+  assert.ok(VIEW_IDS.includes("integrity"));
+  assert.deepEqual(VIEW_IDS, ids);
+  const icon = await renderView("icons/Icon.svelte", {}, { name: "integrity" });
+  has(icon, "<svg", "<path");
+});
+
+test("integrity navigation and view strings exist in ES and EN with key parity", () => {
+  assert.deepEqual(Object.keys(dictionaries.en).sort(), Object.keys(dictionaries.es).sort());
+  const keys = [
+    "nav.integrity", "listTitle.integrity", "hint.integrity", "status.view.integrity",
+    "status.instance", "status.seals", "integrity.filterInstance", "integrity.noInstances",
+    "integrity.emptyInstancesTitle", "integrity.emptyInstancesDetail", "integrity.missingHours",
+    "integrity.sealsNone", "integrity.sealsZero", "integrity.sealsSummary", "integrity.refresh",
+  ];
+  for (const locale of ["es", "en"]) {
+    for (const key of keys) {
+      assert.equal(typeof dictionaries[locale][key], "string", locale + " missing " + key);
+      assert.ok(dictionaries[locale][key].length > 0, locale + " empty " + key);
+    }
+  }
+  assert.equal(dictionaries.es["nav.integrity"], "Integridad");
+  assert.equal(dictionaries.en["nav.integrity"], "Integrity");
+  assert.equal(dictionaries.es["listTitle.integrity"], "integridad · {instance}");
+  assert.equal(dictionaries.es["status.view.integrity"], "integridad");
+  assert.equal(dictionaries.es["integrity.sealsSummary"], "Sellos: {count} · último sello: {last}");
+  assert.equal(dictionaries.es["integrity.missingHours"], "Horas cerradas sin sello: {count}");
 });
 
 test("the complete count names its period in correct Spanish", async () => {
@@ -2083,5 +2149,19 @@ test("dashboard attention routes items to existing views and ignores baseline/un
   const fallbackItems = fallback.attention().items;
   fallback.activateAttention(fallbackItems[0]);
   fallback.activateAttention(fallbackItems[1]);
-  assert.deepEqual(fallbackCalls, ["agents", "agents"]);
+  assert.deepEqual(fallbackCalls, ["agents", "integrity"]);
+
+  const nullInstanceCalls = [];
+  const nullAttention = attentionFixture({
+    items: [
+      { kind: "integrity", code: "integrity_missing_hours", severity: "warn", instance_id: null, instance_name: null, count: 2, last_at: null },
+    ],
+  });
+  await renderView("Dashboard.svelte", {}, dashboardProps(nullAttention, {
+    onOpenIntegrity: (id) => nullInstanceCalls.push(id),
+    onNavigate: (view) => nullInstanceCalls.push("view:" + view),
+  }));
+  const nullView = globalThis.exposedByComponent["Dashboard.svelte"];
+  nullView.activateAttention(nullView.attention().items[0]);
+  assert.deepEqual(nullInstanceCalls, [""]);
 });

@@ -174,8 +174,8 @@
       if (onOpenAgents) onOpenAgents(item.instance_id || "");
       else onNavigate?.("agents");
     } else if (destination === "integrity") {
-      if (onOpenIntegrity && item.instance_id) onOpenIntegrity(item.instance_id);
-      else onNavigate?.("agents");
+      if (onOpenIntegrity) onOpenIntegrity(item.instance_id || "");
+      else onNavigate?.("integrity");
     } else if (destination === "deliveries") {
       onNavigate?.("settings");
     } else if (destination === "maintenance") {

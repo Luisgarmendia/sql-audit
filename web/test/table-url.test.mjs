@@ -96,3 +96,27 @@ test("include_batches defaults off and roundtrips as include_batches=1", () => {
   assert.equal(parseUrlState(query).filters.include_batches, true);
   assert.equal(buildQuery({ view: "alarms", filters, page: 1 }), "?view=alarms");
 });
+
+test("integrity is a non-range view whose instance roundtrips through the URL", () => {
+  const parsed = parseUrlState("?view=integrity&instance=i2");
+  assert.equal(parsed.view, "integrity");
+  assert.equal(parsed.filters.instance, "i2");
+  assert.equal(parsed.filters.range, "all");
+  assert.equal(buildQuery({ view: "integrity", filters: parsed.filters, page: 1 }), "?view=integrity&instance=i2");
+
+  const staleRange = parseUrlState(
+    "?view=integrity&instance=i2&range=7d&from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z"
+  );
+  assert.equal(staleRange.view, "integrity");
+  assert.equal(staleRange.filters.range, "all");
+  assert.equal(staleRange.filters.from, "");
+  assert.equal(staleRange.filters.to, "");
+  assert.equal(
+    buildQuery({
+      view: "integrity",
+      filters: { ...DEFAULT_FILTERS, instance: "i2", range: "7d", from: "a", to: "b" },
+      page: 1,
+    }),
+    "?view=integrity&instance=i2"
+  );
+});

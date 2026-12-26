@@ -1,5 +1,6 @@
-// Pure helpers for the Agents → Integridad panel (reconciliation, seals,
-// verification and JSON export). Contracts: docs/api/http.md § Integrity and
+// Pure helpers for the Integrity view and panel (instance selection, missing
+// seal hours, seals summary, shortcuts, reconciliation, seals, verification
+// and JSON export). Contracts: docs/api/http.md § Integrity and
 // reconciliation.
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -98,4 +99,113 @@ export function shortHash(hash) {
   const value = text(hash);
   if (value.length <= 16) return value;
   return value.slice(0, 8) + "…" + value.slice(-8);
+}
+
+// Known instance ids of the view: registered instances first, then any
+// instance only seen through an agent (same order as the desktop picker).
+export function integrityKnownIds(instances, agents) {
+  const ids = [];
+  const seen = new Set();
+  const push = (value) => {
+    const id = text(value).trim();
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    ids.push(id);
+  };
+  for (const instance of Array.isArray(instances) ? instances : []) {
+    push(instance?.id);
+  }
+  for (const agent of Array.isArray(agents) ? agents : []) {
+    push(agent?.instance_id);
+  }
+  return ids;
+}
+
+export function integrityInstanceOptions(instances, agents, current) {
+  const options = [];
+  const seen = new Set();
+  for (const instance of Array.isArray(instances) ? instances : []) {
+    const id = text(instance?.id).trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const name = text(instance.name);
+    options.push({ value: id, label: !name || name === id ? id : name + " (" + id + ")" });
+  }
+  for (const agent of Array.isArray(agents) ? agents : []) {
+    const id = text(agent?.instance_id).trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    options.push({ value: id, label: id });
+  }
+  const currentId = text(current).trim();
+  if (currentId && !seen.has(currentId)) {
+    options.push({ value: currentId, label: currentId });
+  }
+  return options;
+}
+
+// Keeps the requested instance when it is known (or before the snapshot
+// arrives), otherwise falls back to the first known instance.
+export function resolveIntegrityInstance(selected, known) {
+  const wanted = text(selected).trim();
+  const list = (Array.isArray(known) ? known : [])
+    .map((value) => text(value).trim())
+    .filter(Boolean);
+  if (wanted && (list.length === 0 || list.includes(wanted))) return wanted;
+  return list[0] || null;
+}
+
+// Reads the selected instance's missing seal hours from the normalized
+// dashboard attention block.
+export function missingHoursForInstance(attention, instanceId) {
+  const id = text(instanceId).trim();
+  if (!id) return 0;
+  const rows = Array.isArray(attention?.integrity?.instances) ? attention.integrity.instances : [];
+  const row = rows.find((item) => item && text(item.instance_id).trim() === id);
+  return row && typeof row.missing_hours === "number" && Number.isFinite(row.missing_hours)
+    ? Math.trunc(row.missing_hours)
+    : 0;
+}
+
+function periodEndRank(value) {
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : -Infinity;
+}
+
+// Summary line of the seals list: none loaded, zero seals, or the count with
+// the latest period end (max by parsed time, ties by the string itself).
+export function sealsSummaryState(seals) {
+  if (!Array.isArray(seals)) return { state: "none", count: 0, last: null };
+  if (seals.length === 0) return { state: "zero", count: 0, last: null };
+  let last = null;
+  let rank = -Infinity;
+  for (const seal of seals) {
+    const end = text(seal?.period_end);
+    const endRank = periodEndRank(end);
+    if (last === null || endRank > rank || (endRank === rank && end > last)) {
+      last = end;
+      rank = endRank;
+    }
+  }
+  return { state: "many", count: seals.length, last };
+}
+
+// i instance · s seal · v verify · r refresh (desktop Integrity view).
+export function integrityShortcut(event) {
+  if (!event || event.ctrlKey || event.metaKey || event.altKey) return null;
+  const key = typeof event.key === "string" ? event.key : "";
+  if (key === "r") return "refresh";
+  if (event.repeat) return null;
+  if (key === "i") return "instance";
+  if (key === "s") return "seal";
+  if (key === "v") return "verify";
+  return null;
+}
+
+// Instance requested by an entry point: an Agents row, a dashboard attention
+// instance id or an instance object.
+export function integrityTargetId(target) {
+  if (typeof target === "string") return target.trim();
+  if (!target || typeof target !== "object") return "";
+  return text(target.instance_id || target.id).trim();
 }

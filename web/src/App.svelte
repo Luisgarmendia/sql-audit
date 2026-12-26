@@ -4,7 +4,7 @@
   import { isViewer } from "./lib/auth.svelte.js";
   import { AUTO_REFRESH_MS, NAV_ITEMS, PAGE_SIZE, RANGES } from "./lib/constants.js";
   import { clearError, errorState, reportError } from "./lib/errors.svelte.js";
-  import { displayZone, fmtDateTime, fmtExact, fmtNumber, fmtRelative, rangeBounds } from "./lib/format.js";
+  import { displayZone, fmtDateTime, fmtExact, fmtNumber, fmtRelative, fmtUtc, rangeBounds } from "./lib/format.js";
   import { locale, setLocale, t } from "./lib/i18n.svelte.js";
   import { loadPlatformZone } from "./lib/platformZone.svelte.js";
   import { toggleTheme } from "./lib/theme.svelte.js";
@@ -22,6 +22,16 @@
   } from "./lib/nav.js";
   import Icon from "./lib/icons/Icon.svelte";
   import { buildQuery, DEFAULT_FILTERS, parseUrlState } from "./lib/url.js";
+  import { attentionModel } from "./lib/attention.js";
+  import {
+    integrityInstanceOptions,
+    integrityKnownIds,
+    integrityShortcut,
+    integrityTargetId,
+    missingHoursForInstance,
+    resolveIntegrityInstance,
+    sealsSummaryState,
+  } from "./lib/integrity.js";
   import AgentsTable from "./lib/AgentsTable.svelte";
   import AlarmsView from "./lib/AlarmsView.svelte";
   import Dashboard from "./lib/Dashboard.svelte";
@@ -74,7 +84,9 @@
   let selectedInstanceId = $state(null);
   let ruleFormOpen = $state(false);
   let certPanel = $state(null); // { mode: "revoke" | "certs", instance }
-  let integrityFor = $state(null); // { instance }
+  let integrityPanel = $state(null);
+  let integritySelectEl = $state(null);
+  let integritySeals = $state(null); // { instanceId, rows } reported by the panel
   let scriptsFor = $state(null); // instance whose SQL scripts panel is open
   let scriptsInitial = $state(""); // script preselected in that panel
   let alarmsTick = $state(0);
@@ -188,6 +200,39 @@
     return options;
   });
 
+  let integrityOptions = $derived.by(() =>
+    integrityInstanceOptions(instances || [], agentRows || [], filters.instance)
+  );
+  let integrityInstanceId = $derived.by(() => {
+    const known = integrityKnownIds(instances || [], agentRows || []);
+    return resolveIntegrityInstance(filters.instance, known);
+  });
+  let integrityInstance = $derived.by(() => {
+    const id = integrityInstanceId;
+    if (!id) return null;
+    const row = (instances || []).find((inst) => inst.id === id);
+    return row || { id, name: id };
+  });
+  let integrityAttention = $derived(attentionModel(dashboard?.attention));
+  let integrityMissingHours = $derived(
+    integrityInstance ? missingHoursForInstance(integrityAttention, integrityInstance.id) : 0
+  );
+  let integritySealRows = $derived(
+    integritySeals && integritySeals.instanceId === integrityInstanceId ? integritySeals.rows : null
+  );
+  let integritySummaryText = $derived.by(() => {
+    const summary = sealsSummaryState(integritySealRows);
+    if (summary.state === "none") return t("integrity.sealsNone");
+    if (summary.state === "zero") return t("integrity.sealsZero");
+    return t("integrity.sealsSummary", {
+      count: fmtNumber(summary.count),
+      last: summary.last ? fmtDateTime(summary.last, fmtUtc) : "—",
+    });
+  });
+  let integrityMissingText = $derived(
+    t("integrity.missingHours", { count: fmtNumber(integrityMissingHours) })
+  );
+
   let databaseOptions = $derived.by(() => {
     const all = databases || [];
     const scoped = filters.instance ? all.filter((db) => db.instance_id === filters.instance) : all;
@@ -259,6 +304,7 @@
     if (view === "alarms") return t("listTitle.alarms");
     if (view === "noise") return t("listTitle.noise", { range: filters.range });
     if (view === "reports") return t("reports.title");
+    if (view === "integrity") return t("listTitle.integrity", { instance: integrityInstanceId || "—" });
     if (view === "settings") return t("listTitle.settings");
     return view;
   });
@@ -537,10 +583,29 @@
   }
 
   function openIntegrity(target) {
-    const id = target?.instance_id || target?.id;
-    if (!id) return;
-    const row = (instances || []).find((inst) => inst.id === id) || { id };
-    integrityFor = { instance: row };
+    const instanceId = integrityTargetId(target);
+    if (view !== "integrity") {
+      navigate("integrity", { instance: instanceId });
+      return;
+    }
+    if (!instanceId || filters.instance === instanceId) return;
+    filters = { ...filters, instance: instanceId };
+    clearError();
+    writeUrl();
+  }
+
+  function setIntegrityInstance(instanceId) {
+    const next = typeof instanceId === "string" ? instanceId.trim() : "";
+    if (filters.instance === next) return;
+    filters = { ...filters, instance: next };
+    clearError();
+    writeUrl();
+  }
+
+  function refreshIntegrity() {
+    clearError();
+    loadDashboard();
+    integrityPanel?.reload?.();
   }
 
   async function openScripts(instance = selectedInstance, initial = "") {
@@ -555,13 +620,6 @@
   function dashboardOpenAgents(instanceId) {
     navigate("agents");
     agentsInstanceFilter = instanceId || "";
-  }
-
-  function dashboardOpenIntegrity(instanceId) {
-    navigate("agents");
-    if (!instanceId) return;
-    agentsInstanceFilter = instanceId;
-    openIntegrity({ id: instanceId });
   }
 
   async function openNewRule() {
@@ -608,7 +666,6 @@
     serverPanel = null;
     scriptsFor = null;
     certPanel = null;
-    integrityFor = null;
     instanceNotice = "";
     ruleFormOpen = false;
     collapseDetail();
@@ -851,8 +908,10 @@
 
   function dashboardQuery() {
     const params = new URLSearchParams();
-    params.set("range", filters.range);
-    if (filters.instance) params.set("instance", filters.instance);
+    // The Integrity view has no range control: its missing hours use the
+    // dashboard default window over every known instance.
+    params.set("range", view === "integrity" ? "24h" : filters.range);
+    if (view !== "integrity" && filters.instance) params.set("instance", filters.instance);
     return "/api/dashboard?" + params.toString();
   }
 
@@ -989,13 +1048,14 @@
     loadOverview();
     loadOptions();
     loadAgents();
-    if (view === "dashboard") loadDashboard();
+    if (view === "dashboard" || view === "integrity") loadDashboard();
+    if (view === "integrity" && !auto) integrityPanel?.reload?.();
     // An open exclusion editor lives in a row: an automatic reload could drop it.
     if (view === "audit" && !(auto && openEditors.size)) loadEvents({ clear: false });
   }
 
   function abortIfNotNeeded() {
-    if (view !== "dashboard") {
+    if (view !== "dashboard" && view !== "integrity") {
       dashboardSeq++;
       dashboardAbort?.abort();
       dashboardAbort = null;
@@ -1163,7 +1223,7 @@
     if (!narrow) drawerOpen = false;
   }
 
-  function navigate(nextView) {
+  function navigate(nextView, { instance = "" } = {}) {
     drawerOpen = false;
     evidenceOpen = false;
     if (view === nextView) return;
@@ -1177,13 +1237,13 @@
         : nextView === "reports"
           ? { range: "today" }
           : {}),
+      ...(nextView === "integrity" && instance ? { instance } : {}),
     };
     page = 1;
     incidentId = "";
     serverPanel = null;
     scriptsFor = null;
     certPanel = null;
-    integrityFor = null;
     instanceNotice = "";
     ruleFormOpen = false;
     collapseDetail();
@@ -1192,8 +1252,8 @@
     writeUrl();
     loadOverview();
     if (instances === null || databases === null) loadOptions();
-    if (nextView === "agents" && agentRows === null) loadAgents();
-    if (nextView === "dashboard") loadDashboard({ clear: true });
+    if ((nextView === "agents" || nextView === "integrity") && agentRows === null) loadAgents();
+    if (nextView === "dashboard" || nextView === "integrity") loadDashboard({ clear: true });
     if (nextView === "audit") loadEvents({ clear: true });
   }
 
@@ -1225,16 +1285,15 @@
     serverPanel = null;
     scriptsFor = null;
     certPanel = null;
-    integrityFor = null;
     ruleFormOpen = false;
     collapseDetail();
     abortIfNotNeeded();
     clearError();
     loadOverview();
     if (instances === null || databases === null) loadOptions();
-    if (view === "dashboard") loadDashboard({ clear: true });
+    if (view === "dashboard" || view === "integrity") loadDashboard({ clear: true });
     if (view === "audit") loadEvents({ clear: true });
-    else if (view === "agents" && agentRows === null) loadAgents();
+    else if ((view === "agents" || view === "integrity") && agentRows === null) loadAgents();
   }
 
   function retryError() {
@@ -1389,6 +1448,29 @@
       openEditServer();
       return;
     }
+    if (view === "integrity") {
+      const action = integrityShortcut(event);
+      if (action === "instance") {
+        event.preventDefault();
+        integritySelectEl?.focus();
+        return;
+      }
+      if (action === "seal") {
+        event.preventDefault();
+        integrityPanel?.sealNow?.();
+        return;
+      }
+      if (action === "verify") {
+        event.preventDefault();
+        integrityPanel?.verify?.();
+        return;
+      }
+      if (action === "refresh") {
+        event.preventDefault();
+        refreshIntegrity();
+        return;
+      }
+    }
 
     if (event.key === "j" || event.key === "ArrowDown") {
       if (view !== "audit") return;
@@ -1430,7 +1512,7 @@
     loadOptions();
     loadAgents();
     checkUpdate();
-    if (view === "dashboard") loadDashboard({ clear: true });
+    if (view === "dashboard" || view === "integrity") loadDashboard({ clear: true });
     if (view === "audit") loadEvents({ clear: true });
 
     const ticker = setInterval(() => {
@@ -1596,6 +1678,8 @@
         </span>
       {:else if view === "logs"}
         <span class="list-hint">{t("hint.logs")}</span>
+      {:else if view === "integrity"}
+        <span class="list-hint">{t("hint.integrity")}</span>
       {:else if view === "settings"}
         <span class="list-hint">{t("hint.settings")}</span>
       {/if}
@@ -1640,7 +1724,7 @@
           onNavigate={navigate}
           agents={agentRows}
           onOpenAgents={dashboardOpenAgents}
-          onOpenIntegrity={dashboardOpenIntegrity}
+          onOpenIntegrity={openIntegrity}
         />
       </section>
     {:else if view === "audit"}
@@ -1829,15 +1913,6 @@
             />
           {/key}
         {/if}
-        {#if integrityFor}
-          {#key integrityFor.instance.id}
-            <IntegrityPanel
-              instance={integrityFor.instance}
-              now={nowMs}
-              onClose={() => (integrityFor = null)}
-            />
-          {/key}
-        {/if}
         <AgentsTable
           rows={agentRows}
           instanceFilter={agentsInstanceFilter}
@@ -1850,6 +1925,51 @@
           onCerts={(row) => openCertPanel("certs", row)}
           onIntegrity={openIntegrity}
         />
+      </section>
+    {:else if view === "integrity"}
+      <section class="content" aria-busy={optionsLoading || agentsLoading}>
+        <div class="section-head">
+          <label class="f">
+            <span class="f-label">{t("integrity.filterInstance")}</span>
+            <select
+              bind:this={integritySelectEl}
+              aria-label={t("integrity.filterInstance")}
+              value={integrityInstanceId || ""}
+              disabled={integrityOptions.length === 0}
+              onchange={(event) => setIntegrityInstance(event.currentTarget.value)}
+            >
+              {#if !integrityInstanceId}
+                <option value="">{t("integrity.noInstances")}</option>
+              {/if}
+              {#each integrityOptions as option (option.value)}
+                <option value={option.value}>{option.label}</option>
+              {/each}
+            </select>
+          </label>
+          <span class="section-tools">
+            <button type="button" class="copy-btn" onclick={refreshIntegrity}>{t("integrity.refresh")}</button>
+          </span>
+        </div>
+        {#if integrityInstance}
+          <p class="form-hint" role="status">
+            <span>{integritySummaryText}</span> · <span>{integrityMissingText}</span>
+          </p>
+          {#key integrityInstance.id}
+            <IntegrityPanel
+              instance={integrityInstance}
+              now={nowMs}
+              bind:this={integrityPanel}
+              onSeals={(rows) => (integritySeals = { instanceId: integrityInstance.id, rows })}
+            />
+          {/key}
+        {:else if optionsLoading || agentsLoading}
+          <p class="c-faint" role="status">{t("common.loading")}</p>
+        {:else}
+          <div class="panel">
+            <p>{t("integrity.emptyInstancesTitle")}</p>
+            <p class="form-hint">{t("integrity.emptyInstancesDetail")}</p>
+          </div>
+        {/if}
       </section>
     {:else if view === "settings"}
       {#if isViewer()}
@@ -1930,6 +2050,9 @@
       {:else if view === "reports"}
         {t("status.view")} <b>{t("status.view.reports")}</b> · {t("status.window")} <b>{rangeLabel}</b> · {t("status.scope")}
         <b>{filters.instance || t("status.allInstances")}</b>
+      {:else if view === "integrity"}
+        {t("status.view")} <b>{t("status.view.integrity")}</b> · {t("status.instance")} <b>{integrityInstanceId || "—"}</b> · {t("status.seals")}
+        <b>{integritySealRows ? fmtNumber(integritySealRows.length) : 0}</b>
       {:else if view === "noise"}
         {t("status.view")} <b>{t("status.view.noise")}</b> · {t("status.scope")} <b>{filters.instance || t("status.allInstances")}</b> · {t("status.window")}
         <b>{t("status.windowLast", { range: filters.range })}</b>

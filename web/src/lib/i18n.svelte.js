@@ -101,6 +101,7 @@ export const en = {
   "nav.noise": "Noise",
   "nav.settings": "Settings",
   "nav.reports": "Reports",
+  "nav.integrity": "Integrity",
   "nav.expand": "Expand sidebar",
   "nav.collapse": "Collapse sidebar",
   "nav.menu": "Open navigation menu",
@@ -166,6 +167,7 @@ export const en = {
   "listTitle.alarms": "alarms",
   "listTitle.noise": "noise / exclusions · last {range}",
   "listTitle.settings": "settings",
+  "listTitle.integrity": "integrity · {instance}",
 
   "palette.title": "Command palette",
   "palette.closeAria": "Close command palette",
@@ -253,6 +255,7 @@ export const en = {
   "hint.agentsOffline": "offline",
   "hint.logs": "newest first · filter by agent and level · auto-refresh 15s",
   "hint.settings": "storage, retention and backup",
+  "hint.integrity": "i instance · s seal (admin) · v verify · r refresh",
 
   "pager.info": "rows {start}–{end} of {total} · page {page}/{pages} · {limit}/page",
   "pager.prev": "‹ prev",
@@ -1171,6 +1174,9 @@ export const en = {
   "status.view.noise": "noise / exclusions",
   "status.view.settings": "settings",
   "status.view.reports": "reports",
+  "status.view.integrity": "integrity",
+  "status.instance": "instance:",
+  "status.seals": "seals",
   "status.windowLast": "last {range}",
 
   "statusbar.shortcutsAria": "Keyboard shortcuts",
@@ -1480,6 +1486,7 @@ export const es = {
   "nav.noise": "Ruido",
   "nav.settings": "Ajustes",
   "nav.reports": "Informes",
+  "nav.integrity": "Integridad",
   "nav.expand": "Expandir barra lateral",
   "nav.collapse": "Contraer barra lateral",
   "nav.menu": "Abrir menú de navegación",
@@ -1545,6 +1552,7 @@ export const es = {
   "listTitle.alarms": "alarmas",
   "listTitle.noise": "ruido / exclusiones · últimas {range}",
   "listTitle.settings": "ajustes",
+  "listTitle.integrity": "integridad · {instance}",
 
   "palette.title": "Paleta de comandos",
   "palette.closeAria": "Cerrar paleta de comandos",
@@ -1632,6 +1640,7 @@ export const es = {
   "hint.agentsOffline": "sin conexión",
   "hint.logs": "más recientes primero · filtra por agente y nivel · autoactualización 15 s",
   "hint.settings": "almacenamiento, retención y copia de seguridad",
+  "hint.integrity": "i instancia · s sellar (admin) · v verificar · r actualizar",
 
   "pager.info": "filas {start}–{end} de {total} · página {page}/{pages} · {limit}/página",
   "pager.prev": "‹ anterior",
@@ -2550,6 +2559,9 @@ export const es = {
   "status.view.noise": "ruido / exclusiones",
   "status.view.settings": "ajustes",
   "status.view.reports": "informes",
+  "status.view.integrity": "integridad",
+  "status.instance": "instancia:",
+  "status.seals": "sellos",
   "status.windowLast": "últimas {range}",
 
   "statusbar.shortcutsAria": "Atajos de teclado",

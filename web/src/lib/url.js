@@ -40,7 +40,10 @@ export function parseUrlState(search) {
   const parsedPage = Number.parseInt(params.get("page") || "1", 10);
 
   let range;
-  if (view === "reports") {
+  if (view === "integrity") {
+    // Integrity is a non-range view: never carry a window in its URL.
+    range = "all";
+  } else if (view === "reports") {
     range = REPORT_RANGES.includes(rangeParam) ? rangeParam : "today";
   } else if (view === "timeline") {
     range = TIMELINE_RANGES.includes(rangeParam) ? rangeParam : "24h";
@@ -58,8 +61,8 @@ export function parseUrlState(search) {
     filters: {
       q: params.get("q") || "",
       range,
-      from,
-      to,
+      from: view === "integrity" ? "" : from,
+      to: view === "integrity" ? "" : to,
       instance: params.get("instance") || "",
       database: params.get("database") || "",
       object: params.get("object") || "",
@@ -85,10 +88,14 @@ export function buildQuery({ view, filters, page, incident = "" }) {
   const params = new URLSearchParams();
   if (view !== "dashboard") params.set("view", view);
   if (filters.q) params.set("q", filters.q);
-  if (filters.range && (filters.range !== "all" || view === "dashboard" || view === "timeline")) {
+  if (
+    view !== "integrity" &&
+    filters.range &&
+    (filters.range !== "all" || view === "dashboard" || view === "timeline")
+  ) {
     params.set("range", filters.range);
   }
-  if (filters.range === "custom") {
+  if (filters.range === "custom" && view !== "integrity") {
     if (filters.from) params.set("from", filters.from);
     if (filters.to) params.set("to", filters.to);
   }

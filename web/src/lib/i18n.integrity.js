@@ -1,5 +1,6 @@
-// Strings for the audit resilience health reasons and the Agents → Integridad
-// panel (reconciliation, seals, verification and JSON export).
+// Strings for the audit resilience health reasons and the Integrity view and
+// panel (instance picker, seals summary, missing hours, reconciliation, seals,
+// verification and JSON export).
 
 export const integrityEn = {
   "health.reason.exclusions_degraded": "exclusion rules reduced temporarily",
@@ -8,6 +9,15 @@ export const integrityEn = {
 
   "integrity.title": "Integrity · {id}",
   "integrity.open": "Integrity",
+  "integrity.filterInstance": "instance",
+  "integrity.noInstances": "no instances",
+  "integrity.emptyInstancesTitle": "No registered instances",
+  "integrity.emptyInstancesDetail": "Add an instance to list seals, verify and seal closed hours.",
+  "integrity.missingHours": "Closed hours without a seal: {count}",
+  "integrity.sealsNone": "Seals: —",
+  "integrity.sealsZero": "Seals: 0 · last seal: —",
+  "integrity.sealsSummary": "Seals: {count} · last seal: {last}",
+  "integrity.refresh": "↻ Refresh (r)",
   "integrity.openTitle": "Reconciliation and integrity seals for {id}",
   "integrity.reconciliation.title": "Reconciliation",
   "integrity.reconciliation.note": "Counts compare events delivered per audit file since the agent started (at most 200 files, in memory and reset on agent restart) with events stored since that start. Rows still buffered or not yet accepted appear as delivered only until sent; stored-only rows can come from an earlier start, a replay or files beyond the 200 cap.",
@@ -61,6 +71,15 @@ export const integrityEs = {
 
   "integrity.title": "Integridad · {id}",
   "integrity.open": "Integridad",
+  "integrity.filterInstance": "instancia",
+  "integrity.noInstances": "sin instancias",
+  "integrity.emptyInstancesTitle": "Sin instancias registradas",
+  "integrity.emptyInstancesDetail": "Agrega una instancia para listar sellos, verificar y sellar horas cerradas.",
+  "integrity.missingHours": "Horas cerradas sin sello: {count}",
+  "integrity.sealsNone": "Sellos: —",
+  "integrity.sealsZero": "Sellos: 0 · último sello: —",
+  "integrity.sealsSummary": "Sellos: {count} · último sello: {last}",
+  "integrity.refresh": "↻ Actualizar (r)",
   "integrity.openTitle": "Reconciliación y sellos de integridad de {id}",
   "integrity.reconciliation.title": "Reconciliación",
   "integrity.reconciliation.note": "Los conteos comparan los eventos entregados por archivo de auditoría desde que arrancó el agente (como máximo 200 archivos, en memoria y reiniciados con el agente) con los eventos guardados desde ese arranque. Las filas todavía en búfer o no aceptadas aparecen como solo entregadas hasta que se envían; las filas solo guardadas pueden venir de un arranque anterior, de una repetición o de archivos fuera del límite de 200.",

@@ -31,6 +31,7 @@ export const NAV_ITEMS = [
   { id: "noise", label: "Noise" },
   { id: "settings", label: "Settings" },
   { id: "reports", label: "Reports" },
+  { id: "integrity", label: "Integrity" },
 ];
 
 export const ALARM_STATUSES = [

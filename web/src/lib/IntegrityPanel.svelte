@@ -13,7 +13,7 @@
     verifyPath,
   } from "./integrity.js";
 
-  let { instance, now = 0, onClose } = $props();
+  let { instance, now = 0, onClose, onSeals } = $props();
 
   let ro = $derived(auth.role === "viewer");
   let loading = $state(true);
@@ -63,7 +63,9 @@
     try {
       const data = await apiJSON(sealsPath(instance.id));
       if (!alive) return;
-      seals = Array.isArray(data) ? data : [];
+      const rows = Array.isArray(data) ? data : [];
+      seals = rows;
+      onSeals?.(rows);
     } catch (err) {
       if (!alive) return;
       sealsError = t("integrity.seals.loadFailed") + ": " + errMsg(err);
@@ -74,6 +76,11 @@
     loading = true;
     await Promise.all([loadReconciliation(), loadSeals()]);
     if (alive) loading = false;
+  }
+
+  // Host view refresh action and "r" shortcut reload both blocks.
+  export function reload() {
+    return load();
   }
 
   async function verify() {
@@ -144,7 +151,9 @@
 <section class="panel integrity-panel" aria-labelledby="integrity-title">
   <header class="panel-head">
     <h2 id="integrity-title">{t("integrity.title", { id: instance.id })}</h2>
-    <button type="button" class="copy-btn" onclick={() => onClose?.()}>{t("common.close")}</button>
+    {#if onClose}
+      <button type="button" class="copy-btn" onclick={() => onClose?.()}>{t("common.close")}</button>
+    {/if}
   </header>
 
   {#if loading && recon === null && seals === null}
@@ -230,6 +239,7 @@
           <button type="button" class="copy-btn" disabled={verifying} onclick={verify}>
             {verifying ? t("integrity.verifying") : t("integrity.verify")}
           </button>
+          {#if ro}<span class="form-hint">{t("auth.needsAdmin")}</span>{/if}
         </div>
       </div>
       <p class="form-hint">{t("integrity.seals.note")}</p>
