@@ -168,7 +168,8 @@ a:hover {
   align-items: center;
   gap: 12px;
   min-height: 64px;
-  padding: 10px 0;
+  padding-top: 10px;
+  padding-bottom: 10px;
   flex-wrap: wrap;
 }
 
@@ -242,6 +243,8 @@ a:hover {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: 0 0 auto;
+  min-width: 0;
 }
 
 .nav-toggle {
@@ -1722,7 +1725,8 @@ body.search-open {
     flex-wrap: wrap;
     gap: 8px 10px;
     min-height: 58px;
-    padding: 8px 0;
+    padding-top: 8px;
+    padding-bottom: 8px;
   }
 
   .header-actions {

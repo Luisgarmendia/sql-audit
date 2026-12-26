@@ -38,6 +38,11 @@
       return nav.classList.contains('is-open');
     }
 
+    var isSpanish = (document.documentElement.getAttribute('lang') || 'en').toLowerCase().indexOf('es') === 0;
+    var navLabels = isSpanish
+      ? { open: 'Abrir menú de navegación', close: 'Cerrar menú de navegación' }
+      : { open: 'Open navigation menu', close: 'Close navigation menu' };
+
     function setOpen(open) {
       if (open) {
         nav.classList.add('is-open');
@@ -45,9 +50,11 @@
         nav.classList.remove('is-open');
       }
       toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      toggle.setAttribute('aria-label', open ? navLabels.close : navLabels.open);
     }
 
     document.documentElement.classList.add('js-nav');
+    toggle.setAttribute('aria-label', navLabels.open);
 
     toggle.addEventListener('click', function () {
       setOpen(!isOpen());
