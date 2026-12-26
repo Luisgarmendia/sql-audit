@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 
 use crate::api;
 use crate::auth;
+use crate::backup::wipe;
 use crate::format;
 use crate::i18n;
 use crate::text_edit::EditState;
@@ -14,6 +15,8 @@ use crate::text_edit::EditState;
 pub const NAME_FIELD: usize = 0;
 pub const EXPIRY_FIELD: usize = 1;
 pub const FIELD_COUNT: usize = 2;
+/// Verification-code field of the MFA subsection.
+pub const MFA_CODE_FIELD: usize = 2;
 pub const MAX_NAME_RUNES: usize = 100;
 pub const MAX_EXPIRY_DAYS: i64 = 3650;
 pub const SCOPES: [&str; 2] = ["read", "admin"];
@@ -332,6 +335,351 @@ pub struct SecretReveal {
     pub copied: bool,
 }
 
+/// MFA applies only to directory (LDAP) login sessions.
+pub fn mfa_available(method: auth::Method) -> bool {
+    method == auth::Method::Ldap
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MfaPhase {
+    Unknown,
+    NotEnrolled,
+    Pending,
+    Enrolled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MfaEnrollmentReveal {
+    pub secret: String,
+    pub otpauth_uri: String,
+    pub recovery_codes: Vec<String>,
+    pub secret_copied: bool,
+    pub uri_copied: bool,
+    pub codes_copied: bool,
+}
+
+impl MfaEnrollmentReveal {
+    pub fn recovery_codes_text(&self) -> String {
+        self.recovery_codes.join("\n")
+    }
+}
+
+/// Localized error for an MFA endpoint failure; unknown details keep the
+/// generic MFA wrapper.
+pub fn map_mfa_error(error: &str) -> String {
+    if error.contains("mfa requires a directory session") {
+        i18n::t("security.mfa_unavailable").to_string()
+    } else if error.contains("mfa is already enrolled") {
+        i18n::t("security.mfa_err_already").to_string()
+    } else if error.contains("invalid code") {
+        i18n::t("security.mfa_err_invalid_code").to_string()
+    } else if error.contains("no pending enrollment") {
+        i18n::t("security.mfa_err_no_pending").to_string()
+    } else if error.contains("mfa is not enrolled") {
+        i18n::t("security.mfa_err_not_enrolled").to_string()
+    } else {
+        i18n::t_fmt("security.mfa_err_failed", &[("error", error)])
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MfaState {
+    pub status: Option<api::MfaStatus>,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub busy: bool,
+    pub reveal: Option<MfaEnrollmentReveal>,
+    pub code: String,
+    pub code_edit: EditState,
+    pub message: Option<SecurityMessage>,
+    generation: u64,
+    action_generation: u64,
+}
+
+impl Default for MfaState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MfaState {
+    pub fn new() -> Self {
+        Self {
+            status: None,
+            loading: false,
+            error: None,
+            busy: false,
+            reveal: None,
+            code: String::new(),
+            code_edit: EditState::default(),
+            message: None,
+            generation: 0,
+            action_generation: 0,
+        }
+    }
+
+    pub fn phase(&self) -> MfaPhase {
+        match &self.status {
+            Some(status) if status.enrolled => MfaPhase::Enrolled,
+            Some(status) if status.pending => MfaPhase::Pending,
+            Some(_) => MfaPhase::NotEnrolled,
+            None => MfaPhase::Unknown,
+        }
+    }
+
+    pub fn input_visible(&self) -> bool {
+        matches!(self.phase(), MfaPhase::Pending | MfaPhase::Enrolled)
+    }
+
+    fn clear_code(&mut self) {
+        wipe(&mut self.code);
+        self.code_edit.reset();
+    }
+
+    pub fn edited(&mut self) {
+        self.message = None;
+    }
+
+    pub fn start_status_load(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.loading = true;
+        self.error = None;
+        self.generation
+    }
+
+    pub fn finish_status_load(
+        &mut self,
+        generation: u64,
+        result: Result<api::MfaStatus, String>,
+    ) {
+        if generation != self.generation {
+            return;
+        }
+        self.loading = false;
+        match result {
+            Ok(status) => {
+                if !status.pending {
+                    self.reveal = None;
+                }
+                self.status = Some(status);
+                self.error = None;
+            }
+            Err(error) => {
+                self.error = Some(error);
+            }
+        }
+    }
+
+    pub fn abort_status_load(&mut self, generation: u64) {
+        if generation == self.generation {
+            self.loading = false;
+        }
+    }
+
+    fn start_action(&mut self) -> Option<u64> {
+        if self.busy || self.loading {
+            return None;
+        }
+        self.action_generation = self.action_generation.wrapping_add(1);
+        self.busy = true;
+        self.message = None;
+        Some(self.action_generation)
+    }
+
+    pub fn start_enroll(&mut self) -> Option<u64> {
+        self.start_action()
+    }
+
+    pub fn finish_enroll(
+        &mut self,
+        generation: u64,
+        result: Result<api::MfaEnrollment, String>,
+    ) -> bool {
+        if generation != self.action_generation {
+            return false;
+        }
+        self.busy = false;
+        match result {
+            Ok(enrollment) => {
+                self.status = Some(api::MfaStatus {
+                    enrolled: false,
+                    pending: true,
+                });
+                self.reveal = Some(MfaEnrollmentReveal {
+                    secret: enrollment.secret,
+                    otpauth_uri: enrollment.otpauth_uri,
+                    recovery_codes: enrollment.recovery_codes,
+                    secret_copied: false,
+                    uri_copied: false,
+                    codes_copied: false,
+                });
+                self.error = None;
+                self.clear_code();
+                self.message = Some(SecurityMessage {
+                    ok: true,
+                    text: i18n::t("security.mfa_enroll_started").to_string(),
+                });
+            }
+            Err(error) => {
+                self.message = Some(SecurityMessage {
+                    ok: false,
+                    text: map_mfa_error(&error),
+                });
+            }
+        }
+        true
+    }
+
+    pub fn prepare_confirm(&mut self) -> Result<Option<(u64, String)>, &'static str> {
+        if self.busy || self.loading {
+            return Ok(None);
+        }
+        let code = auth::validate_mfa_code(&self.code)?;
+        let Some(generation) = self.start_action() else {
+            return Ok(None);
+        };
+        self.clear_code();
+        Ok(Some((generation, code)))
+    }
+
+    pub fn prepare_disable(&mut self) -> Result<Option<(u64, String)>, &'static str> {
+        if self.busy || self.loading {
+            return Ok(None);
+        }
+        let code = auth::validate_mfa_code(&self.code)?;
+        let Some(generation) = self.start_action() else {
+            return Ok(None);
+        };
+        self.clear_code();
+        Ok(Some((generation, code)))
+    }
+
+    pub fn finish_confirm(
+        &mut self,
+        generation: u64,
+        result: Result<api::MfaEnrolled, String>,
+    ) -> bool {
+        if generation != self.action_generation {
+            return false;
+        }
+        self.busy = false;
+        match result {
+            Ok(reply) if reply.enrolled => {
+                self.status = Some(api::MfaStatus {
+                    enrolled: true,
+                    pending: false,
+                });
+                self.reveal = None;
+                self.error = None;
+                self.clear_code();
+                self.message = Some(SecurityMessage {
+                    ok: true,
+                    text: i18n::t("security.mfa_enabled").to_string(),
+                });
+            }
+            Ok(_) => {
+                self.message = Some(SecurityMessage {
+                    ok: false,
+                    text: i18n::t("security.mfa_err_unexpected").to_string(),
+                });
+            }
+            Err(error) => {
+                self.message = Some(SecurityMessage {
+                    ok: false,
+                    text: map_mfa_error(&error),
+                });
+            }
+        }
+        true
+    }
+
+    pub fn finish_disable(
+        &mut self,
+        generation: u64,
+        result: Result<api::MfaEnrolled, String>,
+    ) -> bool {
+        if generation != self.action_generation {
+            return false;
+        }
+        self.busy = false;
+        match result {
+            Ok(reply) if !reply.enrolled => {
+                self.status = Some(api::MfaStatus {
+                    enrolled: false,
+                    pending: false,
+                });
+                self.reveal = None;
+                self.error = None;
+                self.clear_code();
+                self.message = Some(SecurityMessage {
+                    ok: true,
+                    text: i18n::t("security.mfa_disabled").to_string(),
+                });
+            }
+            Ok(_) => {
+                self.message = Some(SecurityMessage {
+                    ok: false,
+                    text: i18n::t("security.mfa_err_unexpected").to_string(),
+                });
+            }
+            Err(error) => {
+                self.message = Some(SecurityMessage {
+                    ok: false,
+                    text: map_mfa_error(&error),
+                });
+            }
+        }
+        true
+    }
+
+    pub fn abort_action(&mut self, generation: u64) {
+        if generation == self.action_generation {
+            self.busy = false;
+        }
+    }
+
+    pub fn set_code_error(&mut self, key: &'static str) {
+        self.message = Some(SecurityMessage {
+            ok: false,
+            text: i18n::t(key).to_string(),
+        });
+    }
+
+    pub fn mark_secret_copied(&mut self) {
+        if let Some(reveal) = self.reveal.as_mut() {
+            reveal.secret_copied = true;
+        }
+    }
+
+    pub fn mark_uri_copied(&mut self) {
+        if let Some(reveal) = self.reveal.as_mut() {
+            reveal.uri_copied = true;
+        }
+    }
+
+    pub fn mark_codes_copied(&mut self) {
+        if let Some(reveal) = self.reveal.as_mut() {
+            reveal.codes_copied = true;
+        }
+    }
+
+    pub fn dismiss_reveal(&mut self) {
+        self.reveal = None;
+    }
+
+    /// Leaving Ajustes drops transient MFA state and secrets.
+    pub fn leave(&mut self) {
+        self.loading = false;
+        self.busy = false;
+        self.error = None;
+        self.message = None;
+        self.reveal = None;
+        self.clear_code();
+        self.generation = self.generation.wrapping_add(1);
+        self.action_generation = self.action_generation.wrapping_add(1);
+    }
+}
+
 pub fn token_created_message(name: &str) -> String {
     i18n::t_fmt("security.token_created", &[("name", name)])
 }
@@ -413,6 +761,7 @@ pub struct SecurityState {
     pub confirm: Option<SecurityConfirm>,
     pub secret: Option<SecretReveal>,
     pub message: Option<SecurityMessage>,
+    pub mfa: MfaState,
     pub denied: bool,
 }
 
@@ -448,6 +797,7 @@ impl SecurityState {
             confirm: None,
             secret: None,
             message: None,
+            mfa: MfaState::new(),
             denied: false,
         }
     }
@@ -874,6 +1224,7 @@ impl SecurityState {
         match slot {
             NAME_FIELD => self.form_errors.name = None,
             EXPIRY_FIELD => self.form_errors.expiry_days = None,
+            MFA_CODE_FIELD => self.mfa.edited(),
             _ => {}
         }
     }
@@ -890,7 +1241,8 @@ impl SecurityState {
     }
 
     pub fn focus_field(&mut self, slot: Option<usize>) {
-        self.focused_field = slot.filter(|slot| *slot < FIELD_COUNT);
+        self.focused_field =
+            slot.filter(|slot| *slot < FIELD_COUNT || *slot == MFA_CODE_FIELD);
     }
 
     pub fn blur(&mut self) {
@@ -995,6 +1347,7 @@ impl SecurityState {
         self.tokens_generation = self.tokens_generation.wrapping_add(1);
         self.sessions_generation = self.sessions_generation.wrapping_add(1);
         self.audit_generation = self.audit_generation.wrapping_add(1);
+        self.mfa.leave();
     }
 
     /// Logout or session loss: drop everything, including edits and secrets.
@@ -1565,5 +1918,244 @@ mod tests {
         assert!(state.audit.is_none());
         assert!(!state.denied);
         assert_eq!(state.form, TokenForm::new());
+        assert_eq!(state.mfa, MfaState::new());
+    }
+
+    fn mfa_enrollment() -> api::MfaEnrollment {
+        api::MfaEnrollment {
+            secret: "JBSWY3DPEHPK3PXP".into(),
+            otpauth_uri: "otpauth://totp/SQL%20Audit:jdoe?secret=JBSWY3DPEHPK3PXP&issuer=SQL%20Audit".into(),
+            recovery_codes: (0..10).map(|index| format!("CODE-{index}")).collect(),
+        }
+    }
+
+    #[test]
+    fn mfa_is_available_only_for_directory_sessions_and_errors_are_localized() {
+        assert!(mfa_available(auth::Method::Ldap));
+        assert!(!mfa_available(auth::Method::AdminToken));
+        let wrap = |code: u16, body: &str| {
+            format!("El plano de control devolvió HTTP {code} para /api/auth/mfa: {body}")
+        };
+        assert_eq!(
+            map_mfa_error(&wrap(403, "mfa requires a directory session")),
+            "No disponible para este tipo de sesión: la MFA solo aplica a sesiones de directorio (LDAP)"
+        );
+        assert_eq!(
+            map_mfa_error(&wrap(409, "mfa is already enrolled")),
+            "La MFA ya está activada"
+        );
+        assert_eq!(
+            map_mfa_error(&wrap(400, "invalid code")),
+            "Código incorrecto"
+        );
+        assert_eq!(
+            map_mfa_error(&wrap(400, "no pending enrollment")),
+            "No hay una activación pendiente"
+        );
+        assert_eq!(
+            map_mfa_error(&wrap(400, "mfa is not enrolled")),
+            "La MFA no está activada"
+        );
+        assert_eq!(
+            map_mfa_error("boom"),
+            "No se pudo completar la operación de MFA: boom"
+        );
+    }
+
+    #[test]
+    fn mfa_status_enroll_confirm_and_disable_transitions() {
+        let mut state = SecurityState::new();
+        assert_eq!(state.mfa.phase(), MfaPhase::Unknown);
+        assert!(!state.mfa.input_visible());
+
+        let g1 = state.mfa.start_status_load();
+        let g2 = state.mfa.start_status_load();
+        assert_ne!(g1, g2);
+        state.mfa.finish_status_load(
+            g1,
+            Ok(api::MfaStatus {
+                enrolled: false,
+                pending: false,
+            }),
+        );
+        assert_eq!(state.mfa.phase(), MfaPhase::Unknown, "stale load ignored");
+        state.mfa.finish_status_load(
+            g2,
+            Ok(api::MfaStatus {
+                enrolled: false,
+                pending: false,
+            }),
+        );
+        assert!(!state.mfa.loading);
+        assert_eq!(state.mfa.phase(), MfaPhase::NotEnrolled);
+        assert!(!state.mfa.input_visible());
+
+        let e1 = state.mfa.start_enroll().expect("enroll starts");
+        assert!(state.mfa.busy);
+        assert_eq!(state.mfa.start_enroll(), None);
+        assert!(!state.mfa.finish_enroll(e1 + 1, Ok(mfa_enrollment())));
+        assert!(state.mfa.busy, "stale enroll ignored");
+        assert!(state.mfa.finish_enroll(e1, Ok(mfa_enrollment())));
+        assert!(!state.mfa.busy);
+        assert_eq!(state.mfa.phase(), MfaPhase::Pending);
+        assert!(state.mfa.input_visible());
+        let reveal = state.mfa.reveal.as_ref().expect("reveal");
+        assert_eq!(reveal.secret, "JBSWY3DPEHPK3PXP");
+        assert!(reveal.otpauth_uri.starts_with("otpauth://totp/"));
+        assert_eq!(reveal.recovery_codes.len(), 10);
+        assert!(!reveal.secret_copied && !reveal.uri_copied && !reveal.codes_copied);
+        assert_eq!(
+            reveal.recovery_codes_text(),
+            (0..10)
+                .map(|index| format!("CODE-{index}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        assert_eq!(
+            state.mfa.message,
+            Some(SecurityMessage {
+                ok: true,
+                text: "MFA iniciada. Guarda el secreto y confirma con un código de tu aplicación."
+                    .into(),
+            })
+        );
+        state.mfa.mark_secret_copied();
+        state.mfa.mark_uri_copied();
+        state.mfa.mark_codes_copied();
+        let reveal = state.mfa.reveal.as_ref().unwrap();
+        assert!(reveal.secret_copied && reveal.uri_copied && reveal.codes_copied);
+
+        assert_eq!(
+            state.mfa.prepare_confirm(),
+            Err("security.mfa_err_code_required")
+        );
+        state.mfa.code = "abc".into();
+        assert_eq!(
+            state.mfa.prepare_confirm(),
+            Err("security.mfa_err_code_invalid")
+        );
+        state.mfa.code = " 123456 ".into();
+        let (confirm_gen, code) = state
+            .mfa
+            .prepare_confirm()
+            .unwrap()
+            .expect("confirm starts");
+        assert_eq!(code, "123456");
+        assert!(state.mfa.code.is_empty(), "code cleared after take");
+        assert!(state.mfa.busy);
+        assert_eq!(state.mfa.prepare_confirm(), Ok(None));
+        assert!(state.mfa.finish_confirm(
+            confirm_gen,
+            Ok(api::MfaEnrolled { enrolled: true })
+        ));
+        assert_eq!(state.mfa.phase(), MfaPhase::Enrolled);
+        assert!(state.mfa.reveal.is_none(), "codes shown only once");
+        assert_eq!(
+            state.mfa.message,
+            Some(SecurityMessage {
+                ok: true,
+                text: "MFA activada".into(),
+            })
+        );
+        assert!(state.mfa.input_visible());
+
+        state.mfa.code = "000000".into();
+        let (disable_gen, _) = state
+            .mfa
+            .prepare_disable()
+            .unwrap()
+            .expect("disable starts");
+        assert!(state.mfa.finish_disable(
+            disable_gen,
+            Err("El plano devolvió HTTP 400 para /api/auth/mfa/disable: invalid code".into())
+        ));
+        assert_eq!(state.mfa.phase(), MfaPhase::Enrolled);
+        assert_eq!(
+            state.mfa.message,
+            Some(SecurityMessage {
+                ok: false,
+                text: "Código incorrecto".into(),
+            })
+        );
+
+        state.mfa.code = "AAAA-BBBB".into();
+        let (disable_gen, code) = state
+            .mfa
+            .prepare_disable()
+            .unwrap()
+            .expect("disable starts");
+        assert_eq!(code, "AAAA-BBBB");
+        assert!(state.mfa.finish_disable(
+            disable_gen,
+            Ok(api::MfaEnrolled { enrolled: false })
+        ));
+        assert_eq!(state.mfa.phase(), MfaPhase::NotEnrolled);
+        assert!(state.mfa.reveal.is_none());
+        assert!(state.mfa.code.is_empty());
+        assert_eq!(
+            state.mfa.message,
+            Some(SecurityMessage {
+                ok: true,
+                text: "MFA desactivada".into(),
+            })
+        );
+
+        let fail_gen = state.mfa.start_enroll().expect("enroll starts");
+        assert!(state.mfa.finish_enroll(
+            fail_gen,
+            Err("El plano devolvió HTTP 409 para /api/auth/mfa/enroll: mfa is already enrolled"
+                .into())
+        ));
+        assert_eq!(
+            state.mfa.message,
+            Some(SecurityMessage {
+                ok: false,
+                text: "La MFA ya está activada".into(),
+            })
+        );
+        let unexpected = state.mfa.start_enroll().unwrap();
+        assert!(state.mfa.finish_enroll(unexpected, Ok(mfa_enrollment())));
+        let g = state.mfa.start_status_load();
+        state.mfa.finish_status_load(
+            g,
+            Ok(api::MfaStatus {
+                enrolled: false,
+                pending: false,
+            }),
+        );
+        assert!(state.mfa.reveal.is_none(), "reload outside pending drops reveal");
+    }
+
+    #[test]
+    fn mfa_leave_clears_reveal_code_and_ignores_stale_callbacks() {
+        let mut state = SecurityState::new();
+        let enroll = state.mfa.start_enroll().unwrap();
+        assert!(state.mfa.finish_enroll(enroll, Ok(mfa_enrollment())));
+        assert!(state.mfa.reveal.is_some());
+        state.mfa.code = "123456".into();
+        state.focus_field(Some(MFA_CODE_FIELD));
+        assert_eq!(state.focused_field, Some(MFA_CODE_FIELD));
+        state.mfa.message = Some(SecurityMessage {
+            ok: true,
+            text: "old".into(),
+        });
+        state.edited(MFA_CODE_FIELD);
+        assert_eq!(state.mfa.message, None);
+        let status_gen = state.mfa.start_status_load();
+        state.leave();
+        assert!(state.mfa.reveal.is_none());
+        assert!(state.mfa.code.is_empty());
+        assert!(!state.mfa.loading);
+        assert!(!state.mfa.busy);
+        assert_eq!(state.mfa.message, None);
+        assert_eq!(state.focused_field, None);
+        state.mfa.finish_status_load(
+            status_gen,
+            Ok(api::MfaStatus {
+                enrolled: true,
+                pending: false,
+            }),
+        );
+        assert_eq!(state.mfa.phase(), MfaPhase::Pending, "stale load ignored");
     }
 }

@@ -2,7 +2,7 @@
 //! action audit trail. Pure state and validation live in `security_model`;
 //! this file routes keys, spawns the blocking calls and renders the section.
 
-use super::security_model::{self as model, Level, SecurityConfirm, TokenState};
+use super::security_model::{self as model, Level, MfaPhase, SecurityConfirm, TokenState};
 use super::*;
 
 const NAME_WIDTH: f32 = 250.0;
@@ -132,6 +132,7 @@ impl ControlPlane {
         self.refresh_security_tokens(cx);
         self.refresh_security_sessions(cx);
         self.refresh_security_audit(cx);
+        self.refresh_security_mfa(cx);
     }
 
     pub(super) fn refresh_security_tokens(&mut self, cx: &mut Context<Self>) {
@@ -287,6 +288,50 @@ impl ControlPlane {
         .detach();
     }
 
+    pub(super) fn refresh_security_mfa(&mut self, cx: &mut Context<Self>) {
+        if !self.security_allowed() {
+            return;
+        }
+        let is_ldap = self
+            .session
+            .as_ref()
+            .is_some_and(|session| model::mfa_available(session.method));
+        if !is_ldap {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let generation = self.security.mfa.start_status_load();
+        cx.notify();
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { api::fetch_auth_mfa(&api_base, &token, &tls) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(status) => this
+                        .security
+                        .mfa
+                        .finish_status_load(generation, Ok(status)),
+                    Err(api::FetchError::Unauthorized) => {
+                        this.security.mfa.abort_status_load(generation);
+                        this.on_unauthorized();
+                    }
+                    Err(api::FetchError::Other(error)) => this
+                        .security
+                        .mfa
+                        .finish_status_load(generation, Err(error)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn security_gate(&self) -> bool {
         self.session_is_admin() && self.token.is_some() && !self.security.denied
     }
@@ -347,13 +392,26 @@ impl ControlPlane {
                 self.security.clear_confirm();
                 cx.notify();
             }
-            "enter" if !event.is_held => self.create_security_token(cx),
+            "enter" if !event.is_held => {
+                if self.security.focused_field == Some(model::MFA_CODE_FIELD) {
+                    self.mfa_primary_action(cx);
+                } else {
+                    self.create_security_token(cx);
+                }
+            }
             "tab" => {
                 let current = self.security.focused_field.unwrap_or(0);
-                let next = if modifiers.shift {
-                    (current + model::FIELD_COUNT - 1) % model::FIELD_COUNT
-                } else {
-                    (current + 1) % model::FIELD_COUNT
+                let has_mfa = self.security.mfa.input_visible();
+                let next = match (current, modifiers.shift, has_mfa) {
+                    (0, true, true) => model::MFA_CODE_FIELD,
+                    (0, true, false) => 1,
+                    (0, false, _) => 1,
+                    (1, true, _) => 0,
+                    (1, false, true) => model::MFA_CODE_FIELD,
+                    (1, false, false) => 0,
+                    (model::MFA_CODE_FIELD, true, _) => 1,
+                    (model::MFA_CODE_FIELD, false, _) => 0,
+                    _ => 0,
                 };
                 self.security.focus_field(Some(next));
                 cx.notify();
@@ -559,6 +617,160 @@ impl ControlPlane {
         .detach();
     }
 
+    fn mfa_primary_action(&mut self, cx: &mut Context<Self>) {
+        match self.security.mfa.phase() {
+            MfaPhase::Pending => self.confirm_security_mfa(cx),
+            MfaPhase::Enrolled => self.disable_security_mfa(cx),
+            _ => {}
+        }
+    }
+
+    fn mfa_session_ready(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| model::mfa_available(session.method))
+    }
+
+    fn enroll_security_mfa(&mut self, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) || !self.security_gate() || !self.mfa_session_ready() {
+            return;
+        }
+        let Some(generation) = self.security.mfa.start_enroll() else {
+            cx.notify();
+            return;
+        };
+        let Some(token) = self.token.clone() else {
+            self.security.mfa.abort_action(generation);
+            cx.notify();
+            return;
+        };
+        cx.notify();
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move { api::enroll_auth_mfa(&api_base, &token, &tls) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let unauthorized = result
+                    .as_ref()
+                    .err()
+                    .is_some_and(|error| error == api::unauthorized_message());
+                if unauthorized {
+                    this.security.mfa.abort_action(generation);
+                    this.on_unauthorized();
+                } else if this.security.mfa.finish_enroll(generation, result) {
+                    this.refresh_security_audit(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_security_mfa(&mut self, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) || !self.security_gate() || !self.mfa_session_ready() {
+            return;
+        }
+        let (generation, mut code) = match self.security.mfa.prepare_confirm() {
+            Ok(Some(prepared)) => prepared,
+            Ok(None) => {
+                cx.notify();
+                return;
+            }
+            Err(key) => {
+                self.security.mfa.set_code_error(key);
+                cx.notify();
+                return;
+            }
+        };
+        let Some(token) = self.token.clone() else {
+            backup::wipe(&mut code);
+            self.security.mfa.abort_action(generation);
+            cx.notify();
+            return;
+        };
+        cx.notify();
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move {
+                    let result = api::confirm_auth_mfa(&api_base, &token, &tls, &code);
+                    backup::wipe(&mut code);
+                    result
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let unauthorized = result
+                    .as_ref()
+                    .err()
+                    .is_some_and(|error| error == api::unauthorized_message());
+                if unauthorized {
+                    this.security.mfa.abort_action(generation);
+                    this.on_unauthorized();
+                } else if this.security.mfa.finish_confirm(generation, result) {
+                    this.refresh_security_audit(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn disable_security_mfa(&mut self, cx: &mut Context<Self>) {
+        if self.deny_viewer(cx) || !self.security_gate() || !self.mfa_session_ready() {
+            return;
+        }
+        let (generation, mut code) = match self.security.mfa.prepare_disable() {
+            Ok(Some(prepared)) => prepared,
+            Ok(None) => {
+                cx.notify();
+                return;
+            }
+            Err(key) => {
+                self.security.mfa.set_code_error(key);
+                cx.notify();
+                return;
+            }
+        };
+        let Some(token) = self.token.clone() else {
+            backup::wipe(&mut code);
+            self.security.mfa.abort_action(generation);
+            cx.notify();
+            return;
+        };
+        cx.notify();
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = executor
+                .spawn(async move {
+                    let result = api::disable_auth_mfa(&api_base, &token, &tls, &code);
+                    backup::wipe(&mut code);
+                    result
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let unauthorized = result
+                    .as_ref()
+                    .err()
+                    .is_some_and(|error| error == api::unauthorized_message());
+                if unauthorized {
+                    this.security.mfa.abort_action(generation);
+                    this.on_unauthorized();
+                } else if this.security.mfa.finish_disable(generation, result) {
+                    this.refresh_security_audit(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     // ---- rendering -----------------------------------------------------
 
     pub(super) fn render_security_section(&self, cx: &mut Context<Self>) -> Div {
@@ -612,6 +824,7 @@ impl ControlPlane {
             .child(self.render_security_tokens(editable, denied, cx))
             .child(self.render_security_sessions(editable, denied, cx))
             .child(self.render_security_audit(editable, denied, cx))
+            .child(self.render_security_mfa(editable, denied, cx))
     }
 
     fn security_input(
@@ -1391,6 +1604,399 @@ impl ControlPlane {
                 ));
             }
             None => {}
+        }
+        block
+    }
+
+    fn security_mfa_input(&self, editable: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let mfa = &self.security.mfa;
+        let active = editable
+            && self.security_focused()
+            && self.security.focused_field == Some(model::MFA_CODE_FIELD);
+        let placeholder = i18n::t("security.mfa_code_placeholder");
+        let field = div()
+            .id("security-mfa-code")
+            .flex()
+            .items_center()
+            .h(px(30.0))
+            .w(px(260.0))
+            .px(px(8.0))
+            .border_1()
+            .border_color(rgb(if active {
+                theme().sel_bar
+            } else {
+                theme().line2
+            }))
+            .rounded_sm()
+            .bg(rgb(if active {
+                theme().selection
+            } else {
+                theme().bg2
+            }))
+            .text_size(px(12.0))
+            .text_color(rgb(if editable {
+                theme().text
+            } else {
+                theme().faint
+            }));
+        if editable {
+            field
+                .cursor_pointer()
+                .child(
+                    self.text_field(FieldId::Security(model::MFA_CODE_FIELD), placeholder, cx)
+                        .text_size(px(12.0)),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.security_click_field(model::MFA_CODE_FIELD, cx);
+                }))
+                .hover(|style| {
+                    style
+                        .border_color(rgb(theme().sel_bar))
+                        .bg(rgb(theme().bg3))
+                })
+        } else {
+            field.child(if mfa.code.trim().is_empty() {
+                placeholder.to_string()
+            } else {
+                mfa.code.clone()
+            })
+        }
+    }
+
+    fn render_security_mfa_reveal(
+        &self,
+        editable: bool,
+        reveal: &model::MfaEnrollmentReveal,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let secret_value = reveal.secret.clone();
+        let uri_value = reveal.otpauth_uri.clone();
+        let codes_value = reveal.recovery_codes_text();
+        let mut codes = div().flex().flex_wrap().gap(px(6.0));
+        for code in &reveal.recovery_codes {
+            codes = codes.child(
+                div()
+                    .px(px(5.0))
+                    .py(px(1.0))
+                    .rounded_sm()
+                    .bg(rgb(theme().bg3))
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme().accent))
+                    .child(code.clone()),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .mt(px(4.0))
+            .p(px(8.0))
+            .border_1()
+            .border_color(rgb(theme().warn))
+            .rounded_sm()
+            .bg(rgb(theme().bg2))
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme().warn))
+                    .child(i18n::t("security.mfa_secret_title")),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().muted))
+                    .child(i18n::t("security.mfa_secret_label")),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme().accent))
+                    .whitespace_normal()
+                    .child(reveal.secret.clone()),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().muted))
+                    .child(i18n::t("security.mfa_uri_label")),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme().accent))
+                    .whitespace_normal()
+                    .child(reveal.otpauth_uri.clone()),
+            )
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme().warn))
+                    .child(i18n::t("security.mfa_recovery_title")),
+            )
+            .child(codes)
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().warn))
+                    .whitespace_normal()
+                    .child(i18n::t("security.mfa_recovery_warning")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        action_button(
+                            "security-mfa-copy-secret",
+                            if reveal.secret_copied {
+                                i18n::t("security.mfa_copied")
+                            } else {
+                                i18n::t("security.mfa_copy_secret")
+                            },
+                            theme().accent,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                secret_value.clone(),
+                            ));
+                            this.security.mfa.mark_secret_copied();
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        action_button(
+                            "security-mfa-copy-uri",
+                            if reveal.uri_copied {
+                                i18n::t("security.mfa_copied")
+                            } else {
+                                i18n::t("security.mfa_copy_uri")
+                            },
+                            theme().accent,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(uri_value.clone()));
+                            this.security.mfa.mark_uri_copied();
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        action_button(
+                            "security-mfa-copy-codes",
+                            if reveal.codes_copied {
+                                i18n::t("security.mfa_copied")
+                            } else {
+                                i18n::t("security.mfa_copy_codes")
+                            },
+                            theme().accent,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(codes_value.clone()));
+                            this.security.mfa.mark_codes_copied();
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        gated_button(
+                            editable,
+                            "security-mfa-dismiss-reveal",
+                            i18n::t("security.mfa_dismiss_reveal"),
+                            theme().text,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.security.mfa.dismiss_reveal();
+                            cx.notify();
+                        })),
+                    ),
+            )
+    }
+
+    fn render_security_mfa(
+        &self,
+        editable: bool,
+        denied: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let state = &self.security;
+        let mfa = &state.mfa;
+        let mut block = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .pt(px(10.0))
+            .border_t_1()
+            .border_color(rgb(theme().line))
+            .child(subsection_title(i18n::t("security.mfa_title")))
+            .child(note(i18n::t("security.mfa_hint").to_string()));
+        if denied {
+            return block;
+        }
+        let is_ldap = self
+            .session
+            .as_ref()
+            .is_some_and(|session| model::mfa_available(session.method));
+        if !is_ldap {
+            if self.session.is_some() {
+                block = block.child(status_line(
+                    i18n::t("security.mfa_unavailable").to_string(),
+                    theme().warn,
+                ));
+            }
+            return block;
+        }
+        let busy = mfa.busy || mfa.loading;
+        block = block.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    gated_button(
+                        editable && !busy,
+                        "security-mfa-refresh",
+                        if mfa.loading {
+                            i18n::t("security.refreshing")
+                        } else {
+                            i18n::t("security.refresh")
+                        },
+                        theme().text,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_security_mfa(cx))),
+                ),
+        );
+        if let Some(error) = &mfa.error {
+            block = block.child(status_line(
+                i18n::t_fmt("security.mfa_load_failed", &[("error", error)]),
+                theme().danger,
+            ));
+        }
+        if let Some(message) = &mfa.message {
+            block = block.child(status_line(
+                message.text.clone(),
+                if message.ok {
+                    theme().success
+                } else {
+                    theme().danger
+                },
+            ));
+        }
+        match mfa.phase() {
+            MfaPhase::Unknown => {
+                if mfa.loading {
+                    block = block.child(status_line(
+                        i18n::t("security.loading").to_string(),
+                        theme().muted,
+                    ));
+                }
+            }
+            MfaPhase::NotEnrolled => {
+                block = block.child(status_line(
+                    i18n::t("security.mfa_status_not_enrolled").to_string(),
+                    theme().muted,
+                ));
+                block = block.child(
+                    div().flex().items_center().gap(px(8.0)).child(
+                        gated_button(
+                            editable && !busy,
+                            "security-mfa-enroll",
+                            if mfa.busy {
+                                i18n::t("security.mfa_enrolling")
+                            } else {
+                                i18n::t("security.mfa_enroll")
+                            },
+                            theme().success,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.enroll_security_mfa(cx))),
+                    ),
+                );
+            }
+            MfaPhase::Pending => {
+                block = block.child(status_line(
+                    i18n::t("security.mfa_status_pending").to_string(),
+                    theme().warn,
+                ));
+                match &mfa.reveal {
+                    Some(reveal) => {
+                        block = block.child(self.render_security_mfa_reveal(
+                            editable && !busy,
+                            reveal,
+                            cx,
+                        ));
+                    }
+                    None => {
+                        block = block.child(note(i18n::t("security.mfa_pending_note").to_string()));
+                    }
+                }
+                block = block.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_end()
+                        .gap(px(8.0))
+                        .pt(px(2.0))
+                        .child(field_block(
+                            i18n::t("security.mfa_code_label"),
+                            self.security_mfa_input(editable && !busy, cx),
+                        ))
+                        .child(
+                            div().pb(px(4.0)).child(
+                                gated_button(
+                                    editable && !busy,
+                                    "security-mfa-confirm",
+                                    if mfa.busy {
+                                        i18n::t("security.mfa_confirming")
+                                    } else {
+                                        i18n::t("security.mfa_confirm")
+                                    },
+                                    theme().success,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.confirm_security_mfa(cx)
+                                })),
+                            ),
+                        ),
+                );
+                block = block.child(note(i18n::t("security.mfa_code_hint").to_string()));
+            }
+            MfaPhase::Enrolled => {
+                block = block.child(status_line(
+                    i18n::t("security.mfa_status_enrolled").to_string(),
+                    theme().success,
+                ));
+                block = block.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_end()
+                        .gap(px(8.0))
+                        .pt(px(2.0))
+                        .child(field_block(
+                            i18n::t("security.mfa_code_label"),
+                            self.security_mfa_input(editable && !busy, cx),
+                        ))
+                        .child(
+                            div().pb(px(4.0)).child(
+                                gated_button(
+                                    editable && !busy,
+                                    "security-mfa-disable",
+                                    if mfa.busy {
+                                        i18n::t("security.mfa_disabling")
+                                    } else {
+                                        i18n::t("security.mfa_disable")
+                                    },
+                                    theme().danger,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.disable_security_mfa(cx)
+                                })),
+                            ),
+                        ),
+                );
+                block = block.child(note(i18n::t("security.mfa_code_hint").to_string()));
+            }
         }
         block
     }

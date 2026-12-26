@@ -101,6 +101,7 @@ impl ControlPlane {
         self.noise = noise_view::NoiseState::new();
         self.integrity = integrity_view::IntegrityState::new();
         self.tables.reset_view();
+        self.login.back_from_mfa();
         self.login.clear_password();
         match message {
             Some(text) => self.login.set_info(text),
@@ -125,6 +126,7 @@ impl ControlPlane {
         if self.view == View::Settings {
             self.refresh_smtp(cx);
             self.refresh_ldap(cx);
+            self.refresh_security_mfa(cx);
         }
     }
 
@@ -180,6 +182,7 @@ impl ControlPlane {
             LoginAction::Ignored => {}
             LoginAction::Changed => cx.notify(),
             LoginAction::Submit => self.login_submit(cx),
+            LoginAction::SubmitMfa => self.login_submit_mfa(cx),
             LoginAction::UseToken => self.use_admin_token(cx),
         }
     }
@@ -209,12 +212,16 @@ impl ControlPlane {
         let tls = self.tls.clone();
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
-            let result = executor
-                .spawn(async move { auth::login(&api_base, &tls, &username, password) })
+            let (username, mut password, result) = executor
+                .spawn(async move {
+                    let result = auth::login_with_code(&api_base, &tls, &username, &password, None);
+                    (username, password, result)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok((token, session)) => {
+                    Ok(auth::LoginResult::Success { token, session }) => {
+                        crate::backup::wipe(&mut password);
                         this.login.succeed();
                         this.token = Some(token);
                         this.session = Some(session);
@@ -224,7 +231,15 @@ impl ControlPlane {
                         this.refresh_update(cx);
                         this.refresh_me(cx);
                     }
+                    Ok(auth::LoginResult::MfaRequired) => {
+                        this.login.enter_mfa(username, password);
+                    }
+                    Ok(auth::LoginResult::MfaInvalid) => {
+                        this.login.enter_mfa(username, password);
+                        this.login.set_error(auth::mfa_invalid());
+                    }
                     Err(message) => {
+                        crate::backup::wipe(&mut password);
                         let hint = message == auth::not_configured();
                         this.login.fail(message);
                         if let Some(shown) = this.login.message.as_mut() {
@@ -237,6 +252,70 @@ impl ControlPlane {
             });
         })
         .detach();
+    }
+
+    pub(super) fn login_submit_mfa(&mut self, cx: &mut Context<Self>) {
+        if self.login.busy {
+            return;
+        }
+        let Some((username, password, code)) = self.login.begin_mfa() else {
+            return;
+        };
+        cx.notify();
+        let api_base = self.api_base.clone();
+        let tls = self.tls.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let (username, mut password, result) = executor
+                .spawn(async move {
+                    let mut code = code;
+                    let result = auth::login_with_code(
+                        &api_base,
+                        &tls,
+                        &username,
+                        &password,
+                        Some(&code),
+                    );
+                    crate::backup::wipe(&mut code);
+                    (username, password, result)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(auth::LoginResult::Success { token, session }) => {
+                        crate::backup::wipe(&mut password);
+                        this.login.succeed();
+                        this.token = Some(token);
+                        this.session = Some(session);
+                        this.unauthorized = false;
+                        this.error = None;
+                        this.refresh(cx);
+                        this.refresh_update(cx);
+                        this.refresh_me(cx);
+                    }
+                    Ok(auth::LoginResult::MfaInvalid) => {
+                        this.login
+                            .mfa_failed(username, password, auth::mfa_invalid());
+                    }
+                    Ok(auth::LoginResult::MfaRequired) => {
+                        this.login.mfa_failed(username, password, auth::mfa_required());
+                    }
+                    Err(message) => {
+                        this.login.mfa_failed(username, password, message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn login_cancel_mfa(&mut self, cx: &mut Context<Self>) {
+        if self.login.busy {
+            return;
+        }
+        self.login.back_from_mfa();
+        cx.notify();
     }
 
     /// "Usar token de administrador": reads the token like at startup
@@ -253,6 +332,7 @@ impl ControlPlane {
         );
         match token {
             Some(token) => {
+                self.login.clear();
                 self.token = Some(token);
                 self.session = None;
                 self.unauthorized = false;
@@ -296,6 +376,11 @@ impl ControlPlane {
 
     fn login_input(&self, index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let active = self.login.form.active == index;
+        let placeholder = if index == auth::CODE {
+            i18n::t("security.mfa_code_placeholder")
+        } else {
+            ""
+        };
         div()
             .id(SharedString::from(format!("login-field-{index}")))
             .flex()
@@ -318,7 +403,7 @@ impl ControlPlane {
             .cursor_pointer()
             .text_size(px(12.5))
             .text_color(rgb(theme().text))
-            .child(self.text_field(FieldId::Login(index), "", cx))
+            .child(self.text_field(FieldId::Login(index), placeholder, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 window.focus(&this.focus_handle, cx);
                 this.login_click_field(index, cx);
@@ -335,6 +420,9 @@ impl ControlPlane {
 
     /// Replaces the whole console while there is no valid token.
     pub(super) fn render_login_screen(&self, cx: &mut Context<Self>) -> Div {
+        if self.login.is_mfa() {
+            return self.render_login_mfa(cx);
+        }
         let busy = self.login.busy;
         let mut card = div()
             .flex()
@@ -425,6 +513,116 @@ impl ControlPlane {
                     .text_color(rgb(theme().faint))
                     .whitespace_normal()
                     .child(i18n::t("auth_view.login_hints")),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .justify_center()
+            .gap(px(8.0))
+            .child(card)
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(rgb(theme().faint))
+                    .truncate()
+                    .child(self.api_base.clone()),
+            )
+    }
+
+    /// MFA verification step of the directory login: the account is verified
+    /// with a TOTP code or a recovery code; the password stays in memory only.
+    fn render_login_mfa(&self, cx: &mut Context<Self>) -> Div {
+        let busy = self.login.busy;
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .w(px(CARD_WIDTH))
+            .p(px(20.0))
+            .border_1()
+            .border_color(rgb(theme().line))
+            .rounded_sm()
+            .bg(rgb(theme().bg2))
+            .child(
+                div()
+                    .text_size(px(15.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme().text))
+                    .child(i18n::t("security.mfa_login_title")),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().faint))
+                    .whitespace_normal()
+                    .child(i18n::t("security.mfa_login_hint")),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme().muted))
+                    .child(i18n::t_fmt(
+                        "security.mfa_login_account",
+                        &[("account", self.login.mfa_account())],
+                    )),
+            )
+            .child(self.login_label(auth::CODE))
+            .child(self.login_input(auth::CODE, cx))
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(rgb(theme().faint))
+                    .whitespace_normal()
+                    .child(i18n::t("security.mfa_code_hint")),
+            );
+        if let Some(message) = &self.login.message {
+            card = card.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(if message.error {
+                        theme().danger
+                    } else {
+                        theme().warn
+                    }))
+                    .whitespace_normal()
+                    .child(message.text.clone()),
+            );
+        }
+        card = card
+            .child(
+                div().pt(px(4.0)).child(
+                    action_button(
+                        "login-submit",
+                        if busy {
+                            i18n::t("security.mfa_login_verifying")
+                        } else {
+                            i18n::t("security.mfa_login_verify")
+                        },
+                        theme().success,
+                    )
+                    .w_full()
+                    .h(px(28.0))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        window.focus(&this.focus_handle, cx);
+                        this.login_submit_mfa(cx);
+                    })),
+                ),
+            )
+            .child(
+                div().flex().justify_center().child(
+                    action_button(
+                        "login-mfa-back",
+                        i18n::t("security.mfa_login_back"),
+                        theme().text,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        window.focus(&this.focus_handle, cx);
+                        this.login_cancel_mfa(cx);
+                    })),
+                ),
             );
         div()
             .flex()

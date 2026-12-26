@@ -3680,10 +3680,19 @@ impl From<ApiError> for String {
 }
 
 fn error_code(body: &str) -> Option<String> {
-    serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|value| value.get("code")?.as_str().map(str::to_string))
+    let value: Value = serde_json::from_str(body).ok()?;
+    if let Some(code) = value
+        .get("code")
+        .and_then(Value::as_str)
         .filter(|code| !code.is_empty())
+    {
+        return Some(code.to_string());
+    }
+    let error = value.get("error").and_then(Value::as_str)?;
+    if error == crate::auth::MFA_REQUIRED_ERROR || error == crate::auth::MFA_INVALID_ERROR {
+        return Some(error.to_string());
+    }
+    None
 }
 
 /// The optional `restart_blocker` of an order refusal body, when it is a
@@ -4375,8 +4384,14 @@ fn send_request_full_body(
             let retry_after = response.header("Retry-After").map(str::to_string);
             let body = response.into_string().unwrap_or_default();
             // A 401 is a rejected token, except the directory's "bad
-            // credentials" answer (login and the settings test).
-            if code == 401 && error_detail(&body) != crate::auth::SERVER_INVALID_CREDENTIALS {
+            // credentials" answer (login and the settings test) and the MFA
+            // login step codes.
+            let detail = error_detail(&body);
+            if code == 401
+                && detail != crate::auth::SERVER_INVALID_CREDENTIALS
+                && detail != crate::auth::MFA_REQUIRED_ERROR
+                && detail != crate::auth::MFA_INVALID_ERROR
+            {
                 let message = unauthorized_message().to_string();
                 logging::error(format!(
                     "API {method} {} -> HTTP 401: {}",
@@ -12495,6 +12510,135 @@ pub fn fetch_auth_audit(
     get_json(&agent, base, token, &path)
 }
 
+pub const AUTH_MFA_PATH: &str = "/api/auth/mfa";
+
+pub fn auth_mfa_path() -> &'static str {
+    AUTH_MFA_PATH
+}
+
+pub fn auth_mfa_enroll_path() -> String {
+    format!("{}/enroll", AUTH_MFA_PATH)
+}
+
+pub fn auth_mfa_confirm_path() -> String {
+    format!("{}/confirm", AUTH_MFA_PATH)
+}
+
+pub fn auth_mfa_disable_path() -> String {
+    format!("{}/disable", AUTH_MFA_PATH)
+}
+
+/// `GET /api/auth/mfa`: whether the directory session is enrolled and whether
+/// an enrollment is pending confirmation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct MfaStatus {
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub enrolled: bool,
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub pending: bool,
+}
+
+/// `POST /api/auth/mfa/enroll`: the secret, the otpauth URI and the recovery
+/// codes, returned only once.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct MfaEnrollment {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub secret: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub otpauth_uri: String,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub recovery_codes: Vec<String>,
+}
+
+/// `POST /api/auth/mfa/confirm` and `/disable`: the resulting enrollment state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct MfaEnrolled {
+    #[serde(default, deserialize_with = "null_as_false")]
+    pub enrolled: bool,
+}
+
+pub fn parse_auth_mfa_status(body: &[u8]) -> Result<MfaStatus, String> {
+    parse_security_response(body)
+}
+
+pub fn parse_auth_mfa_enrollment(body: &[u8]) -> Result<MfaEnrollment, String> {
+    let parsed: MfaEnrollment = parse_security_response(body)?;
+    if parsed.secret.trim().is_empty() {
+        return Err(i18n::t_fmt(
+            "api.invalid_response",
+            &[("err", "missing mfa secret")],
+        ));
+    }
+    if parsed.otpauth_uri.trim().is_empty() {
+        return Err(i18n::t_fmt(
+            "api.invalid_response",
+            &[("err", "missing otpauth uri")],
+        ));
+    }
+    if parsed.recovery_codes.iter().all(|code| code.trim().is_empty()) {
+        return Err(i18n::t_fmt(
+            "api.invalid_response",
+            &[("err", "missing recovery codes")],
+        ));
+    }
+    Ok(parsed)
+}
+
+pub fn parse_auth_mfa_enrolled(body: &[u8]) -> Result<MfaEnrolled, String> {
+    parse_security_response(body)
+}
+
+/// `GET /api/auth/mfa` (directory session only).
+pub fn fetch_auth_mfa(base: &str, token: &str, tls: &TlsConfig) -> Result<MfaStatus, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    get_json(&agent, base, token, auth_mfa_path())
+}
+
+/// `POST /api/auth/mfa/enroll` (directory session only): starts enrollment
+/// and returns the secret material shown once.
+pub fn enroll_auth_mfa(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+) -> Result<MfaEnrollment, String> {
+    let path = auth_mfa_enroll_path();
+    let bytes = send_request(base, token, tls, "POST", &path, None, ACTION_TIMEOUT)?;
+    parse_auth_mfa_enrollment(&bytes)
+}
+
+/// `POST /api/auth/mfa/confirm` (directory session only).
+pub fn confirm_auth_mfa(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    code: &str,
+) -> Result<MfaEnrolled, String> {
+    let path = auth_mfa_confirm_path();
+    let mut body = json!({ "code": code });
+    let result = send_request(base, token, tls, "POST", &path, Some(&body), ACTION_TIMEOUT);
+    crate::auth::wipe_code(&mut body);
+    let bytes = result?;
+    parse_auth_mfa_enrolled(&bytes)
+}
+
+/// `POST /api/auth/mfa/disable` (directory session only).
+pub fn disable_auth_mfa(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    code: &str,
+) -> Result<MfaEnrolled, String> {
+    let path = auth_mfa_disable_path();
+    let mut body = json!({ "code": code });
+    let result = send_request(base, token, tls, "POST", &path, Some(&body), ACTION_TIMEOUT);
+    crate::auth::wipe_code(&mut body);
+    let bytes = result?;
+    parse_auth_mfa_enrolled(&bytes)
+}
+
 #[cfg(test)]
 mod security_api_tests {
     use super::*;
@@ -12562,6 +12706,10 @@ mod security_api_tests {
     const SESSIONS: &str = r#"{"sessions":[{"id":"s-1","username":"jdoe","display_name":"Jane Doe","role":"admin","created_at":"2026-05-01T08:00:00Z","expires_at":"2026-05-01T20:00:00Z","last_seen_at":"2026-05-01T09:00:00Z","current":true},{"id":"s-2","username":"viewer","display_name":null,"role":"viewer","created_at":null,"expires_at":null,"last_seen_at":null,"current":false}]}"#;
     const SESSION_REVOKED: &str = r#"{"revoked":true}"#;
     const AUDIT: &str = r#"{"entries":[{"id":9,"at":"2026-05-03T08:00:00Z","actor":"admin","method":"POST","path":"/api/auth/tokens","status":201},{"id":8,"at":"2026-05-02T08:00:00Z","actor":null,"method":null,"path":null,"status":null}],"has_more":true}"#;
+    const MFA_STATUS: &str = r#"{"enrolled":true,"pending":false}"#;
+    const MFA_ENROLL: &str = r#"{"secret":"JBSWY3DPEHPK3PXP","otpauth_uri":"otpauth://totp/SQL%20Audit:jdoe?secret=JBSWY3DPEHPK3PXP&issuer=SQL%20Audit","recovery_codes":["AAAA-BBBB","CCCC-DDDD","EEEE-FFFF","GGGG-HHHH","IIII-JJJJ","KKKK-LLLL","MMMM-NNNN","OOOO-PPPP","QQQQ-RRRR","SSSS-TTTT"]}"#;
+    const MFA_ENROLLED: &str = r#"{"enrolled":true}"#;
+    const MFA_DISABLED: &str = r#"{"enrolled":false}"#;
 
     #[test]
     fn security_parsers_cover_contract_shapes_and_nulls() {
@@ -12725,5 +12873,98 @@ mod security_api_tests {
         let err = revoke_auth_session(&base, "tok", &tls, "s-9").unwrap_err();
         assert!(err.contains("session not found"), "{err}");
         assert_eq!(server.join().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn mfa_parsers_cover_contract_shapes_and_reject_missing_secrets() {
+        let status = parse_auth_mfa_status(MFA_STATUS.as_bytes()).unwrap();
+        assert!(status.enrolled);
+        assert!(!status.pending);
+        let empty: MfaStatus = parse_auth_mfa_status(br#"{"enrolled":null,"pending":null}"#).unwrap();
+        assert!(!empty.enrolled && !empty.pending);
+        assert!(parse_auth_mfa_status(b"nope").is_err());
+
+        let enrollment = parse_auth_mfa_enrollment(MFA_ENROLL.as_bytes()).unwrap();
+        assert_eq!(enrollment.secret, "JBSWY3DPEHPK3PXP");
+        assert!(enrollment.otpauth_uri.starts_with("otpauth://totp/"));
+        assert_eq!(enrollment.recovery_codes.len(), 10);
+        assert_eq!(enrollment.recovery_codes[0], "AAAA-BBBB");
+        assert!(parse_auth_mfa_enrollment(br#"{"secret":"","otpauth_uri":"otpauth://x","recovery_codes":["a"]}"#).is_err());
+        assert!(parse_auth_mfa_enrollment(br#"{"secret":"s","otpauth_uri":"","recovery_codes":["a"]}"#).is_err());
+        assert!(parse_auth_mfa_enrollment(br#"{"secret":"s","otpauth_uri":"otpauth://x","recovery_codes":null}"#).is_err());
+
+        assert!(parse_auth_mfa_enrolled(MFA_ENROLLED.as_bytes()).unwrap().enrolled);
+        assert!(!parse_auth_mfa_enrolled(MFA_DISABLED.as_bytes()).unwrap().enrolled);
+        assert!(!parse_auth_mfa_enrolled(br#"{"enrolled":null}"#).unwrap().enrolled);
+    }
+
+    #[test]
+    fn mfa_requests_match_the_contract() {
+        assert_eq!(auth_mfa_path(), "/api/auth/mfa");
+        assert_eq!(auth_mfa_enroll_path(), "/api/auth/mfa/enroll");
+        assert_eq!(auth_mfa_confirm_path(), "/api/auth/mfa/confirm");
+        assert_eq!(auth_mfa_disable_path(), "/api/auth/mfa/disable");
+
+        let tls = TlsConfig::default();
+        let (base, server) = serve(vec![
+            (200, MFA_STATUS),
+            (200, MFA_ENROLL),
+            (200, MFA_ENROLLED),
+            (200, MFA_DISABLED),
+        ]);
+        let status = fetch_auth_mfa(&base, "tok", &tls).unwrap();
+        assert!(status.enrolled);
+        let enrollment = enroll_auth_mfa(&base, "tok", &tls).unwrap();
+        assert_eq!(enrollment.recovery_codes.len(), 10);
+        let confirmed = confirm_auth_mfa(&base, "tok", &tls, "123456").unwrap();
+        assert!(confirmed.enrolled);
+        let disabled = disable_auth_mfa(&base, "tok", &tls, "AAAA-BBBB").unwrap();
+        assert!(!disabled.enrolled);
+
+        let seen = server.join().unwrap();
+        assert_eq!(
+            seen.iter().map(|(line, _)| line.as_str()).collect::<Vec<_>>(),
+            vec![
+                "GET /api/auth/mfa HTTP/1.1",
+                "POST /api/auth/mfa/enroll HTTP/1.1",
+                "POST /api/auth/mfa/confirm HTTP/1.1",
+                "POST /api/auth/mfa/disable HTTP/1.1",
+            ]
+        );
+        assert_eq!(seen[0].1, "");
+        assert_eq!(seen[1].1, "");
+        assert_eq!(
+            serde_json::from_str::<Value>(&seen[2].1).unwrap(),
+            json!({"code":"123456"})
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&seen[3].1).unwrap(),
+            json!({"code":"AAAA-BBBB"})
+        );
+    }
+
+    #[test]
+    fn mfa_errors_keep_directory_session_and_invalid_code_details() {
+        let tls = TlsConfig::default();
+        let (base, server) = serve(vec![
+            (401, r#"{"error":"unauthorized"}"#),
+            (403, r#"{"error":"mfa requires a directory session"}"#),
+            (409, r#"{"error":"mfa is already enrolled"}"#),
+            (400, r#"{"error":"invalid code"}"#),
+            (400, r#"{"error":"mfa is not enrolled"}"#),
+        ]);
+        assert_eq!(
+            fetch_auth_mfa(&base, "tok", &tls).unwrap_err(),
+            FetchError::Unauthorized
+        );
+        let err = enroll_auth_mfa(&base, "tok", &tls).unwrap_err();
+        assert!(err.contains("mfa requires a directory session"), "{err}");
+        let err = enroll_auth_mfa(&base, "tok", &tls).unwrap_err();
+        assert!(err.contains("mfa is already enrolled"), "{err}");
+        let err = confirm_auth_mfa(&base, "tok", &tls, "000000").unwrap_err();
+        assert!(err.contains("invalid code"), "{err}");
+        let err = disable_auth_mfa(&base, "tok", &tls, "000000").unwrap_err();
+        assert!(err.contains("mfa is not enrolled"), "{err}");
+        assert_eq!(server.join().unwrap().len(), 5);
     }
 }

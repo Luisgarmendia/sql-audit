@@ -94,6 +94,14 @@ macro_rules! field_slot {
                         ..EditOpts::default()
                     },
                 )),
+                security_model::MFA_CODE_FIELD => Some((
+                    &$($m)? $this.security.mfa.code,
+                    &$($m)? $this.security.mfa.code_edit,
+                    EditOpts {
+                        max_chars: Some(crate::auth::MFA_CODE_MAX_CHARS),
+                        ..EditOpts::default()
+                    },
+                )),
                 _ => None,
             },
             FieldId::Form(i) => $this

@@ -55,12 +55,49 @@ pub fn token_not_found() -> &'static str {
 pub fn token_rejected() -> &'static str {
     i18n::t("auth.token_rejected")
 }
+pub fn mfa_required() -> &'static str {
+    i18n::t("security.mfa_required")
+}
+pub fn mfa_invalid() -> &'static str {
+    i18n::t("security.mfa_invalid")
+}
+
+/// Maximum length accepted for a TOTP or recovery code.
+pub const MFA_CODE_MAX_CHARS: usize = 128;
+
+/// Normalizes and validates a verification code: a 6-digit TOTP code or a
+/// recovery code (letters/digits with optional dashes, at least 8 chars).
+pub fn validate_mfa_code(raw: &str) -> Result<String, &'static str> {
+    let code = raw.trim();
+    if code.is_empty() {
+        return Err("security.mfa_err_code_required");
+    }
+    if code.chars().count() > MFA_CODE_MAX_CHARS
+        || code.chars().any(char::is_whitespace)
+        || !code.is_ascii()
+    {
+        return Err("security.mfa_err_code_invalid");
+    }
+    let all_digits = code.bytes().all(|byte| byte.is_ascii_digit());
+    let totp = code.len() == 6 && all_digits;
+    let recovery = code.len() >= 8
+        && !all_digits
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+    if !totp && !recovery {
+        return Err("security.mfa_err_code_invalid");
+    }
+    Ok(code.to_string())
+}
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Field positions inside [`LoginForm::form`].
+/// Field positions inside [`LoginForm::form`]. `CODE` exists only during the
+/// MFA step.
 pub const USER: usize = 0;
 pub const PASSWORD: usize = 1;
+pub const CODE: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -287,8 +324,39 @@ pub fn wipe_passwords(body: &mut Value) {
     }
 }
 
+/// Zeroes the `code` string inside a request body.
+pub fn wipe_code(body: &mut Value) {
+    if let Some(Value::String(code)) = body.get_mut("code") {
+        wipe(code);
+    }
+}
+
+/// Builds the `POST /api/auth/login` body with the optional MFA code.
+pub fn login_body_with_code(
+    username: &str,
+    password: &str,
+    code: Option<&str>,
+) -> Result<Value, String> {
+    let mut body = login_body(username, password)?;
+    if let Some(code) = code.map(str::trim).filter(|code| !code.is_empty()) {
+        body["code"] = json!(code);
+    }
+    Ok(body)
+}
+
 /// Exact `error` text of the server's bad-credentials answer (401).
 pub const SERVER_INVALID_CREDENTIALS: &str = "invalid username or password";
+/// Machine error codes of the LDAP login MFA step (401).
+pub const MFA_REQUIRED_ERROR: &str = "mfa_required";
+pub const MFA_INVALID_ERROR: &str = "mfa_invalid";
+
+/// Result of a login attempt: a full session, or the MFA challenge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoginResult {
+    Success { token: String, session: Session },
+    MfaRequired,
+    MfaInvalid,
+}
 
 /// Server error strings (login, directory settings and test) and their
 /// i18n keys; checked in order against the raw message.
@@ -386,26 +454,52 @@ pub fn map_error(raw: &str) -> String {
     }
 }
 
-/// `POST /api/auth/login`. The password is consumed and zeroed, together with
-/// the copy inside the request body, before this returns.
+/// `POST /api/auth/login` with an optional MFA code. The password is borrowed
+/// (the caller owns and wipes it); the request body copies are wiped here.
+pub fn login_with_code(
+    base: &str,
+    tls: &TlsConfig,
+    username: &str,
+    password: &str,
+    code: Option<&str>,
+) -> Result<LoginResult, String> {
+    let mut body = login_body_with_code(username, password, code)?;
+    let result = api::send_request_coded(base, "", tls, "POST", LOGIN_PATH, Some(&body), TIMEOUT);
+    wipe_passwords(&mut body);
+    wipe_code(&mut body);
+    match result {
+        Ok(bytes) => parse_login_response(&bytes).map(|(token, session)| LoginResult::Success {
+            token,
+            session,
+        }),
+        Err(error) => {
+            if error.code.as_deref() == Some(MFA_REQUIRED_ERROR) {
+                Ok(LoginResult::MfaRequired)
+            } else if error.code.as_deref() == Some(MFA_INVALID_ERROR) {
+                Ok(LoginResult::MfaInvalid)
+            } else if error.message == api::unauthorized_message() {
+                Err(i18n::t("auth.invalid_credentials").to_string())
+            } else {
+                Err(map_error(&error.message))
+            }
+        }
+    }
+}
+
+/// `POST /api/auth/login` without MFA. The password is consumed and zeroed,
+/// together with the copy inside the request body, before this returns.
 pub fn login(
     base: &str,
     tls: &TlsConfig,
     username: &str,
     mut password: String,
 ) -> Result<(String, Session), String> {
-    let body = login_body(username, &password);
+    let result = login_with_code(base, tls, username, &password, None);
     wipe(&mut password);
-    let mut body = body?;
-    let result = api::send_request(base, "", tls, "POST", LOGIN_PATH, Some(&body), TIMEOUT);
-    wipe_passwords(&mut body);
-    match result {
-        // A 401 on login is always "bad credentials".
-        Err(message) if message == api::unauthorized_message() => {
-            Err(i18n::t("auth.invalid_credentials").to_string())
-        }
-        Err(message) => Err(map_error(&message)),
-        Ok(bytes) => parse_login_response(&bytes),
+    match result? {
+        LoginResult::Success { token, session } => Ok((token, session)),
+        LoginResult::MfaRequired => Err(mfa_required().to_string()),
+        LoginResult::MfaInvalid => Err(mfa_invalid().to_string()),
     }
 }
 
@@ -438,13 +532,24 @@ pub enum LoginAction {
     Changed,
     /// Both fields filled: the credentials can be taken and sent.
     Submit,
+    /// MFA step: the code is valid and can be sent.
+    SubmitMfa,
     UseToken,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginStep {
+    Credentials,
+    Mfa,
 }
 
 pub struct LoginForm {
     pub form: MiniForm,
     pub busy: bool,
     pub message: Option<LoginMessage>,
+    step: LoginStep,
+    pending_username: String,
+    pending_password: String,
 }
 
 impl Default for LoginForm {
@@ -456,6 +561,9 @@ impl Default for LoginForm {
             ]),
             busy: false,
             message: None,
+            step: LoginStep::Credentials,
+            pending_username: String::new(),
+            pending_password: String::new(),
         }
     }
 }
@@ -497,6 +605,33 @@ impl LoginForm {
         if primary && key.eq_ignore_ascii_case("t") {
             return LoginAction::UseToken;
         }
+        if self.is_mfa() {
+            return match key {
+                "escape" => {
+                    self.back_from_mfa();
+                    LoginAction::Changed
+                }
+                "enter" => {
+                    let checked = validate_mfa_code(self.form.value(CODE));
+                    match checked {
+                        Ok(_) => {
+                            self.message = None;
+                            LoginAction::SubmitMfa
+                        }
+                        Err(key) => {
+                            self.set_error(i18n::t(key));
+                            self.form.set_active(CODE);
+                            LoginAction::Changed
+                        }
+                    }
+                }
+                "tab" | "up" | "down" | "left" | "right" => {
+                    self.form.set_active(CODE);
+                    LoginAction::Ignored
+                }
+                _ => LoginAction::Ignored,
+            };
+        }
         match self.form.handle_key(key, shift, primary, alt, paste) {
             KeyOutcome::Ignored | KeyOutcome::Cancel => LoginAction::Ignored,
             KeyOutcome::Moved => LoginAction::Changed,
@@ -528,6 +663,68 @@ impl LoginForm {
         }
     }
 
+    pub fn step(&self) -> LoginStep {
+        self.step
+    }
+
+    pub fn is_mfa(&self) -> bool {
+        self.step == LoginStep::Mfa
+    }
+
+    /// Account being verified during the MFA step.
+    pub fn mfa_account(&self) -> &str {
+        &self.pending_username
+    }
+
+    fn ensure_code_field(&mut self) {
+        if self.form.fields.len() <= CODE {
+            self.form.fields.push(
+                MiniField::text(i18n::t("security.mfa_login_field"), "")
+                    .with_hint(i18n::t("security.mfa_code_hint")),
+            );
+        }
+    }
+
+    fn remove_code_field(&mut self) {
+        while self.form.fields.len() > CODE {
+            if let Some(mut field) = self.form.fields.pop() {
+                wipe(&mut field.value);
+                field.edit.reset();
+            }
+        }
+    }
+
+    fn wipe_pending(&mut self) {
+        self.pending_username.clear();
+        wipe(&mut self.pending_password);
+    }
+
+    /// Enters the MFA step after the server answered `mfa_required`. The
+    /// username and password stay only in memory until success, cancel or
+    /// reset.
+    pub fn enter_mfa(&mut self, username: String, password: String) {
+        self.wipe_pending();
+        self.pending_username = username.trim().to_string();
+        self.pending_password = password;
+        self.clear_password();
+        self.remove_code_field();
+        self.ensure_code_field();
+        self.step = LoginStep::Mfa;
+        self.busy = false;
+        self.message = None;
+        self.form.set_active(CODE);
+    }
+
+    /// Returns to the credentials step, dropping the pending password.
+    pub fn back_from_mfa(&mut self) {
+        self.wipe_pending();
+        self.remove_code_field();
+        self.step = LoginStep::Credentials;
+        self.busy = false;
+        self.message = None;
+        self.form.set_active(PASSWORD);
+    }
+
     /// Marks the request as running and moves the credentials out; the form
     /// no longer holds the password.
     pub fn begin(&mut self) -> (String, String) {
@@ -538,7 +735,53 @@ impl LoginForm {
         (username, password)
     }
 
-    /// Ends a failed attempt: the password stays empty, the user stays typed.
+    /// Marks the MFA verification as running and moves the code and pending
+    /// credentials out; the caller passes them back on failure.
+    pub fn begin_mfa(&mut self) -> Option<(String, String, String)> {
+        if self.step != LoginStep::Mfa || self.busy {
+            return None;
+        }
+        self.busy = true;
+        self.message = None;
+        self.ensure_code_field();
+        let code = self
+            .form
+            .fields
+            .get_mut(CODE)
+            .map(|field| {
+                let code = std::mem::take(&mut field.value);
+                field.edit.reset();
+                code
+            })
+            .unwrap_or_default();
+        let username = std::mem::take(&mut self.pending_username);
+        let password = std::mem::take(&mut self.pending_password);
+        Some((username, password, code))
+    }
+
+    /// Ends a failed MFA attempt: keeps the MFA step, restores the pending
+    /// credentials in memory and shows the error.
+    pub fn mfa_failed(
+        &mut self,
+        username: String,
+        password: String,
+        text: impl Into<String>,
+    ) {
+        self.pending_username = username;
+        self.pending_password = password;
+        self.step = LoginStep::Mfa;
+        self.busy = false;
+        self.ensure_code_field();
+        if let Some(field) = self.form.fields.get_mut(CODE) {
+            wipe(&mut field.value);
+            field.edit.reset();
+        }
+        self.form.set_active(CODE);
+        self.set_error(text);
+    }
+
+    /// Ends a failed credentials attempt: the password stays empty, the user
+    /// stays typed.
     pub fn fail(&mut self, text: impl Into<String>) {
         self.busy = false;
         self.clear_password();
@@ -554,9 +797,10 @@ impl LoginForm {
     }
 
     pub fn clear_password(&mut self) {
-        let field = &mut self.form.fields[PASSWORD];
-        wipe(&mut field.value);
-        field.edit.reset();
+        if let Some(field) = self.form.fields.get_mut(PASSWORD) {
+            wipe(&mut field.value);
+            field.edit.reset();
+        }
     }
 
     pub fn clear(&mut self) {
@@ -564,6 +808,9 @@ impl LoginForm {
             wipe(&mut field.value);
             field.edit.reset();
         }
+        self.remove_code_field();
+        self.wipe_pending();
+        self.step = LoginStep::Credentials;
         self.form.set_active(USER);
     }
 }
@@ -1241,5 +1488,185 @@ mod tests {
         );
         assert_eq!(token_not_found(), "No se encontró el token de administrador");
         assert_eq!(token_rejected(), "El token de administrador no es válido");
+    }
+
+    #[test]
+    fn login_with_code_detects_mfa_required_and_invalid_and_posts_the_code() {
+        let tls = TlsConfig::default();
+        let (base, server) = serve_once("401 Unauthorized", r#"{"error":"mfa_required"}"#);
+        assert_eq!(
+            login_with_code(&base, &tls, "CONTOSO\\lf", "secreto", None),
+            Ok(LoginResult::MfaRequired)
+        );
+        let request = server.join().unwrap();
+        let (_, sent) = request.split_once("\r\n\r\n").unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(sent).unwrap(),
+            json!({"username":"CONTOSO\\lf","password":"secreto"})
+        );
+
+        let (base, server) = serve_once("401 Unauthorized", r#"{"error":"mfa_invalid"}"#);
+        assert_eq!(
+            login_with_code(&base, &tls, "lf", "secreto", Some(" 123456 ")),
+            Ok(LoginResult::MfaInvalid)
+        );
+        let request = server.join().unwrap();
+        let (_, sent) = request.split_once("\r\n\r\n").unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(sent).unwrap(),
+            json!({"username":"lf","password":"secreto","code":"123456"})
+        );
+
+        let (base, server) = serve_once(
+            "200 OK",
+            r#"{"token":"opaque","user":{"username":"lf","display_name":"Luis","role":"admin"}}"#,
+        );
+        let outcome = login_with_code(&base, &tls, "lf", "secreto", Some("AAAA-BBBB")).unwrap();
+        let request = server.join().unwrap();
+        let (_, sent) = request.split_once("\r\n\r\n").unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(sent).unwrap(),
+            json!({"username":"lf","password":"secreto","code":"AAAA-BBBB"})
+        );
+        match outcome {
+            LoginResult::Success { token, session } => {
+                assert_eq!(token, "opaque");
+                assert_eq!(session.user.role, Role::Admin);
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+
+        let (base, server) = serve_once(
+            "401 Unauthorized",
+            r#"{"error":"invalid username or password"}"#,
+        );
+        assert_eq!(
+            login_with_code(&base, &tls, "lf", "mal", None).unwrap_err(),
+            "Usuario o contraseña incorrectos"
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn login_body_with_code_adds_optional_code_and_wipes_it() {
+        assert_eq!(
+            login_body_with_code("lf", "pw", Some(" 123456 ")),
+            Ok(json!({"username":"lf","password":"pw","code":"123456"}))
+        );
+        assert_eq!(
+            login_body_with_code("lf", "pw", Some("   ")),
+            Ok(json!({"username":"lf","password":"pw"}))
+        );
+        assert_eq!(
+            login_body_with_code("lf", "pw", None),
+            Ok(json!({"username":"lf","password":"pw"}))
+        );
+        let mut body = json!({"username":"lf","password":"pw","code":"123456"});
+        wipe_passwords(&mut body);
+        wipe_code(&mut body);
+        assert_eq!(body, json!({"username":"lf","password":"","code":""}));
+    }
+
+    #[test]
+    fn code_validation_accepts_totp_and_recovery_codes() {
+        assert_eq!(validate_mfa_code(" 123456 "), Ok("123456".to_string()));
+        assert_eq!(
+            validate_mfa_code("AAAA-BBBB"),
+            Ok("AAAA-BBBB".to_string())
+        );
+        assert_eq!(validate_mfa_code("abcd1234"), Ok("abcd1234".to_string()));
+        for (raw, key) in [
+            ("", "security.mfa_err_code_required"),
+            ("   ", "security.mfa_err_code_required"),
+            ("12345", "security.mfa_err_code_invalid"),
+            ("1234567", "security.mfa_err_code_invalid"),
+            ("12345a1", "security.mfa_err_code_invalid"),
+            ("abc", "security.mfa_err_code_invalid"),
+            ("12 3456", "security.mfa_err_code_invalid"),
+            ("ñandu", "security.mfa_err_code_invalid"),
+        ] {
+            assert_eq!(validate_mfa_code(raw), Err(key), "{raw:?}");
+        }
+        let long = "A".repeat(MFA_CODE_MAX_CHARS + 1);
+        assert_eq!(
+            validate_mfa_code(&long),
+            Err("security.mfa_err_code_invalid")
+        );
+    }
+
+    #[test]
+    fn login_form_mfa_step_keeps_credentials_in_memory_until_success() {
+        let mut form = LoginForm::default();
+        assert_eq!(form.step(), LoginStep::Credentials);
+        enter_mfa(&mut form, "lf", "secreto");
+        assert!(form.is_mfa());
+        assert_eq!(form.step(), LoginStep::Mfa);
+        assert_eq!(form.pending_username, "lf");
+        assert_eq!(form.pending_password, "secreto");
+        assert_eq!(form.form.value(PASSWORD), "");
+        assert_eq!(form.form.value(USER), "lf");
+        assert_eq!(form.form.active, CODE);
+        assert_eq!(form.mfa_account(), "lf");
+
+        assert_eq!(press(&mut form, "enter"), LoginAction::Changed);
+        assert_eq!(
+            form.message.as_ref().unwrap().text,
+            "Escribe el código de verificación"
+        );
+        assert_eq!(form.form.active, CODE);
+        type_text(&mut form, "12345");
+        assert_eq!(press(&mut form, "enter"), LoginAction::Changed);
+        assert_eq!(
+            form.message.as_ref().unwrap().text,
+            "Código no válido: usa 6 dígitos o un código de recuperación"
+        );
+        form.form.fields[CODE].set_value("");
+        type_text(&mut form, "123456");
+        assert_eq!(press(&mut form, "enter"), LoginAction::SubmitMfa);
+        assert!(!form.busy);
+
+        let (username, mut password, mut code) = form.begin_mfa().unwrap();
+        assert_eq!(username, "lf");
+        assert_eq!(password, "secreto");
+        assert_eq!(code, "123456");
+        assert!(form.busy);
+        assert_eq!(form.form.value(CODE), "");
+        assert_eq!(form.begin_mfa(), None);
+        wipe(&mut password);
+        wipe(&mut code);
+
+        form.mfa_failed(username, "secreto".to_string(), mfa_invalid());
+        assert!(!form.busy);
+        assert!(form.is_mfa());
+        assert_eq!(form.pending_username, "lf");
+        assert_eq!(form.pending_password, "secreto");
+        assert_eq!(
+            form.message.as_ref().unwrap().text,
+            "Código de verificación incorrecto"
+        );
+        assert_eq!(form.form.active, CODE);
+
+        assert_eq!(press(&mut form, "escape"), LoginAction::Changed);
+        assert_eq!(form.step(), LoginStep::Credentials);
+        assert!(form.pending_username.is_empty());
+        assert!(form.pending_password.is_empty());
+        assert_eq!(form.form.fields.len(), 2);
+        assert_eq!(form.form.active, PASSWORD);
+
+        enter_mfa(&mut form, "lf", "secreto");
+        form.succeed();
+        assert_eq!(form.step(), LoginStep::Credentials);
+        assert!(form.pending_username.is_empty());
+        assert!(form.pending_password.is_empty());
+        assert_eq!(form.form.fields.len(), 2);
+        assert_eq!(form.form.value(USER), "");
+        assert_eq!(form.message, None);
+    }
+
+    fn enter_mfa(form: &mut LoginForm, username: &str, password: &str) {
+        form.form.fields[USER].set_value(username);
+        form.form.fields[PASSWORD].set_value(password);
+        let (user, password) = form.begin();
+        form.enter_mfa(user, password);
     }
 }
