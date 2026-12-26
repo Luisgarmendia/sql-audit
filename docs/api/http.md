@@ -3,7 +3,7 @@ title: Control-plane HTTP API
 owner: TBD
 sources:
   - control-plane/internal/api/**
-verified: 6e97d57
+verified: 9f718a2
 status: current
 ---
 
@@ -157,6 +157,10 @@ Validation errors are 400 with these exact messages: `unknown category`,
 `success must be true or false`, `from must be RFC3339`, `to must be RFC3339`,
 `include_batches must be 0 or 1`, `limit must be a positive integer`, `offset must be a non-negative integer`
 (`handler.go:handleEvents`).
+
+Recovered rows (`audit_events.recovered = 1`, from the agent's safe recovery pass) are
+returned like any other event; the internal `recovered` and `source_key` columns are not
+exposed in `eventResponse`.
 
 #### Timeline
 

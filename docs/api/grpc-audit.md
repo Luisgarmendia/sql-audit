@@ -3,7 +3,7 @@ title: gRPC audit API (AuditService)
 owner: TBD
 sources:
   - proto/audit/v1/**
-verified: 60577a0
+verified: 9f718a2
 status: current
 ---
 
@@ -83,6 +83,7 @@ sequenceDiagram
 - An event is invalid, and counted as rejected, when `id`, `instance_id` or `action` is empty, `occurred_at` is absent, or `engine`/`category` is unspecified or unknown (control-plane/internal/ingest/ingest.go:128-133).
 - An event whose `instance_id` is empty or differs from the certificate identity is rejected individually: it is skipped, counted in `ReportSummary.rejected`, and the rest of the stream is stored (control-plane/internal/ingest/ingest.go:211-220). The summary is still returned normally, so the agent advances its cursor (control-plane/internal/ingest/ingest.go:147-154).
 - Re-delivered events count as accepted, not rejected; the store reports them as duplicates (control-plane/internal/ingest/ingest.go:144-145, 186-188).
+- Recovered events (`recovered = true`) are deduplicated by the per-instance multiset of source key against existing rows; only occurrences beyond the stored count are inserted, with `recovered = 1` (migration `0046_event_recovery.sql`, control-plane/internal/store/store.go:235).
 - The server re-checks certificate revocation before each batch is stored, so a stream that outlives its certificate stops at its next flush (control-plane/internal/ingest/ingest.go:174-180; control-plane/internal/ingest/tls.go:81-85).
 - The agent sends one batch per call, capped by `batch_size` and by the 4 MiB budget (`fit_batch`), and requires `accepted + rejected` to equal the number sent; otherwise nothing is acknowledged (agent/crates/agent-core/src/client.rs:731-758). Rejected events are acknowledged and dropped from the buffer too (agent/crates/agent-core/src/client.rs:751-759).
 
@@ -344,6 +345,7 @@ The canonical, engine-independent audit event (audit.proto:29-30).
 | 16 | `raw` | `string` | singular | Original engine payload as JSON. | audit.proto:51-52; control-plane/internal/ingest/ingest.go:139 |
 | 17 | `application_name` | `optional string` | optional | Client application name. | audit.proto:53-54; control-plane/internal/ingest/ingest.go:139 |
 | 18 | `statement` | `optional string` | optional | Statement text captured by the engine: at most 4096 UTF-8 bytes, cut on a character boundary, with ` [truncated]` appended only when cut; absent when there was no statement. | audit.proto:55-58; agent/crates/agent-core/src/sqlserver_map.rs:35-55 |
+| 19 | `recovered` | `bool` | singular | True only for events emitted by the agent's safe recovery pass (`<cursor file>.recover`); false for normal events and for old agents (wire default). Stored as `audit_events.recovered = 1`; excluded from alarm evaluation, `after_failures` and first-seen learning. | audit.proto:59-62; control-plane/internal/ingest/ingest.go:196; control-plane/internal/store/store.go:118-153 |
 
 `optional` is proto3 explicit presence: an absent optional field and an empty string are distinguishable on the wire.
 

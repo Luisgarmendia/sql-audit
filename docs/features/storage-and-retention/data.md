@@ -11,7 +11,7 @@ sources:
   - control-plane/internal/store/ldap.go
   - control-plane/internal/store/sessions.go
   - control-plane/internal/store/backup_schedule.go
-verified: 6e97d57
+verified: 9f718a2
 status: current
 ---
 
@@ -127,7 +127,7 @@ field dictionary describes the table; documents that do not exist yet are named 
 |---|---|---|---|
 | `instances` | `0001_init.sql:4`; columns added by `0002_instances_factory.sql:3-7`, `0003_instance_agent_config.sql:4-5`, `0009_certificates.sql:17-18`, `0010_legacy_revoked.sql:5` | One row per registered SQL Server instance: connection settings, provisioning metadata and revocation state | `docs/features/instances-and-certificates/data.md` (planned) |
 | `agents` | `0001_init.sql:13` | One row per agent of an instance: version, certificate serial, status and last seen time | `docs/features/instances-and-certificates/data.md` (planned) |
-| `audit_events` | `0001_init.sql:26`; `application_name` `0004_exclusions.sql:21`; `statement` `0013_event_statement.sql:4` | The canonical audit events received from agents | [Audit log](../audit-log/data.md#audit_events) |
+| `audit_events` | `0001_init.sql:26`; `application_name` `0004_exclusions.sql:21`; `statement` `0013_event_statement.sql:4`; `recovered`, `source_key` `0046_event_recovery.sql` | The canonical audit events received from agents | [Audit log](../audit-log/data.md#audit_events) |
 | `alarm_rules` | `0001_init.sql:50`; `silence_minutes` `0006_alarm_notifications.sql:4` | Alarm rule definitions, filters and notification targets | [Alarms](../alarms/data.md) |
 | `alarm_incidents` | `0001_init.sql:63`; `notified_at` `0006_alarm_notifications.sql:5` | Incidents opened per rule and group, with their status and counts | [Alarms](../alarms/data.md) |
 | `exclusion_rules` | `0004_exclusions.sql:5` | Noise-exclusion rules that agents apply before events leave SQL Server | [Audit log](../audit-log/data.md#exclusion_rules) |
@@ -215,9 +215,24 @@ other than those on `audit_events`.
 | `idx_notification_deliveries_channel` | `(channel_id, created_at)` | `notification_deliveries` | `0020_notification_deliveries.sql` |
 | `idx_notification_deliveries_status` | `(status, created_at)` | `notification_deliveries` | `0020_notification_deliveries.sql` |
 
-`audit_events` has seven explicit indexes (dedup, instance, category/action, time ordering,
-failed-event partial index and category/time), documented in
-[Audit log § Keys and indexes](../audit-log/data.md#keys-and-indexes).
+Before migration 0046, `audit_events` had seven explicit indexes (dedup, instance,
+category/action, time ordering, failed-event partial index and category/time), documented
+in [Audit log § Keys and indexes](../audit-log/data.md#keys-and-indexes).
+
+Migration `0046_event_recovery.sql` (additive) adds `audit_events.recovered` (`INTEGER NOT
+NULL DEFAULT 0`; `1` for rows inserted by the safe recovery pass) and
+`audit_events.source_key` (`TEXT`; canonical source identity, backfilled for every existing
+row). The backfill uses the position key
+`p:<lowercase hex UTF-8 file_name>:<offset>:<sequence_number>` when `raw` carries a valid
+position (`file_name` non-empty; `audit_file_offset` and `sequence_number` JSON integers or
+digit-only strings of 1..18 digits, normalized without leading zeros); otherwise it uses
+the content key `c:<token>|...` over the stable stored columns (`occurred_at`,
+`instance_id`, `database_name`, `engine`, `category`, `action`, `principal`,
+`client_host`, `object_name`, `success`, `severity`, `session_id`, `application_name`,
+`statement`; NULL is `n`, text is `x` plus lowercase hex UTF-8, success is `0`/`1`). The
+Go builder in `control-plane/internal/store/event_source_key.go` matches this SQL. The
+migration also adds `idx_audit_events_instance_source_key` on `(instance_id, source_key)`
+for per-instance recovered-event multiset dedup.
 
 ## Physical layout
 

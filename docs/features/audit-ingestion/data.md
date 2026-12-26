@@ -15,7 +15,7 @@ sources:
   - control-plane/internal/store/agents.go
   - control-plane/internal/store/certificates.go
   - control-plane/internal/store/migrations/**
-verified: 60577a0
+verified: 9f718a2
 status: current
 ---
 
@@ -199,7 +199,8 @@ not blocked.
 **Cursor files of older versions** are read: files whose name is older than the file of
 their position count as already read (one still being written is read for what is newer
 than that position), and the rest are read from the position on. Nothing already sent is
-sent again, with one exception below. Rows an older agent skipped stay skipped.
+sent again, with one exception below. Rows an older agent skipped stay skipped unless a
+safe recovery pass (`.recover`, below) re-reads the surviving files.
 
 **Upgrading from 0.1.43 with two audits in one folder while it is behind** sends rows
 twice. 0.1.43 had read the older, still written file up to the moment it moved on to the
@@ -207,18 +208,54 @@ newer one, and saved nothing that says when that was. The new agent reads that f
 everything newer than the last row delivered, so these are sent again: its rows newer
 than that row and written before 0.1.43 moved on (as many as the backlog; a few or none
 when the agent was up to date). Its rows older than that row that 0.1.43 never read stay
-unread. **Upgrade when the agent is up to date** (`sql poll idle` in its log).
+unread unless a safe recovery pass re-reads the file. **Upgrade when the agent is up to
+date** (`sql poll idle` in its log).
 
 **Roll back only when the agent is caught up** (`sql poll idle` in its log). Rolling back to 0.1.43 or 0.1.42 sends nothing again: the cursor file also keeps the
 newest record delivered, and the older agent starts after it. Records older than that in
 a file not yet read to its end are not read by the older agent.
 
-**Reading again** is an explicit choice, never automatic: create an empty file named
-`<cursor file>.reread` (one per cursor file, beside the buffer) and restart the agent. It
-reads every audit file that still exists. Event identity is `<instance>-<sequence_no>`,
-assigned by the agent, so **every row is stored again as a new event**: duplicates, alarms
-raised again for old events, and events that retention had deleted come back. The cost is
-the whole backlog at 1,000 rows per query, each query scanning what is left of the files.
+**Reading again (`<cursor file>.reread`)** is an explicit destructive choice, never
+automatic: create an empty file named `<cursor file>.reread` (one per cursor file, beside
+the buffer) and restart the agent. It reads every audit file that still exists and clears
+an in-progress recovery flag, so its events are normal (`recovered=false`). Event identity
+is `<instance>-<sequence_no>`, assigned by the agent, so **every row is stored again as a
+new event**: duplicates, alarms raised again for old events, and events that retention had
+deleted come back. The cost is the whole backlog at 1,000 rows per query, each query
+scanning what is left of the files.
+
+**Safe recovery (`<cursor file>.recover`)** re-reads the surviving files without
+duplicating stored events or re-evaluating alarms. Create an empty file named
+`<cursor file>.recover` beside each cursor file and restart the agent. A multi-path agent
+has one cursor per path, so create one marker beside each path's cursor; an older agent
+that does not know the marker ignores it. At startup the agent removes the marker, discards
+any pending staged batch, keeps its sequence counter and server names, resets the read
+position like `.reread`, and persists `recovering=true` in the cursor. While recovering,
+every event emitted by the SQL Server source carries `recovered=true`; idle, quiet and
+slow backoff are bypassed for open and closing files so every listed file is scanned, and
+new or rotated files read during the pass are also marked recovered. The pass ends on a
+poll with `recovering=true`, no events, no read error and no work cut off; the agent then
+persists `recovering=false` and logs once. The flag survives crashes and restarts mid-pass,
+so the pass resumes; after it clears, new rows are normal events (`recovered=false`).
+
+Rows read during recovery get new sequence numbers like `.reread`, but the control plane
+deduplicates them by source key. Migration `0046_event_recovery.sql` adds
+`audit_events.recovered` (default 0) and `audit_events.source_key`; normal inserts write
+`recovered=0` and the source key (position key from `raw.file_name`, `audit_file_offset`
+and `sequence_number` when valid, else content key over stable stored columns). Recovered
+events are deduplicated by the per-instance multiset of `source_key` against existing rows
+(all rows, including previously recovered ones; batch key lookups use chunks of 400): only
+occurrences beyond the stored count are inserted, with `recovered=1`. Legitimate repeated
+identical rows are preserved by the counts, and a second recovery pass inserts nothing.
+Rows from earlier `.reread` runs are not cleaned.
+
+Recovered rows remain visible in the event list (Registro), reports, coverage, evidence,
+export, archive and full-text search like any other event. Alarm rule evaluation,
+`after_failures` counting and first-seen learning exclude `recovered=1` rows, so recovered
+events do not raise alarms or open incidents, do not count as failures or as the success
+after failures, and do not teach or trigger first-seen rules. Recovery cannot bring back
+records in audit files deleted or rolled off before the pass scans them; the server cannot
+know missing interior rows, so only surviving files can be recovered.
 
 ### Coverage, delivered progress and degraded exclusions
 
@@ -558,7 +595,7 @@ pairs, and the agent's own connection (`application_name = "SQL Audit Agent"`,
 | Record | Format | Written by |
 |---|---|---|
 | Buffer | Sequence of `u32` little-endian length + protobuf `AuditEvent`; appends fsynced; ack copies the remainder to `.tmp` and renames it over the file | `DiskBuffer::append`, `DiskBuffer::ack` |
-| Cursor | JSON `{version, resume, done, floor, sequence, files, server_names}` (`files`: the state of each file of the folder) plus the last delivered row (`event_time, file_name, offset, row_seq`, which an older agent reads after a rollback); missing file is a fresh cursor, corrupt file is an error; saved with temp file + rename | `Cursor::save`, `Cursor::load` |
+| Cursor | JSON `{version, resume, done, floor, sequence, recovering, files, server_names}` (`files`: the state of each file of the folder; `recovering` is true during a safe recovery pass and defaults false for older cursors) plus the last delivered row (`event_time, file_name, offset, row_seq`, which an older agent reads after a rollback); missing file is a fresh cursor, corrupt file is an error; saved with temp file + rename | `Cursor::save`, `Cursor::load` |
 
 A torn record at the tail of the buffer (crash mid-write) is truncated when the
 buffer opens, with a warning (`DiskBuffer::open`).
