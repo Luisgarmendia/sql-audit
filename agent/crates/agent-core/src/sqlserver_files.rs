@@ -35,8 +35,11 @@ const GONE_MS: i64 = 60 * 1000;
 const FORGET_MS: i64 = 24 * 60 * 60 * 1000;
 /// After this long one poll starts no further file.
 const BUDGET_MS: i64 = 60 * 1000;
-/// A file no audit writes that had nothing new is asked again after this long,
-/// then after twice as long each time, while the listing shows no change.
+/// A file whose last read found nothing new is asked again after this long,
+/// then after twice as long each time, up to four minutes, while the listing
+/// still shows the same facts. SQL Server can keep a listing stale while an
+/// audit holds its open file, so the capped wait bounds how long unseen growth
+/// of a named open file can go unnoticed; a changed listing wakes it at once.
 const IDLE_MS: (i64, i64) = (5 * 1000, 4 * 60 * 1000);
 /// The same for a file whose query timed out.
 const SLOW_MS: (i64, i64) = (60 * 1000, 60 * 60 * 1000);
@@ -48,6 +51,9 @@ struct Later {
     delay: i64,
     /// A file listed differently is asked about at once.
     facts: Option<Facts>,
+    /// It was put off while an audit named it as its open file. A file that
+    /// becomes named is read before it is put off again.
+    named: bool,
 }
 
 fn put_off(
@@ -56,9 +62,10 @@ fn put_off(
     facts: Option<&Facts>,
     now: i64,
     (first, most): (i64, i64),
+    named: bool,
 ) {
     let delay = match later.get(file) {
-        Some(old) if old.facts.as_ref() == facts => (old.delay * 2).min(most),
+        Some(old) if old.facts.as_ref() == facts && old.named == named => (old.delay * 2).min(most),
         _ => first,
     };
     later.insert(
@@ -67,14 +74,30 @@ fn put_off(
             until: now + delay,
             delay,
             facts: facts.cloned(),
+            named,
         },
     );
 }
 
 fn waits(later: &HashMap<String, Later>, file: &str, facts: Option<&Facts>, now: i64) -> bool {
-    later
-        .get(file)
-        .is_some_and(|l| now < l.until && l.facts.as_ref() == facts)
+    later.get(file).is_some_and(|l| {
+        now > l.until.saturating_sub(l.delay) && now < l.until && l.facts.as_ref() == facts
+    })
+}
+
+/// Whether a named file waits still from a look taken while it was named.
+fn named_waits(
+    later: &HashMap<String, Later>,
+    file: &str,
+    facts: Option<&Facts>,
+    now: i64,
+) -> bool {
+    later.get(file).is_some_and(|l| {
+        l.named
+            && now > l.until.saturating_sub(l.delay)
+            && now < l.until
+            && l.facts.as_ref() == facts
+    })
 }
 
 /// A file of the folder as the listing shows it.
@@ -477,6 +500,7 @@ impl Tracker {
         if let Some(why) = unlisted {
             poll.error.get_or_insert(why);
         }
+        let mut listed_facts: HashSet<String> = HashSet::new();
         if let Some(listing) = &listing {
             if let Some(problem) = &listing.problem {
                 poll.error.get_or_insert_with(|| problem.clone());
@@ -499,6 +523,12 @@ impl Tracker {
                 gone < FORGET_MS
             });
             for listed in &listing.files {
+                if listed.facts.is_some() {
+                    listed_facts.insert(listed.path.clone());
+                } else {
+                    // A listing of names alone cannot show a change: ask again.
+                    self.idle.remove(&listed.path);
+                }
                 let state = files.entry(listed.path.clone()).or_default();
                 wake(state, named(&listed.path), listed.facts.as_ref(), started);
             }
@@ -563,6 +593,7 @@ impl Tracker {
                                     state.facts.as_ref(),
                                     started,
                                     SLOW_MS,
+                                    false,
                                 );
                                 poll.full = true;
                                 break;
@@ -576,9 +607,13 @@ impl Tracker {
             let due = |file: &str, state: &FileState| match state.stage {
                 _ if state.missing.is_some() && !named(file) => false,
                 Stage::Open => {
-                    named(file)
-                        || !(waits(&self.idle, file, state.facts.as_ref(), started)
+                    if named(file) {
+                        !(listed_facts.contains(file)
+                            && named_waits(&self.idle, file, state.facts.as_ref(), started))
+                    } else {
+                        !(waits(&self.idle, file, state.facts.as_ref(), started)
                             || waits(&self.slow, file, state.facts.as_ref(), started))
+                    }
                 }
                 Stage::Closing => {
                     started.saturating_sub(state.checked.unwrap_or(0)) >= QUIET_MS
@@ -644,6 +679,7 @@ impl Tracker {
                                 state.facts.as_ref(),
                                 started,
                                 SLOW_MS,
+                                false,
                             );
                         }
                         self.last = Some(file);
@@ -675,13 +711,14 @@ impl Tracker {
                 // What was confirmed stays until something says there is more.
                 state.read &= nothing_new && !is_named;
                 self.slow.remove(&file);
-                if nothing_new && !is_named && listing.is_some() && state.facts.is_some() {
+                if nothing_new && listing.is_some() && listed_facts.contains(&file) {
                     put_off(
                         &mut self.idle,
                         &file,
                         state.facts.as_ref(),
                         started,
                         IDLE_MS,
+                        is_named,
                     );
                 } else {
                     self.idle.remove(&file);

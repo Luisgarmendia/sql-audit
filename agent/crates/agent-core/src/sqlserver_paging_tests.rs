@@ -122,6 +122,8 @@ struct Sim {
     fit: RuleFit,
     /// Queries asking whose a file is.
     asked: usize,
+    /// Folder listings made.
+    listed: usize,
     /// Milliseconds since the start of the test.
     clock: i64,
     /// What is wrong with the next listings.
@@ -743,6 +745,7 @@ async fn a_quiet_poll_reads_no_row_again_until_the_open_block_grows() {
 
 impl Folder for Sim {
     async fn list(&mut self) -> Result<Option<Listing>, ReadError> {
+        self.listed += 1;
         if !self.listable {
             return Ok(None);
         }
@@ -2187,6 +2190,67 @@ async fn quiet_files_nobody_names_are_asked_ever_less_often() {
     let _ = agent.poll(true).await;
     let _ = agent.poll(true).await;
     agent.check("written after a quiet spell");
+}
+
+#[tokio::test]
+async fn unchanged_named_files_are_not_asked_every_poll() {
+    let mut agent = Agent::new(100);
+    for audit in 1..=16 {
+        agent.roll(audit, 100 + audit);
+        agent.write(audit, 4, true);
+    }
+    agent.drain().await;
+    agent.check("16 named files");
+    assert_eq!(agent.run.sim.writing.len(), 16, "all files are named");
+    let files = agent.run.cursor.files.as_ref().unwrap();
+    assert_eq!(files.len(), 16);
+    assert!(files.values().all(|f| f.stage == Stage::Open), "{files:?}");
+    // The agent restarts: the in-memory quiet and idle state is gone while
+    // SQL Server still names the same 16 open files.
+    agent.restart();
+    agent.run.sim.clock += 5_000;
+    assert_eq!(agent.poll(true).await, Ok(0));
+    let before = (
+        agent.run.sim.listed,
+        agent.run.sim.looked,
+        agent.run.sim.reads,
+    );
+    // Ten minutes at the default five-second poll interval, nothing changes.
+    for _ in 0..120 {
+        agent.run.sim.clock += 5_000;
+        assert_eq!(agent.poll(true).await, Ok(0));
+    }
+    let listed = agent.run.sim.listed - before.0;
+    let newest = agent.run.sim.looked - before.1;
+    let reads = agent.run.sim.reads - before.2;
+    assert_eq!(listed, 120, "one listing each poll");
+    assert!(
+        newest <= 16 * 9,
+        "newest {newest} (listed {listed}, reads {reads}) over ten minutes"
+    );
+    assert!(
+        reads <= 16 * 4,
+        "reads {reads} (listed {listed}, newest {newest}) over ten minutes"
+    );
+    // Rows appended afterwards are read at the next polls.
+    agent.write(3, 2, true);
+    agent.run.sim.clock += 5_000;
+    let _ = agent.poll(true).await;
+    let _ = agent.poll(true).await;
+    agent.check("rows appended after the quiet ten minutes");
+}
+
+#[tokio::test]
+async fn a_named_file_that_grows_with_a_stale_listing_is_found_within_four_minutes() {
+    let mut agent = Agent::new(100);
+    agent.roll(1, 100);
+    agent.write(1, 3, true);
+    agent.drain().await;
+    // SQL Server keeps naming the file and its listing never moves.
+    agent.run.sim.fault = Fault::Stale;
+    agent.write(1, 2, true);
+    poll_for(&mut agent, 5).await;
+    agent.check("named file grown with a stale listing");
 }
 
 fn warned_of(agent: &Agent, file: &str) -> bool {
