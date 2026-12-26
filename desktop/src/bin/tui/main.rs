@@ -139,6 +139,8 @@ fn run() -> Result<(), String> {
         saved.as_ref(),
         |path| profile::read_token_file(std::path::Path::new(path)),
     )?;
+    let mut stderr = io::stderr();
+    let _ = print_plaintext_transport_warning(&settings, &mut stderr);
     let tls = if cli.insecure {
         TlsConfig::insecure()
     } else {
@@ -224,6 +226,17 @@ fn state_from_overview(settings: &profile::Settings, overview: &Overview) -> Mai
 
 fn probe(runtime_settings: &profile::Settings, tls: &TlsConfig) -> Result<Overview, String> {
     client::probe_overview(&runtime_settings.url, &runtime_settings.token, tls)
+}
+
+/// Prints the shared plaintext-HTTP warning for loopback token runs to stderr.
+fn print_plaintext_transport_warning(
+    settings: &profile::Settings,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    if let Ok(Some(warning)) = api::token_transport_check(&settings.url, &settings.token) {
+        writeln!(out, "sqlaudit-tui: {warning}")?;
+    }
+    Ok(())
 }
 
 fn draw_main(terminal: &mut Tui, theme: ui::UiTheme, state: &MainState) -> Result<(), String> {
@@ -490,6 +503,35 @@ mod tests {
             );
             assert!(profile::parse_args(&args).is_ok(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn plaintext_loopback_token_warns_to_stderr_and_https_stays_silent() {
+        let loopback = profile::Settings {
+            url: "http://127.0.0.1:8080".into(),
+            token: "secret-token".into(),
+            insecure: false,
+        };
+        let mut out = Vec::new();
+        print_plaintext_transport_warning(&loopback, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("plaintext"), "{text}");
+        assert!(text.contains("loopback"), "{text}");
+        assert!(text.contains("http://"), "{text}");
+        assert!(!text.contains("secret-token"), "{text}");
+
+        let https = profile::Settings {
+            url: "https://127.0.0.1:8080".into(),
+            token: "secret-token".into(),
+            insecure: false,
+        };
+        let mut out = Vec::new();
+        print_plaintext_transport_warning(&https, &mut out).unwrap();
+        assert!(
+            out.is_empty(),
+            "https must not warn: {}",
+            String::from_utf8_lossy(&out)
+        );
     }
 
     #[test]
