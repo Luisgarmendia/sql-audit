@@ -311,8 +311,18 @@ func TestSetupSQLAuditScript(t *testing.T) {
 			t.Errorf("setup-sql-audit.sql has group %q of an unselected category", not)
 		}
 	}
-	if strings.Contains(strings.ToUpper(sqlText), "DROP ") {
-		t.Error("setup-sql-audit.sql must never DROP anything")
+	code := strings.ToUpper(stripComments(sqlText))
+	const allowedDrop = "DROP DATABASE AUDIT SPECIFICATION [SQLAUDITPLATFORM_DB];"
+	if n := strings.Count(code, allowedDrop); n != 1 {
+		t.Errorf("setup-sql-audit.sql stale-spec cleanup DROP appears %d times, want 1:\n%s", n, sqlText)
+	}
+	if rest := strings.ReplaceAll(code, allowedDrop, ""); strings.Contains(rest, "DROP ") {
+		t.Errorf("setup-sql-audit.sql has a DROP other than the guarded stale-spec cleanup:\n%s", sqlText)
+	}
+	for _, never := range []string{"DROP SERVER AUDIT", "DROP SERVER AUDIT SPECIFICATION"} {
+		if strings.Contains(code, never) {
+			t.Errorf("setup-sql-audit.sql must keep the server audit and specification create-only: %q", never)
+		}
 	}
 }
 

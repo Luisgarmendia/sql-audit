@@ -38,3 +38,47 @@ func TestRowCountsScriptAuditGuidDeclaredInEveryBatch(t *testing.T) {
 		t.Errorf("script missing required recipe:\n%s", script)
 	}
 }
+
+func TestRowCountsScriptReplacesStaleSpecification(t *testing.T) {
+	script, err := GenerateRowCountsScript(scriptInst(), "AppDb", scriptNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := strings.ToUpper(stripComments(script))
+	for _, want := range []string{
+		"WHERE NAME = N'SQLAUDITPLATFORM_DB' AND (AUDIT_GUID IS NULL OR AUDIT_GUID <> @AUDIT_GUID))",
+		"ALTER DATABASE AUDIT SPECIFICATION [SQLAUDITPLATFORM_DB] WITH (STATE = OFF);",
+		"DROP DATABASE AUDIT SPECIFICATION [SQLAUDITPLATFORM_DB];",
+		"FROM SYS.DATABASE_AUDIT_SPECIFICATIONS WHERE AUDIT_GUID = @AUDIT_GUID",
+		"IF @SPEC_ID IS NULL",
+		"CREATE DATABASE AUDIT SPECIFICATION [SQLAUDITPLATFORM_DB]",
+		"ADD (BATCH_COMPLETED_GROUP)",
+		"PRINT N'REUSING DATABASE AUDIT SPECIFICATION ' + QUOTENAME(@SPEC_NAME)",
+		"THROW 50001", "THROW 50003", "THROW 50004",
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("missing %q\n%s", want, script)
+		}
+	}
+	if strings.Contains(code, "THROW 50005") {
+		t.Error("stale specification must be dropped and recreated, not rejected with 50005")
+	}
+	if n := strings.Count(code, "DROP DATABASE AUDIT SPECIFICATION [SQLAUDITPLATFORM_DB];"); n != 1 {
+		t.Errorf("stale-spec DROP appears %d times, want 1", n)
+	}
+	rest := code
+	for _, step := range []string{
+		"WHERE NAME = N'SQLAUDITPLATFORM_DB' AND (AUDIT_GUID IS NULL OR AUDIT_GUID <> @AUDIT_GUID))",
+		"ALTER DATABASE AUDIT SPECIFICATION [SQLAUDITPLATFORM_DB] WITH (STATE = OFF);",
+		"DROP DATABASE AUDIT SPECIFICATION [SQLAUDITPLATFORM_DB];",
+		"FROM SYS.DATABASE_AUDIT_SPECIFICATIONS WHERE AUDIT_GUID = @AUDIT_GUID",
+		"IF @SPEC_ID IS NULL",
+		"CREATE DATABASE AUDIT SPECIFICATION [SQLAUDITPLATFORM_DB]",
+	} {
+		_, after, found := strings.Cut(rest, step)
+		if !found {
+			t.Fatalf("missing or out of order: %q\n%s", step, script)
+		}
+		rest = after
+	}
+}

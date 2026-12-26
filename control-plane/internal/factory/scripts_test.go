@@ -101,7 +101,12 @@ func TestAllScriptsCommon(t *testing.T) {
 				t.Errorf("%s missing %q", s.Name, want)
 			}
 		}
-		if s.Name != "rollback" && strings.Contains(strings.ToUpper(out), "DROP ") {
+		code := strings.ToUpper(stripComments(out))
+		if s.Name == "server-spec" {
+			// Only the guarded stale-spec cleanup in the master section may drop.
+			code = strings.ReplaceAll(code, "DROP DATABASE AUDIT SPECIFICATION [SQLAUDITPLATFORM_DB];", "")
+		}
+		if s.Name != "rollback" && strings.Contains(code, "DROP ") {
 			t.Errorf("%s contains DROP", s.Name)
 		}
 	}
@@ -317,8 +322,9 @@ func TestServerSpecAuditsXpCmdshellExecution(t *testing.T) {
 		"DECLARE @audit_guid uniqueidentifier = (SELECT audit_guid FROM sys.server_audits WHERE name = N'SqlAuditPlatform')",
 		"IF @audit_guid IS NULL",
 		"THROW 50004",
-		"WHERE name = N'SqlAuditPlatform_DB' AND (audit_guid IS NULL OR audit_guid <> @audit_guid)",
-		"THROW 50005",
+		"WHERE name = N'SqlAuditPlatform_DB' AND (audit_guid IS NULL OR audit_guid <> @audit_guid))",
+		"ALTER DATABASE AUDIT SPECIFICATION [SqlAuditPlatform_DB] WITH (STATE = OFF);",
+		"DROP DATABASE AUDIT SPECIFICATION [SqlAuditPlatform_DB];",
 		"FROM sys.database_audit_specifications WHERE audit_guid = @audit_guid",
 		"IF @spec_id IS NULL",
 		"CREATE DATABASE AUDIT SPECIFICATION [SqlAuditPlatform_DB]",
@@ -344,6 +350,12 @@ func TestServerSpecAuditsXpCmdshellExecution(t *testing.T) {
 			t.Errorf("missing %q\n%s", want, out)
 		}
 	}
+	if strings.Contains(out, "THROW 50005") {
+		t.Error("stale specification must be dropped and recreated, not rejected with 50005")
+	}
+	if n := strings.Count(stripComments(out), "DROP DATABASE AUDIT SPECIFICATION [SqlAuditPlatform_DB];"); n != 1 {
+		t.Errorf("stale-spec DROP appears %d times, want 1", n)
+	}
 	if n := strings.Count(out, "CREATE DATABASE AUDIT SPECIFICATION"); n != 1 {
 		t.Errorf("CREATE DATABASE AUDIT SPECIFICATION appears %d times, want 1", n)
 	}
@@ -366,7 +378,9 @@ func TestServerSpecAuditsXpCmdshellExecution(t *testing.T) {
 	for _, step := range []string{
 		"IF DB_ID(N'master') IS NULL OR DB_ID() <> DB_ID(N'master')", "THROW",
 		"IF @audit_guid IS NULL", "THROW",
-		"WHERE name = N'SqlAuditPlatform_DB'", "THROW",
+		"WHERE name = N'SqlAuditPlatform_DB' AND (audit_guid IS NULL OR audit_guid <> @audit_guid))",
+		"ALTER DATABASE AUDIT SPECIFICATION [SqlAuditPlatform_DB] WITH (STATE = OFF);",
+		"DROP DATABASE AUDIT SPECIFICATION [SqlAuditPlatform_DB];",
 		"@spec_id = database_specification_id", "@spec_name = name", "WHERE audit_guid = @audit_guid",
 		"IF @spec_id IS NULL", "CREATE DATABASE AUDIT SPECIFICATION [SqlAuditPlatform_DB]",
 		"ADD (EXECUTE ON OBJECT::sys.xp_cmdshell BY public)",
