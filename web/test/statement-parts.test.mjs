@@ -116,3 +116,61 @@ test("missingPartsNotice says that parts are missing and where", async () => {
     end: true,
   });
 });
+
+test("fullSqlInfo prefers joined_statement even when incomplete and flags truncation", async () => {
+  const { fullSqlInfo, STATEMENT_TRUNCATION_MARKER } = await import(
+    new URL("../src/lib/statement.js", import.meta.url)
+  );
+  assert.equal(fullSqlInfo(null), null);
+  assert.equal(fullSqlInfo({}), null);
+  assert.equal(fullSqlInfo({ statement: "" }), null);
+  assert.deepEqual(fullSqlInfo({ statement: "SELECT 1" }), {
+    text: "SELECT 1",
+    fromJoined: false,
+    truncated: false,
+    incomplete: false,
+  });
+  assert.deepEqual(
+    fullSqlInfo({ statement: "SELECT 1" + STATEMENT_TRUNCATION_MARKER }),
+    { text: "SELECT 1" + STATEMENT_TRUNCATION_MARKER, fromJoined: false, truncated: true, incomplete: false }
+  );
+  assert.deepEqual(
+    fullSqlInfo({
+      statement: "SELECT * FROM dbo.T [truncated]",
+      joined_statement: "SELECT * FROM dbo.T WHERE id = 1",
+      statement_incomplete: true,
+    }),
+    {
+      text: "SELECT * FROM dbo.T WHERE id = 1",
+      fromJoined: true,
+      truncated: false,
+      incomplete: true,
+    }
+  );
+});
+
+test("partsInfo numbers parts and uses UTF-8 byte offsets when a part has no stored text", async () => {
+  const { partsInfo } = await import(new URL("../src/lib/statement.js", import.meta.url));
+  assert.equal(partsInfo(null), null);
+  assert.equal(partsInfo({}), null);
+  assert.equal(partsInfo({ parts: [] }), null);
+  const joined = "SELECT 'ñ' FROM T WHERE id = 1";
+  const first = "SELECT 'ñ' ";
+  const second = "FROM T WHERE id = 1";
+  assert.equal(new TextEncoder().encode(first).length, 12);
+  const info = partsInfo({
+    joined_statement: joined,
+    parts: [
+      { id: "p1", sequence_no: 1, statement: first, is_this: true, offset: 0, length: 12 },
+      { id: "p2", sequence_no: 2, statement: null, is_this: false, offset: 12, length: new TextEncoder().encode(second).length },
+      { id: "p3", sequence_no: 3, statement: "", is_this: false, offset: 38, length: 0 },
+    ],
+  });
+  assert.equal(info.count, 3);
+  assert.equal(info.joined, joined);
+  assert.deepEqual(info.items.map((p) => [p.number, p.total, p.id, p.isThis, p.offset, p.length, p.end, p.text, p.empty]), [
+    [1, 3, "p1", true, 0, 12, 12, first, false],
+    [2, 3, "p2", false, 12, new TextEncoder().encode(second).length, 12 + new TextEncoder().encode(second).length, second, false],
+    [3, 3, "p3", false, 38, 0, 38, "", true],
+  ]);
+});

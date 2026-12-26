@@ -101,7 +101,8 @@ const SEEDS = {
 const EXPOSED = {
   "NoiseView.svelte": "toggleRule, startExclude, confirmExclude, cancelExclude, understand: () => (pending = { ...pending, understood: true }), pending: () => pending, loadOverview, overview: () => overview, tab: () => tab, selectField, setTab, loadSuggestions, loadRules",
   "TimelineView.svelte": "load, activateRow, rowKeydown, selectedId: () => selectedId, result: () => result, error: () => error, submit",
-  "EventDrawer.svelte": "openTimeline",
+  "EventDrawer.svelte": "copySQL, copyGroupSQL, copyJSON, openTimeline, sqlCopied: () => sqlCopied, groupCopied: () => groupCopied",
+  "EventsTable.svelte": "toggleGroup, groupExpanded, rowKeydown, onRowActivate",
   "RecommendedAlerts.svelte": "editActive",
   "ExclusionBuilder.svelte": "submit, understand: () => (understood = true), preview: () => preview, confirming: () => confirming",
   "DatabasesView.svelte": "toggleGroup, collapsed: () => collapsedGroups, saveFollow, followProcedure, unfollow, unfollowProcedure, toggleRowCounts, downloadRowCountsScript, rowCountsError: () => rowCountsError, scriptError: () => scriptError",
@@ -450,6 +451,268 @@ test("event list and incident table show the rows chip with duration on hover, h
     events: { items: [{ id: "e1", occurred_at: "2026-05-01T10:00:00Z", principal: "ana", action: "SELECT", object_name: "dbo.T", success: true, query_rows: 1284, query_ms: 1000 }], total: 1, limit: 25, offset: 0 },
   }, { id: "n1", now: testNow });
   has(incidentHtml, "1,284 filas", 'title="Duración: 1,000 ms"');
+});
+
+const groupedEventRows = {
+  items: [
+    {
+      id: "b1", occurred_at: "2026-05-01T10:00:00Z", category: "admin", action: "BATCH_COMPLETED",
+      principal: "ana", instance_id: "i1", database_name: "App", success: true, sequence_no: 10,
+      group_id: "b1", group_role: "parent", group_link: "linked", group_count: 2,
+      children_total: 2, children_truncated: false, split_part: false,
+      statement: "SELECT * FROM dbo.A; SELECT * FROM dbo.B",
+      children: [
+        {
+          id: "a1", occurred_at: "2026-05-01T09:59:00Z", category: "dml", action: "SELECT",
+          principal: "ana", instance_id: "i1", database_name: "App", client_host: "PC-01",
+          object_name: "dbo.A", success: true, sequence_no: 7, split_part: false,
+          statement: "SELECT * FROM dbo.A", group_id: "b1", group_role: "child", group_link: "linked",
+        },
+        {
+          id: "a2", occurred_at: "2026-05-01T09:59:30Z", category: "dml", action: "SELECT",
+          principal: "luis", instance_id: "i1", database_name: "App", client_host: "PC-02",
+          object_name: "dbo.B", success: false, sequence_no: 8, split_part: true,
+          statement: "SELECT * FROM dbo.B", group_id: "b1", group_role: "child", group_link: "linked",
+        },
+      ],
+    },
+    {
+      id: "l1", occurred_at: "2026-05-01T09:00:00Z", category: "login", action: "LOGIN_SUCCESS",
+      principal: "ana", instance_id: "i1", database_name: null, success: true, sequence_no: 1,
+      group_id: "l1", group_role: "standalone", group_link: "missing", group_count: 0,
+      children_total: 0, children_truncated: false, split_part: false, statement: null,
+    },
+  ],
+  total: 2, limit: 50, offset: 0,
+};
+
+const tableProps = (extra = {}) => ({
+  rows: groupedEventRows, loading: false, now: testNow,
+  selectedId: null, expandedId: null, detail: null, detailLoading: false, detailError: "",
+  hasActiveFilters: false, query: "", onClearFilters() {}, onRowActivate() {}, onRetryDetail() {},
+  expandedGroups: {}, onToggleGroup() {},
+  ...extra,
+});
+
+test("grouped event list shows one parent row with count and expandable indented children", async () => {
+  const collapsed = await renderView("EventsTable.svelte", {}, tableProps());
+  has(collapsed, "BATCH_COMPLETED", "2 sentencias", "Mostrar u ocultar las 2 sentencias hijas", 'aria-expanded="false"', "LOGIN_SUCCESS");
+  lacks(collapsed, 'class="event-row child-row"', 'data-row="a1"', "SELECT * FROM dbo.A", "↳");
+  assert.equal(collapsed.split("class=\"split-part\"").length - 1, 0);
+
+  const expanded = await renderView("EventsTable.svelte", {}, tableProps({ expandedGroups: { b1: true } }));
+  has(expanded, 'aria-expanded="true"', 'class="event-row child-row"', 'data-row="a1"', 'data-row="a2"',
+    "↳", "dbo.A", "SELECT * FROM dbo.A", "dbo.B", "SELECT * FROM dbo.B", "PC-01", "éxito", "fallido");
+  assert.equal(expanded.split("class=\"split-part\"").length - 1, 1, "only the split child shows the split marker");
+  has(expanded, 'title="Sentencia partida: el SQL está dividido en varias filas de auditoría"');
+});
+
+test("grouped event list toggles groups and activates parent or child rows", async () => {
+  const toggles = [];
+  const activated = [];
+  await renderView("EventsTable.svelte", {}, tableProps({ onToggleGroup: (id) => toggles.push(id), onRowActivate: (item) => activated.push(item.id) }));
+  const view = globalThis.exposedByComponent["EventsTable.svelte"];
+  view.toggleGroup(groupedEventRows.items[0]);
+  assert.deepEqual(toggles, ["b1"]);
+  assert.equal(view.groupExpanded(groupedEventRows.items[0]), false);
+  const target = {};
+  const keyEvent = { key: "Enter", target, currentTarget: target, preventDefault() {}, stopPropagation() {} };
+  view.rowKeydown(keyEvent, groupedEventRows.items[0].children[1]);
+  assert.deepEqual(activated, ["a2"]);
+  const otherTarget = {};
+  view.rowKeydown({ key: "Enter", target: otherTarget, currentTarget: target, preventDefault() {}, stopPropagation() {} }, groupedEventRows.items[0]);
+  assert.deepEqual(activated, ["a2"], "key events from nested controls do not activate the row");
+});
+
+test("grouped event list shows the truncated children notice and link warnings", async () => {
+  const rows = {
+    items: [{
+      ...groupedEventRows.items[0],
+      id: "big", group_id: "big", group_link: "ambiguous",
+      children_total: 5, children_truncated: true,
+    }],
+    total: 1, limit: 50, offset: 0,
+  };
+  const html = await renderView("EventsTable.svelte", {}, tableProps({ rows, expandedGroups: { big: true } }));
+  has(html, "Mostrando 2 de 5 sentencias hijas.", "Abre el detalle o acota los filtros para ver el resto.", "agrupación ambigua");
+  lacks(html, "lote no encontrado");
+
+  const missing = await renderView("EventsTable.svelte", {}, tableProps({
+    rows: { items: [{ ...groupedEventRows.items[0], group_link: "missing" }], total: 1, limit: 50, offset: 0 },
+  }));
+  has(missing, "lote no encontrado");
+});
+
+test("split marker appears only when the API marks split_part, never from time and session", async () => {
+  const rows = {
+    items: [
+      { id: "s1", occurred_at: "2026-05-01T10:00:00Z", session_id: "s1", category: "dml", action: "SELECT", principal: "ana", instance_id: "i1", success: true, sequence_no: 1, split_part: true, statement: "SELECT 1" },
+      { id: "s2", occurred_at: "2026-05-01T10:00:00Z", session_id: "s1", category: "dml", action: "SELECT", principal: "ana", instance_id: "i1", success: true, sequence_no: 2, split_part: false, statement: "SELECT 2" },
+      { id: "s3", occurred_at: "2026-05-01T10:00:00Z", session_id: "s1", category: "dml", action: "SELECT", principal: "ana", instance_id: "i1", success: true, sequence_no: 3 },
+    ],
+    total: 3, limit: 50, offset: 0,
+  };
+  const html = await renderView("EventsTable.svelte", {}, tableProps({ rows }));
+  assert.equal(html.split('class="split-part"').length - 1, 1);
+  has(html, "sentencia partida");
+});
+
+test("event detail shows complete SQL by default with copy, truncation and incomplete warnings", async () => {
+  const event = {
+    id: "s1", occurred_at: "2026-05-01T10:00:00Z", received_at: "2026-05-01T10:00:01Z",
+    instance_id: "i1", database_name: "ventas", engine: "sql_server", category: "dml", action: "SELECT",
+    principal: "ana", client_host: "PC-01", success: true, severity: "info", session_id: "s1", sequence_no: 1,
+    statement: "SELECT * FROM dbo.T [truncated]", split_part: true,
+    statement_incomplete: true, missing_parts: [{ from: 2, to: 2 }], missing_end: true,
+    joined_statement: "SELECT * FROM dbo.T WHERE id = 1",
+    parts: [
+      { id: "s1", sequence_no: 1, statement: "SELECT * FROM dbo.T ", is_this: true, offset: 0, length: 20 },
+      { id: "s2", sequence_no: 2, statement: "WHERE id = 1", is_this: false, offset: 20, length: 12 },
+    ],
+  };
+  const html = await renderView("EventDrawer.svelte", {}, { event, now: testNow });
+  has(html, "SQL completo", "Copiar SQL", "SQL incompleto", "SELECT * FROM dbo.T WHERE id = 1",
+    "Faltan partes de esta sentencia (2)", "También puede faltar el final.",
+    "Partes de la sentencia (2)", "Parte 1/2", "Parte 2/2", "bytes 0–20 del SQL completo",
+    "bytes 20–32 del SQL completo", "este evento", "SQL de la parte 1 de 2",
+    "Reconstruida a partir de 2 registros de auditoría");
+  lacks(html, "Ver sentencia unida");
+
+  const truncated = await renderView("EventDrawer.svelte", {}, {
+    event: { id: "t1", action: "SELECT", success: true, statement: "SELECT 1 [truncated]" },
+    now: testNow,
+  });
+  has(truncated, "truncada", "SELECT 1 [truncated]");
+});
+
+test("event detail copies the complete SQL and reports success or failure", async () => {
+  const event = {
+    id: "s1", occurred_at: "2026-05-01T10:00:00Z", category: "dml", action: "SELECT", principal: "ana", success: true,
+    statement: "SELECT 1", joined_statement: "SELECT * FROM dbo.T WHERE id = 1",
+  };
+  await renderView("EventDrawer.svelte", {}, { event, now: testNow });
+  const view = globalThis.exposedByComponent["EventDrawer.svelte"];
+  let copiedText = "";
+  const navDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", {
+    value: { clipboard: { writeText: async (text) => { copiedText = text; } } },
+    configurable: true,
+  });
+  try {
+    await view.copySQL();
+    assert.equal(copiedText, "SELECT * FROM dbo.T WHERE id = 1");
+    assert.equal(view.sqlCopied(), "copied");
+  } finally {
+    if (navDesc) Object.defineProperty(globalThis, "navigator", navDesc);
+  }
+
+  const docDesc = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "navigator", {
+    value: { clipboard: { writeText: async () => { throw new Error("denied"); } } },
+    configurable: true,
+  });
+  globalThis.document = {
+    body: { appendChild() {} },
+    createElement: () => ({ setAttribute() {}, select() {}, remove() {} }),
+    execCommand: () => false,
+  };
+  try {
+    await view.copySQL();
+    assert.equal(view.sqlCopied(), "failed");
+  } finally {
+    if (navDesc) Object.defineProperty(globalThis, "navigator", navDesc);
+    if (docDesc) Object.defineProperty(globalThis, "document", docDesc);
+    else delete globalThis.document;
+  }
+});
+
+test("event detail shows the group base SQL and numbered linked children", async () => {
+  const parentSql = "SELECT * FROM dbo.A; SELECT * FROM dbo.B";
+  const child = (id, object, statement, split = false) => ({
+    id, occurred_at: "2026-05-01T10:00:00Z", category: "dml", action: "SELECT", principal: "ana",
+    instance_id: "i1", database_name: "ventas", object_name: object, success: true, sequence_no: 1,
+    statement, split_part: split, group_id: "b1", group_role: "child", group_link: "linked",
+  });
+  const event = {
+    ...child("a1", "dbo.A", "SELECT * FROM dbo.A"),
+    statement: "SELECT * FROM dbo.A",
+    parts: [{ id: "a1", sequence_no: 1, statement: "SELECT * FROM dbo.A", is_this: true, offset: 0, length: 17 }],
+    group: {
+      group_id: "b1", group_role: "child", group_parent_id: "b1", group_link: "linked", group_count: 2,
+      statement: parentSql, joined_statement: parentSql, split_part: false, statement_incomplete: false,
+      missing_parts: [], missing_end: false,
+      children: [child("a1", "dbo.A", "SELECT * FROM dbo.A"), child("a2", "dbo.B", "SELECT * FROM dbo.B", true)],
+      children_total: 2, children_truncated: false,
+    },
+  };
+  const html = await renderView("EventDrawer.svelte", {}, { event, now: testNow });
+  has(html, "Dentro de la consulta/lote", "2 sentencias hijas", "SQL de la consulta/lote base", parentSql,
+    "Sentencias hijas", "1.", "2.", "SELECT * FROM dbo.A", "SELECT * FROM dbo.B", "este evento");
+  assert.equal(html.split('class="split-part"').length - 1, 1);
+
+  const standalone = await renderView("EventDrawer.svelte", {}, {
+    event: {
+      id: "l1", action: "LOGIN_SUCCESS", success: true, statement: "SELECT 1",
+      group: { group_id: "l1", group_role: "standalone", group_link: "missing", children: [], children_total: 0 },
+    },
+    now: testNow,
+  });
+  lacks(standalone, "Grupo de auditoría", "Consulta/lote base");
+});
+
+test("event detail and child SQL are escaped, never rendered as HTML", async () => {
+  const html = await renderView("EventDrawer.svelte", {}, {
+    event: {
+      id: "x1", action: "SELECT", success: true,
+      statement: "<script>alert(1)</script>",
+      joined_statement: "<script>alert(1)</script>",
+      parts: [{ id: "x1", sequence_no: 1, statement: "<script>alert(1)</script>", is_this: true, offset: 0, length: 25 }],
+      group: {
+        group_id: "g1", group_role: "parent", group_link: "linked", group_count: 1,
+        statement: "<script>alert(2)</script>", joined_statement: "<script>alert(2)</script>",
+        children: [{ id: "c1", occurred_at: "2026-05-01T10:00:00Z", category: "dml", action: "SELECT", principal: "ana", success: true, statement: "<img src=x onerror=alert(3)>", split_part: false }],
+        children_total: 1, children_truncated: false,
+      },
+    },
+    now: testNow,
+  });
+  lacks(html, "<script>alert(1)</script>", "<script>alert(2)</script>", "<img src=x onerror=alert(3)>");
+  has(html, "&lt;script>alert(1)&lt;/script>", "&lt;img src=x onerror=alert(3)>");
+});
+
+test("audit grouping strings exist in ES and EN with key parity", () => {
+  assert.deepEqual(Object.keys(dictionaries.en).sort(), Object.keys(dictionaries.es).sort());
+  const keys = [
+    "events.flatView", "events.flatViewAria", "events.groupedModeHint", "events.flatModeHint",
+    "events.groupChildren", "events.groupChildrenOne", "events.groupToggleAria", "events.groupToggleTitle",
+    "events.groupLink.ambiguous", "events.groupLink.missing", "events.groupLink.linked",
+    "events.groupLinkTitle.ambiguous", "events.groupLinkTitle.missing",
+    "events.childrenTruncated", "events.childrenTruncatedHint", "events.splitPart", "events.splitPartTitle",
+    "event.fullSql", "event.copySql", "event.sqlCopied", "event.sqlCopyFailed", "event.sqlCopiedAria",
+    "event.sqlCopyFailedAria", "event.statementIncompleteBadge", "event.splitPartsTitle", "event.partLabel",
+    "event.partSpan", "event.partSpanOpen", "event.partNoSpan", "event.partThis", "event.partEmpty",
+    "event.partStatementAria", "event.group.title", "event.group.parentTitle", "event.group.childTitle",
+    "event.group.count", "event.group.countOne", "event.group.parentSql", "event.group.sqlAria",
+    "event.group.childrenTitle", "event.group.childrenTruncated", "event.group.thisEvent",
+  ];
+  for (const locale of ["es", "en"]) {
+    for (const key of keys) {
+      assert.equal(typeof dictionaries[locale][key], "string", locale + " missing " + key);
+      assert.ok(dictionaries[locale][key].length > 0, locale + " empty " + key);
+    }
+  }
+  assert.equal(dictionaries.es["events.flatView"], "Vista plana");
+  assert.equal(dictionaries.en["events.flatView"], "Flat view");
+  assert.equal(dictionaries.es["events.groupChildren"], "{count} sentencias");
+  assert.equal(dictionaries.en["events.groupChildren"], "{count} statements");
+  assert.equal(dictionaries.es["event.copySql"], "Copiar SQL");
+  assert.equal(dictionaries.en["event.copySql"], "Copy SQL");
+  assert.equal(dictionaries.es["event.partLabel"], "Parte {n}/{total}");
+  assert.equal(dictionaries.en["event.partLabel"], "Part {n}/{total}");
+  assert.equal(dictionaries.es["event.group.parentTitle"], "Consulta/lote base");
+  assert.equal(dictionaries.en["event.group.parentTitle"], "Base query/batch");
+  assert.equal(dictionaries.es["events.splitPart"], "sentencia partida");
+  assert.equal(dictionaries.en["events.splitPart"], "split statement");
 });
 
 test("incident detail shows baseline changes with rollback or the no-rollback notice", async () => {

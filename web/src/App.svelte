@@ -10,7 +10,7 @@
   import { toggleTheme } from "./lib/theme.svelte.js";
   import { agentsHealthBadge } from "./lib/agentHealth.js";
   import { consultEventsBase, consultSessionPath, isSessionGone } from "./lib/archive.js";
-  import { buildEventsPath } from "./lib/eventsQuery.js";
+  import { buildAuditEventsPath, findEventById, findEventWithParent } from "./lib/auditGroups.js";
   import ArchivedBanner from "./lib/ArchivedBanner.svelte";
   import { checkUpdate } from "./lib/updateState.svelte.js";
   import {
@@ -74,6 +74,8 @@
   let optionsLoading = $state(true);
   let events = $state(null);
   let eventsLoading = $state(initial.view === "audit");
+  let groupedView = $state(true);
+  let expandedGroups = $state({});
   let agentRows = $state(null);
   let agentsInstanceFilter = $state(""); // Agents view filtered by instance (from the dashboard health card)
   let healthIssues = $derived(agentsHealthBadge(overview));
@@ -309,14 +311,9 @@
     return view;
   });
 
-  let selectedIndex = $derived.by(() => {
-    if (!events || !selectedId) return -1;
-    return events.items.findIndex((item) => item.id === selectedId);
-  });
-
-  let selectedEvent = $derived.by(() =>
-    events && selectedIndex >= 0 ? events.items[selectedIndex] : null
-  );
+  let selectedEntry = $derived.by(() => (events && selectedId ? findEventWithParent(events.items, selectedId) : null));
+  let selectedIndex = $derived(selectedEntry ? selectedEntry.topIndex : -1);
+  let selectedEvent = $derived(selectedEntry ? selectedEntry.event : null);
 
   let scopeLabel = $derived.by(() => {
     if (!filters.instance) return "audit/global";
@@ -755,12 +752,17 @@
   function eventsQuery() {
     const { from, to } = rangeBounds(filters, Date.now());
     const base = archiveSession ? consultEventsBase(archiveSession.session) : "/api/events";
-    return buildEventsPath(base, filters, {
-      from,
-      to,
-      limit: PAGE_SIZE,
-      offset: (page - 1) * PAGE_SIZE,
-    });
+    return buildAuditEventsPath(
+      base,
+      filters,
+      {
+        from,
+        to,
+        limit: PAGE_SIZE,
+        offset: (page - 1) * PAGE_SIZE,
+      },
+      groupedView
+    );
   }
 
   // Archived view: open a consult session in the audit log, same filters.
@@ -832,7 +834,7 @@
     detailLoading = true;
     if (archiveSession) {
       // The consult API has no per-event route; list items carry the full event.
-      detail = events?.items?.find((item) => item.id === id) ?? null;
+      detail = findEventById(events?.items, id);
       detailLoading = false;
       return;
     }
@@ -860,7 +862,10 @@
     eventsAbort?.abort();
     const controller = new AbortController();
     eventsAbort = controller;
-    if (clear) events = null;
+    if (clear) {
+      events = null;
+      expandedGroups = {};
+    }
     eventsLoading = true;
     try {
       const data = await apiJSON(eventsQuery(), { signal: controller.signal });
@@ -879,7 +884,7 @@
       lastUpdatedAt = Date.now();
       const pending = pendingExpandId;
       pendingExpandId = null;
-      if (pending && data.items.some((item) => item.id === pending)) {
+      if (pending && findEventById(data.items, pending)) {
         selectedId = pending;
         expandedId = pending;
         loadDetail(pending);
@@ -888,10 +893,14 @@
         selectedId = null;
         if (expandedId) collapseDetail();
       } else {
-        if (!data.items.some((item) => item.id === selectedId)) {
+        const selected = selectedId ? findEventWithParent(data.items, selectedId) : null;
+        if (!selected) {
           selectedId = data.items[0].id;
+        } else if (clear && selected.parent) {
+          selectedId = selected.top.id;
         }
-        if (expandedId && !data.items.some((item) => item.id === expandedId)) {
+        const expanded = expandedId ? findEventWithParent(data.items, expandedId) : null;
+        if (expandedId && (!expanded || (clear && expanded.parent))) {
           collapseDetail();
         }
       }
@@ -1306,7 +1315,7 @@
   async function focusRow(id = selectedId) {
     await tick();
     if (view !== "audit" || !id) return;
-    const rows = document.querySelectorAll("tr.event-row");
+    const rows = document.querySelectorAll("tr[data-row]");
     for (const row of rows) {
       if (row.dataset.row === id) {
         row.focus();
@@ -1322,13 +1331,40 @@
   function moveSelection(direction) {
     if (view !== "audit" || !events || events.items.length === 0) return;
     const items = events.items;
-    const current = items.findIndex((item) => item.id === selectedId);
+    const found = selectedId ? findEventWithParent(items, selectedId) : null;
+    const current = found ? found.topIndex : -1;
     const nextIndex = current === -1 ? 0 : Math.max(0, Math.min(items.length - 1, current + direction));
     const next = items[nextIndex];
     if (!next) return;
     selectedId = next.id;
     if (expandedId) collapseDetail();
     focusRow(next.id);
+  }
+
+  function toggleGroup(id) {
+    if (view !== "audit" || !id) return;
+    const next = { ...expandedGroups };
+    if (next[id]) {
+      delete next[id];
+      const found = selectedId ? findEventWithParent(events?.items, selectedId) : null;
+      if (found?.parent?.id === id) {
+        selectedId = id;
+        if (expandedId === found.event.id) collapseDetail();
+      }
+    } else {
+      next[id] = true;
+    }
+    expandedGroups = next;
+  }
+
+  function setGroupedView(flat) {
+    const next = !flat;
+    if (groupedView === next) return;
+    groupedView = next;
+    expandedGroups = {};
+    collapseDetail();
+    clearError();
+    loadEvents({ clear: true });
   }
 
   function toggleExpand(id = selectedId) {
@@ -1729,6 +1765,18 @@
       </section>
     {:else if view === "audit"}
       <section class="content" aria-busy={eventsLoading}>
+        <div class="audit-modebar">
+          <label class="audit-mode-toggle" title={t("events.flatViewAria")}>
+            <input
+              type="checkbox"
+              checked={!groupedView}
+              aria-label={t("events.flatViewAria")}
+              onchange={(event) => setGroupedView(event.currentTarget.checked)}
+            />
+            <span>{t("events.flatView")}</span>
+          </label>
+          <span class="c-faint">{groupedView ? t("events.groupedModeHint") : t("events.flatModeHint")}</span>
+        </div>
         <EventsTable
           rows={events}
           loading={eventsLoading}
@@ -1740,6 +1788,8 @@
           {detailError}
           {hasActiveFilters}
           query={filters.q}
+          {expandedGroups}
+          onToggleGroup={toggleGroup}
           onClearFilters={() => clearAllFilters({ focusSearch: true })}
           onRowActivate={activateRow}
           onRetryDetail={onRetryDetail}

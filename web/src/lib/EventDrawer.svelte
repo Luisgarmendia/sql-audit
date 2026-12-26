@@ -7,14 +7,17 @@
   import { t } from "./i18n.svelte.js";
   import { rawFacts } from "./rawFacts.js";
   import { queryResultRowsView, queryResultView } from "./rowCounts.js";
-  import { statementInfo } from "./statement.js";
-  import { missingPartsNotice, partsSummary } from "./statementParts.js";
+  import { fullSqlInfo, partsInfo } from "./statement.js";
+  import { missingPartsNotice } from "./statementParts.js";
+  import { groupDetailInfo } from "./auditGroups.js";
 
   let { event, loading, error, now, onRetry, onOpenTimeline } = $props();
 
   let copied = $state("");
+  let sqlCopied = $state("");
+  let groupCopied = $state("");
   let copyTimer = null;
-  let showJoined = $state(false);
+  let sqlCopyTimer = null;
   let excluding = $state(false);
   let excluded = $state("");
 
@@ -33,41 +36,31 @@
     }
     return facts;
   });
-  let statement = $derived(statementInfo(event?.statement));
-  let parts = $derived(partsSummary(event));
+  let fullSql = $derived(fullSqlInfo(event));
+  let parts = $derived(partsInfo(event));
+  let splitParts = $derived(
+    parts && (parts.items.length > 1 || (event?.split_part === true && parts.items.length > 0)) ? parts : null
+  );
   let missing = $derived(missingPartsNotice(event));
+  let group = $derived(groupDetailInfo(event));
+  let groupMissing = $derived(
+    group
+      ? missingPartsNotice({
+          statement_incomplete: group.incomplete,
+          missing_parts: group.missingParts,
+          missing_end: group.missingEnd,
+        })
+      : null
+  );
 
   onDestroy(() => {
     if (copyTimer) clearTimeout(copyTimer);
+    if (sqlCopyTimer) clearTimeout(sqlCopyTimer);
   });
 
   function openTimeline() {
     if (!onOpenTimeline) return;
     onOpenTimeline({ principal: event?.principal || "", client_host: event?.client_host || "" });
-  }
-
-  async function copyJSON() {
-    const text = prettyRaw;
-    if (!text) return;
-    try {
-      if (navigator.clipboard?.writeText && window.isSecureContext) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        fallbackCopy(text);
-      }
-      copied = "copied";
-    } catch {
-      try {
-        fallbackCopy(text);
-        copied = "copied";
-      } catch {
-        copied = "failed";
-      }
-    }
-    if (copyTimer) clearTimeout(copyTimer);
-    copyTimer = setTimeout(() => {
-      copied = "";
-    }, 1400);
   }
 
   function fallbackCopy(text) {
@@ -80,6 +73,61 @@
     const ok = document.execCommand("copy");
     area.remove();
     if (!ok) throw new Error("copy failed");
+  }
+
+  async function copyTextToClipboard(text) {
+    const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : null;
+    const canUseClipboard =
+      Boolean(clipboard?.writeText) && (typeof window === "undefined" || window.isSecureContext !== false);
+    if (canUseClipboard) {
+      try {
+        await clipboard.writeText(text);
+        return true;
+      } catch {
+        /* fall back below */
+      }
+    }
+    try {
+      fallbackCopy(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function copyJSON() {
+    const text = prettyRaw;
+    if (!text) return;
+    const ok = await copyTextToClipboard(text);
+    copied = ok ? "copied" : "failed";
+    if (copyTimer) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      copied = "";
+    }, 1400);
+  }
+
+  async function copySQL() {
+    const text = fullSql?.text;
+    if (!text) return;
+    const ok = await copyTextToClipboard(text);
+    sqlCopied = ok ? "copied" : "failed";
+    if (sqlCopyTimer) clearTimeout(sqlCopyTimer);
+    sqlCopyTimer = setTimeout(() => {
+      sqlCopied = "";
+      groupCopied = "";
+    }, 1400);
+  }
+
+  async function copyGroupSQL() {
+    const text = group?.statement;
+    if (!text) return;
+    const ok = await copyTextToClipboard(text);
+    groupCopied = ok ? "copied" : "failed";
+    if (sqlCopyTimer) clearTimeout(sqlCopyTimer);
+    sqlCopyTimer = setTimeout(() => {
+      sqlCopied = "";
+      groupCopied = "";
+    }, 1400);
   }
 </script>
 
@@ -265,56 +313,191 @@
         </span>
       </div>
 
-      {#if missing}
+      {#if fullSql}
+        <section class="statement-block" aria-labelledby={"statement-title-" + event.id}>
+          <div class="raw-head">
+            <h3 id={"statement-title-" + event.id}>
+              {fullSql.fromJoined ? t("event.fullSql") : t("event.statement")}
+            </h3>
+            <div class="raw-actions">
+              {#if fullSql.incomplete}
+                <span class="statement-badge warn">{t("event.statementIncompleteBadge")}</span>
+              {/if}
+              {#if fullSql.truncated}
+                <span class="statement-badge">{t("event.statementTruncated")}</span>
+              {/if}
+              <button type="button" class="copy-btn" onclick={copySQL} disabled={!fullSql.text}>
+                {sqlCopied === "copied"
+                  ? t("event.sqlCopied")
+                  : sqlCopied === "failed"
+                    ? t("event.sqlCopyFailed")
+                    : t("event.copySql")}
+              </button>
+            </div>
+          </div>
+          {#if fullSql.fromJoined && parts && parts.count > 1}
+            <p class="c-faint parts-note">{t("event.partsReconstructed", { n: parts.count })}</p>
+          {/if}
+          {#if missing}
+            <p class="detail-error" role="note">
+              {t(missing.key, { parts: missing.parts })}{#if missing.parts && missing.end}
+                {t("event.partsMissingAlsoEnd")}{/if}
+            </p>
+          {/if}
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+          <pre
+            class="statement"
+            tabindex="0"
+            aria-label={t("event.statementAria", { action: event.action || t("event.eventFallback") })}>{fullSql.text}</pre
+          >
+          <span class="sr-only" aria-live="polite">
+            {sqlCopied === "copied"
+              ? t("event.sqlCopiedAria")
+              : sqlCopied === "failed"
+                ? t("event.sqlCopyFailedAria")
+                : ""}
+          </span>
+        </section>
+      {:else if missing}
         <p class="detail-error" role="note">
           {t(missing.key, { parts: missing.parts })}{#if missing.parts && missing.end}
             {t("event.partsMissingAlsoEnd")}{/if}
         </p>
       {/if}
 
-      {#if parts}
+      {#if splitParts}
         <section class="statement-block" aria-labelledby={"parts-title-" + event.id}>
           <div class="raw-head">
-            <h3 id={"parts-title-" + event.id}>{t(missing ? "event.partsIncompleteSummary" : "event.partsSummary", { n: parts.count })}</h3>
-            {#if parts.canShowJoined}
-              <button
-                type="button"
-                class="copy-btn"
-                aria-expanded={showJoined}
-                aria-controls={"joined-" + event.id}
-                onclick={() => (showJoined = !showJoined)}
-              >
-                {t("event.showJoined")}
-              </button>
-            {/if}
+            <h3 id={"parts-title-" + event.id}>{t("event.splitPartsTitle", { n: splitParts.count })}</h3>
           </div>
-          {#if showJoined && parts.canShowJoined}
-            <p class="c-faint parts-note">{t("event.partsReconstructed", { n: parts.count })}</p>
-            <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-            <pre
-              id={"joined-" + event.id}
-              class="statement"
-              tabindex="0"
-              aria-label={t("event.partsReconstructed", { n: parts.count })}>{parts.joined}</pre
-            >
-          {/if}
+          <ol class="parts-list">
+            {#each splitParts.items as part (part.number)}
+              <li class="part-item" class:this-part={part.isThis}>
+                <div class="part-head">
+                  <h4>{t("event.partLabel", { n: part.number, total: part.total })}</h4>
+                  {#if part.offset !== null}
+                    <span class="part-span">
+                      {part.end !== null
+                        ? t("event.partSpan", { offset: part.offset, end: part.end })
+                        : t("event.partSpanOpen", { offset: part.offset })}
+                    </span>
+                  {:else}
+                    <span class="c-faint">{t("event.partNoSpan")}</span>
+                  {/if}
+                  {#if part.isThis}<span class="statement-badge">{t("event.partThis")}</span>{/if}
+                  {#if part.empty}<span class="statement-badge warn">{t("event.partEmpty")}</span>{/if}
+                </div>
+                {#if part.text}
+                  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                  <pre
+                    class="statement part-statement"
+                    tabindex="0"
+                    aria-label={t("event.partStatementAria", { n: part.number, total: part.total })}>{part.text}</pre
+                  >
+                {/if}
+              </li>
+            {/each}
+          </ol>
         </section>
       {/if}
 
-      {#if statement}
-        <section class="statement-block" aria-labelledby={"statement-title-" + event.id}>
+      {#if group}
+        <section class="statement-block group-block" aria-labelledby={"group-title-" + event.id}>
           <div class="raw-head">
-            <h3 id={"statement-title-" + event.id}>{t("event.statement")}</h3>
-            {#if statement.truncated}
-              <span class="statement-badge">{t("event.statementTruncated")}</span>
-            {/if}
+            <h3 id={"group-title-" + event.id}>
+              {group.role === "parent"
+                ? t("event.group.parentTitle")
+                : group.role === "child"
+                  ? t("event.group.childTitle")
+                  : t("event.group.title")}
+            </h3>
+            <div class="raw-actions">
+              {#if group.total > 0}
+                <span class="group-count">
+                  {group.total === 1
+                    ? t("event.group.countOne")
+                    : t("event.group.count", { count: group.total })}
+                </span>
+              {/if}
+              {#if group.linkWarning}
+                <span class="statement-badge warn" role="note" title={t("events.groupLinkTitle." + group.linkWarning)}>
+                  {t("events.groupLink." + group.linkWarning)}
+                </span>
+              {/if}
+            </div>
           </div>
-          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-          <pre
-            class="statement"
-            tabindex="0"
-            aria-label={t("event.statementAria", { action: event.action || t("event.eventFallback") })}>{statement.text}</pre
-          >
+          {#if groupMissing}
+            <p class="detail-error" role="note">
+              {t(groupMissing.key, { parts: groupMissing.parts })}{#if groupMissing.parts && groupMissing.end}
+                {t("event.partsMissingAlsoEnd")}{/if}
+            </p>
+          {/if}
+          {#if group.statement}
+            <div class="group-parent-sql">
+              <div class="raw-head">
+                <h4>{t("event.group.parentSql")}</h4>
+                <div class="raw-actions">
+                  <button type="button" class="copy-btn" onclick={copyGroupSQL} disabled={!group.statement}>
+                    {groupCopied === "copied"
+                      ? t("event.sqlCopied")
+                      : groupCopied === "failed"
+                        ? t("event.sqlCopyFailed")
+                        : t("event.copySql")}
+                  </button>
+                </div>
+              </div>
+              <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+              <pre
+                class="statement group-statement"
+                tabindex="0"
+                aria-label={t("event.group.sqlAria")}>{group.statement}</pre
+              >
+            </div>
+          {/if}
+          {#if group.children.length}
+            <h4 class="group-children-title">{t("event.group.childrenTitle")}</h4>
+            <ol class="group-children">
+              {#each group.children as child (child.number)}
+                <li class="group-child" class:is-this={child.event?.id === event.id}>
+                  <div class="group-child-head">
+                    <span class="group-child-number">{child.number}.</span>
+                    {#if child.event?.occurred_at}
+                      <time datetime={child.event.occurred_at} title={fmtExact(child.event.occurred_at)}>
+                        {fmtDateTime(child.event.occurred_at)}
+                      </time>
+                    {/if}
+                    <span class={"cat-tag cat-" + (child.event?.category || "")}>
+                      {categoryLabel(child.event?.category)}
+                    </span>
+                    <b>{child.event?.action || "—"}</b>
+                    <span>{child.event?.principal || "—"}</span>
+                    {#if child.event?.object_name}<span class="c-dim">{child.event.object_name}</span>{/if}
+                    <span class={"result " + (child.event?.success ? "ok" : "fail")}>
+                      <span class="glyph" aria-hidden="true">{child.event?.success ? "✓" : "✕"}</span>
+                      {child.event?.success ? t("outcome.success") : t("outcome.failed")}
+                    </span>
+                    {#if child.split}
+                      <span class="split-part" role="img" title={t("events.splitPartTitle")} aria-label={t("events.splitPart")}>⋯</span>
+                    {/if}
+                    {#if child.event?.id === event.id}
+                      <span class="statement-badge">{t("event.group.thisEvent")}</span>
+                    {/if}
+                  </div>
+                  {#if child.preview}
+                    <p class="group-child-stmt" title={child.event?.statement || undefined}>{child.preview}</p>
+                  {/if}
+                </li>
+              {/each}
+            </ol>
+          {/if}
+          {#if group.truncated || group.children.length < group.total}
+            <p class="c-faint group-truncated" role="note">
+              {t("event.group.childrenTruncated", {
+                shown: group.children.length,
+                total: group.total,
+              })}
+            </p>
+          {/if}
         </section>
       {/if}
     </div>
