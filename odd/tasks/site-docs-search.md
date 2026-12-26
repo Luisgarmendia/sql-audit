@@ -18,3 +18,4 @@
 
 ## Log
 - L1 User request verbatim S1; requirements S2-S5 and tasks T1-T3.
+- L2 Published docs+search: commits 262da5a (landing docs links, search modal, desktop console section), fb6020c (docs EN/ES 81 anchors each, docs.css, search-index.js 162 entries, search-core.js, docs-search.js); Pages deploy 52013562744 success; live checks 200: docs/ (183034), es/docs/ (198284), assets/search-core.js, search-index.js, docs-search.js, docs.css, search-landing.js. Desktop screenshots gallery pending owner captures (GPUI capture black in this environment); section ready.
