@@ -33,3 +33,4 @@
 
 ## Log
 - L1 User report verbatim (S1); selected v0.1.66 hotfix scope S2-S5.
+- L2 T1 web done commit aeb8a7c + bundle e47a386 (482 web tests green); T2 desktop done commit eda8523 (lib 390 / bin 393 green); notes/bump latest commits.
