@@ -1,7 +1,7 @@
 //! Control plane HTTP API client and data models.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::{BufReader, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use rustls::pki_types::CertificateDer;
+use rustls_pki_types::pem::PemObject;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Map, Value};
@@ -3768,9 +3769,8 @@ pub fn fetch_overview(base: &str, token: &str, tls: &TlsConfig) -> Result<Overvi
 }
 
 fn parse_ca_pem(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, String> {
-    let mut reader = BufReader::new(pem);
     let mut certs = Vec::new();
-    for item in rustls_pemfile::certs(&mut reader) {
+    for item in CertificateDer::pem_slice_iter(pem) {
         certs.push(item.map_err(|err| {
             i18n::t_fmt("api.invalid_pem", &[("err", &err.to_string())])
         })?);
@@ -3792,9 +3792,10 @@ fn build_custom_tls_config(
     let mut roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
-    if let Ok(native) = rustls_native_certs::load_native_certs() {
-        roots.add_parsable_certificates(native);
-    }
+    // 0.8 reports per-store load errors in `errors` instead of a Result:
+    // keep the previous behaviour of ignoring them and trusting what loaded.
+    let native = rustls_native_certs::load_native_certs();
+    roots.add_parsable_certificates(native.certs);
     let (valid, invalid) = roots.add_parsable_certificates(certs);
     if valid == 0 {
         return Err(if invalid > 0 {
