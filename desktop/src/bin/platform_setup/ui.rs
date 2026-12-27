@@ -1,17 +1,27 @@
 //! Wizard window (GPUI, Deck dark palette).
 
+use std::collections::HashMap;
+use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use gpui::{
-    anchored, deferred, div, point, prelude::*, px, rgb, size, AnchoredPositionMode, AnyView, App,
-    Bounds, Context, Div, FocusHandle, FontWeight, IntoElement, KeyDownEvent, MouseButton, Render,
-    ScrollHandle, SharedString, Window, WindowBounds, WindowDecorations, WindowOptions,
+    anchored, deferred, div, fill, point, prelude::*, px, relative, rgb, rgba, size,
+    AnchoredPositionMode, AnyView, App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle,
+    DispatchPhase, Div, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
+    FocusHandle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
+    IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PaintQuad, Pixels, Point, Render, ScrollHandle, ShapedLine, SharedString, Style,
+    TextAlign, TextRun, UTF16Selection, Window, WindowBounds, WindowDecorations, WindowOptions,
 };
 use gpui_platform::application;
 
 use sql_audit_desktop::i18n;
+use sql_audit_desktop::text_edit::{
+    self, command_for_key, Cmd, EditOpts, EditState, Editor, Outcome,
+};
 
 use crate::args::Args;
 use crate::core::{self, InstallOutcome, Session};
@@ -137,7 +147,7 @@ enum Step {
     Fatal,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Item {
     RoleFull,
     RoleServer,
@@ -185,6 +195,7 @@ struct Form {
     http_tls_hosts: String,
     client_ca_cert: String,
     platform_timezone: String,
+    edits: HashMap<Item, EditState>,
 }
 
 impl Form {
@@ -210,6 +221,7 @@ impl Form {
             http_tls_hosts: cfg.http_tls_hosts.clone(),
             client_ca_cert: cfg.client_ca_cert.display().to_string(),
             platform_timezone: cfg.platform_timezone.clone(),
+            edits: HashMap::new(),
         };
         form.sync_https_bind();
         form
@@ -378,6 +390,160 @@ impl Form {
         }
     }
 
+    fn is_text_item(&self, item: Item) -> bool {
+        matches!(
+            item,
+            Item::Http
+                | Item::Grpc
+                | Item::InstallDir
+                | Item::DataDir
+                | Item::Advertise
+                | Item::ServerUrl
+                | Item::CaCert
+                | Item::PublicUrl
+                | Item::IisSiteName
+                | Item::IisCertThumbprint
+                | Item::TlsCert
+                | Item::TlsKey
+                | Item::TlsHosts
+                | Item::ClientCaCert
+        )
+    }
+
+    fn field_edit_mut(&mut self, item: Item) -> Option<(&mut String, &mut EditState)> {
+        let Form {
+            iis_site_name,
+            iis_cert_thumbprint,
+            http_addr,
+            grpc_addr,
+            install_dir,
+            data_dir,
+            advertise_addr,
+            server_url,
+            ca_cert,
+            public_url,
+            http_tls_cert,
+            http_tls_key,
+            http_tls_hosts,
+            client_ca_cert,
+            edits,
+            ..
+        } = self;
+        let text = match item {
+            Item::IisSiteName => iis_site_name,
+            Item::IisCertThumbprint => iis_cert_thumbprint,
+            Item::Http => http_addr,
+            Item::Grpc => grpc_addr,
+            Item::InstallDir => install_dir,
+            Item::DataDir => data_dir,
+            Item::Advertise => advertise_addr,
+            Item::ServerUrl => server_url,
+            Item::CaCert => ca_cert,
+            Item::PublicUrl => public_url,
+            Item::TlsCert => http_tls_cert,
+            Item::TlsKey => http_tls_key,
+            Item::TlsHosts => http_tls_hosts,
+            Item::ClientCaCert => client_ca_cert,
+            _ => return None,
+        };
+        Some((text, edits.entry(item).or_default()))
+    }
+
+    fn edit_state(&self, item: Item) -> EditState {
+        self.edits.get(&item).cloned().unwrap_or_default()
+    }
+
+    fn run_edit(
+        &mut self,
+        item: Item,
+        cmd: Cmd,
+        paste: impl FnOnce() -> Option<String>,
+    ) -> Option<Outcome> {
+        let (text, state) = self.field_edit_mut(item)?;
+        Some(Editor::new(text, state, EditOpts::default()).run(cmd, paste))
+    }
+
+    #[cfg(test)]
+    fn insert_edit(&mut self, item: Item, input: &str) -> Option<bool> {
+        let (text, state) = self.field_edit_mut(item)?;
+        Some(Editor::new(text, state, EditOpts::default()).insert(input))
+    }
+
+    fn replace_edit(
+        &mut self,
+        item: Item,
+        range: Option<Range<usize>>,
+        input: &str,
+    ) -> Option<bool> {
+        let (text, state) = self.field_edit_mut(item)?;
+        Some(Editor::new(text, state, EditOpts::default()).replace(range, input))
+    }
+
+    fn replace_and_mark_edit(
+        &mut self,
+        item: Item,
+        range: Option<Range<usize>>,
+        input: &str,
+        selected: Option<Range<usize>>,
+    ) -> Option<bool> {
+        let (text, state) = self.field_edit_mut(item)?;
+        Some(Editor::new(text, state, EditOpts::default()).replace_and_mark(
+            range, input, selected,
+        ))
+    }
+
+    fn click_edit(
+        &mut self,
+        item: Item,
+        offset: usize,
+        clicks: usize,
+        extend: bool,
+    ) -> Option<()> {
+        let (text, state) = self.field_edit_mut(item)?;
+        Editor::new(text, state, EditOpts::default()).click(offset, clicks, extend);
+        Some(())
+    }
+
+    fn drag_edit(&mut self, item: Item, offset: usize) -> Option<()> {
+        let (text, state) = self.field_edit_mut(item)?;
+        Editor::new(text, state, EditOpts::default()).drag_to(offset);
+        Some(())
+    }
+
+    /// Clamps the field caret/selection to the current text (external edits,
+    /// focus changes) without dropping its undo history.
+    fn focus_field(&mut self, item: Item) {
+        if let Some((text, state)) = self.field_edit_mut(item) {
+            let anchor = state.anchor(text);
+            let cursor = state.cursor(text);
+            state.set(text, anchor, cursor);
+        }
+    }
+
+    /// Resets the field to a caret at the end (Browse replaced the value).
+    fn reset_edit(&mut self, item: Item) {
+        if let Some((text, state)) = self.field_edit_mut(item) {
+            let len = text.len();
+            state.reset();
+            state.set(text, len, len);
+        }
+    }
+
+    fn apply_browse_pick(
+        &mut self,
+        item: Item,
+        result: Result<Option<String>, String>,
+    ) -> Result<(), String> {
+        let current = self.text(item);
+        let path = filepicker::apply_pick(&current, result)?;
+        if let Some(field) = self.text_mut(item) {
+            *field = path;
+        }
+        self.reset_edit(item);
+        self.sync_https_bind();
+        Ok(())
+    }
+
     fn items(&self) -> Vec<Item> {
         let mut items = vec![Item::RoleFull, Item::RoleServer, Item::RoleClient];
         match self.role {
@@ -437,6 +603,8 @@ struct Wizard {
     uninstall_data_dir: PathBuf,
     delete_data: bool,
     focus: Item,
+    dragging_field: Option<Item>,
+    field_layout: Option<(Item, Rc<EditFieldLayout>)>,
     timezone_selector: TimezoneSelector,
     timezone_scroll: ScrollHandle,
     error: Option<String>,
@@ -489,6 +657,8 @@ impl Wizard {
                     uninstall_data_dir: PathBuf::new(),
                     delete_data: false,
                     focus: Item::Http,
+                    dragging_field: None,
+                    field_layout: None,
                     timezone_selector: TimezoneSelector::new(),
                     timezone_scroll: ScrollHandle::new(),
                     error,
@@ -519,6 +689,8 @@ impl Wizard {
                     uninstall_data_dir: data_dir,
                     delete_data: false,
                     focus: Item::DeleteData,
+                    dragging_field: None,
+                    field_layout: None,
                     timezone_selector: TimezoneSelector::new(),
                     timezone_scroll: ScrollHandle::new(),
                     error: None,
@@ -833,18 +1005,65 @@ impl Wizard {
         self.choice(format!("{mark} {label}"), on, self.focus == item)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
+                cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
                     this.close_timezone();
-                    this.focus = item;
+                    this.set_focus(item);
                     set(this);
                     cx.notify();
                 }),
             )
     }
 
+    fn set_focus(&mut self, item: Item) {
+        self.focus = item;
+        self.form.focus_field(item);
+    }
+
     fn close_timezone(&mut self) {
         if self.timezone_selector.is_open() {
             self.timezone_selector.close();
+        }
+    }
+
+    fn edit_field_view(&self, item: Item) -> EditFieldView {
+        let shown = self.form.text(item);
+        let state = self.form.edit_state(item);
+        EditFieldView {
+            cursor: state.cursor(&shown),
+            anchor: state.anchor(&shown),
+            scroll_x: state.scroll_x,
+            shown,
+        }
+    }
+
+    fn store_field_layout(&mut self, item: Item, layout: Rc<EditFieldLayout>, scroll_x: i32) {
+        if let Some((_, state)) = self.form.field_edit_mut(item) {
+            state.scroll_x = scroll_x;
+        }
+        self.field_layout = Some((item, layout));
+    }
+
+    fn click_field(
+        &mut self,
+        item: Item,
+        offset: usize,
+        clicks: usize,
+        extend: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_timezone();
+        self.set_focus(item);
+        self.form.click_edit(item, offset, clicks, extend);
+        self.dragging_field = Some(item);
+        self.error = None;
+        cx.notify();
+    }
+
+    fn drag_field(&mut self, item: Item, offset: usize, cx: &mut Context<Self>) {
+        if self.dragging_field == Some(item) && self.form.drag_edit(item, offset).is_some() {
+            self.error = None;
+            cx.notify();
         }
     }
 
@@ -856,15 +1075,11 @@ impl Wizard {
 
     fn browse_file(&mut self, item: Item, cx: &mut Context<Self>) {
         let title = i18n::t("platform_setup.ui.browse_dialog_title").to_string();
-        let current = self.form.text(item);
-        match filepicker::apply_pick(&current, filepicker::pick_file(&title)) {
-            Ok(path) => {
-                if let Some(field) = self.form.text_mut(item) {
-                    *field = path;
-                }
-                self.form.sync_https_bind();
-                self.error = None;
-            }
+        match self
+            .form
+            .apply_browse_pick(item, filepicker::pick_file(&title))
+        {
+            Ok(()) => self.error = None,
             Err(error) => self.error = Some(error),
         }
         cx.notify();
@@ -941,11 +1156,12 @@ impl Wizard {
                 self.timezone_selector.close();
                 let items = self.form.items();
                 let pos = items.iter().position(|i| *i == self.focus).unwrap_or(0);
-                self.focus = if mods.shift {
+                let next = if mods.shift {
                     items[(pos + items.len() - 1) % items.len()]
                 } else {
                     items[(pos + 1) % items.len()]
                 };
+                self.set_focus(next);
                 self.error = None;
                 cx.notify();
             }
@@ -1002,6 +1218,9 @@ impl Wizard {
     fn on_key_down(&mut self, event: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let mods = &event.keystroke.modifiers;
+        let primary = mods.control || mods.platform;
+        let shift = mods.shift;
+        let alt = mods.alt;
         if self.step == Step::Config
             && self.timezone_selector.is_open()
             && self.timezone_key(event, cx)
@@ -1027,54 +1246,65 @@ impl Wizard {
             Step::Config => {
                 let items = self.form.items();
                 let pos = items.iter().position(|i| *i == self.focus).unwrap_or(0);
-                let primary = mods.control || mods.platform;
-                if primary && key.eq_ignore_ascii_case("v") {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|t| t.text()) {
-                        let line = text.lines().next().unwrap_or("").trim_end().to_string();
-                        if let Some(field) = self.form.text_mut(self.focus) {
-                            field.push_str(&line);
+                if self.form.is_text_item(self.focus) {
+                    if !alt {
+                        if let Some(cmd) = command_for_key(key, shift, primary, false) {
+                            let Some(outcome) = self.form.run_edit(self.focus, cmd, || {
+                                cx.read_from_clipboard().and_then(|item| item.text())
+                            }) else {
+                                return;
+                            };
+                            if let Some(text) = outcome.clipboard {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            }
+                            if outcome.changed {
+                                self.sync_https_after_edit();
+                            }
+                            self.error = None;
+                            cx.notify();
+                            return;
                         }
-                        self.sync_https_after_edit();
+                        if primary {
+                            return;
+                        }
                     }
+                    if alt {
+                        return;
+                    }
+                    let next = match key {
+                        "tab" if shift => items[(pos + items.len() - 1) % items.len()],
+                        "tab" | "down" => items[(pos + 1) % items.len()],
+                        "up" => items[(pos + items.len() - 1) % items.len()],
+                        _ => return,
+                    };
+                    self.set_focus(next);
+                    self.error = None;
                     cx.notify();
                     return;
                 }
-                if primary || mods.alt {
+                if primary || alt {
                     return;
                 }
                 match key {
-                    "tab" if mods.shift => {
-                        self.focus = items[(pos + items.len() - 1) % items.len()]
+                    "tab" if shift => {
+                        let next = items[(pos + items.len() - 1) % items.len()];
+                        self.set_focus(next);
                     }
-                    "tab" | "down" => self.focus = items[(pos + 1) % items.len()],
-                    "up" => self.focus = items[(pos + items.len() - 1) % items.len()],
-                    "backspace" => {
-                        if let Some(f) = self.form.text_mut(self.focus) {
-                            f.pop();
-                        }
-                        self.sync_https_after_edit();
+                    "tab" | "down" => {
+                        let next = items[(pos + 1) % items.len()];
+                        self.set_focus(next);
+                    }
+                    "up" => {
+                        let next = items[(pos + items.len() - 1) % items.len()];
+                        self.set_focus(next);
                     }
                     "space" if self.focus == Item::Timezone => {
                         self.open_timezone(cx);
                     }
-                    "space" if self.form.text_mut(self.focus).is_none() => {
+                    "space" if self.focus != Item::Timezone => {
                         self.activate_toggle();
                     }
-                    _ => match event.keystroke.key_char.as_deref() {
-                        Some(t) if !t.chars().any(char::is_control) => {
-                            if let Some(f) = self.form.text_mut(self.focus) {
-                                f.push_str(t);
-                            } else if t == " " {
-                                if self.focus == Item::Timezone {
-                                    self.open_timezone(cx);
-                                } else {
-                                    self.activate_toggle();
-                                }
-                            }
-                            self.sync_https_after_edit();
-                        }
-                        _ => return,
-                    },
+                    _ => return,
                 }
                 self.error = None;
                 cx.notify();
@@ -1113,7 +1343,10 @@ impl Wizard {
         if enabled {
             b = b.hover(|s| s.bg(rgb(BG3))).on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| action(this, cx)),
+                cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    action(this, cx);
+                }),
             );
         }
         b
@@ -1121,7 +1354,12 @@ impl Wizard {
 
     fn text_field(&self, label: &'static str, item: Item, cx: &mut Context<Self>) -> Div {
         let focused = self.focus == item;
-        let value = self.form.text(item);
+        let field = EditField::new(
+            item,
+            cx.entity(),
+            self.focus_handle.clone(),
+            focused,
+        );
         let mut row = div()
             .flex()
             .flex_row()
@@ -1130,19 +1368,25 @@ impl Wizard {
             .child(self.field_label(label, item))
             .child(
                 div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
                     .flex_1()
+                    .min_w_0()
                     .px(px(8.0))
                     .py(px(3.0))
                     .border_1()
                     .border_color(rgb(if focused { ACCENT } else { LINE2 }))
                     .bg(rgb(if focused { SEL_BG } else { BG }))
                     .text_color(rgb(TEXT))
-                    .child(format!("{value}{}", if focused { "▏" } else { "" }))
+                    .child(field)
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
+                        cx.listener(move |this, _, window, cx| {
+                            window.focus(&this.focus_handle, cx);
                             this.close_timezone();
-                            this.focus = item;
+                            this.set_focus(item);
+                            this.error = None;
                             cx.notify();
                         }),
                     ),
@@ -1202,8 +1446,12 @@ impl Wizard {
                 cx.listener(move |this, _, window, cx| {
                     window.focus(&this.focus_handle, cx);
                     this.close_timezone();
-                    this.focus = item;
+                    this.set_focus(item);
                     this.browse_file(item, cx);
+                    window.activate_window();
+                    window.focus(&this.focus_handle, cx);
+                    this.set_focus(item);
+                    cx.notify();
                 }),
             )
     }
@@ -1243,7 +1491,7 @@ impl Wizard {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     window.focus(&this.focus_handle, cx);
-                    this.focus = Item::Timezone;
+                    this.set_focus(Item::Timezone);
                     this.toggle_timezone(cx);
                 }),
             );
@@ -1339,7 +1587,7 @@ impl Wizard {
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
                     window.focus(&this.focus_handle, cx);
-                    this.focus = Item::Timezone;
+                    this.set_focus(Item::Timezone);
                     this.select_timezone_choice(choice_for_click.clone(), cx);
                 }),
             ));
@@ -1981,6 +2229,447 @@ fn kv(key: &'static str, value: String) -> Div {
         .child(div().text_color(rgb(TEXT)).child(value))
 }
 
+struct EditFieldView {
+    shown: String,
+    cursor: usize,
+    anchor: usize,
+    scroll_x: i32,
+}
+
+#[derive(Clone)]
+struct EditFieldLayout {
+    shaped: ShapedLine,
+    bounds: Bounds<Pixels>,
+    scroll_x: Pixels,
+    line_height: Pixels,
+}
+
+impl EditFieldLayout {
+    fn offset_for_point(&self, position: Point<Pixels>) -> usize {
+        let x = position.x - self.bounds.left() + self.scroll_x;
+        self.shaped.closest_index_for_x(x).min(self.shaped.len())
+    }
+
+    fn bounds_for_range(&self, range: Range<usize>) -> Bounds<Pixels> {
+        let x = |offset: usize| {
+            self.bounds.left() - self.scroll_x
+                + self.shaped.x_for_index(offset.min(self.shaped.len()))
+        };
+        Bounds::from_corners(
+            point(x(range.start), self.bounds.top()),
+            point(x(range.end.max(range.start)), self.bounds.bottom()),
+        )
+    }
+}
+
+struct EditFieldPrepaint {
+    layout: Rc<EditFieldLayout>,
+    selection: Vec<PaintQuad>,
+    caret: Option<PaintQuad>,
+    hitbox: Hitbox,
+    scroll_x: i32,
+}
+
+struct EditField {
+    item: Item,
+    host: Entity<Wizard>,
+    focus_handle: FocusHandle,
+    active: bool,
+}
+
+impl EditField {
+    fn new(item: Item, host: Entity<Wizard>, focus_handle: FocusHandle, active: bool) -> Self {
+        Self {
+            item,
+            host,
+            focus_handle,
+            active,
+        }
+    }
+}
+
+impl Element for EditField {
+    type RequestLayoutState = ();
+    type PrepaintState = EditFieldPrepaint;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = window.line_height().into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let view = self.host.read(cx).edit_field_view(self.item);
+        let style = window.text_style();
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        let line_height = window.line_height();
+        let base = TextRun {
+            len: view.shown.len(),
+            font: style.font(),
+            color: rgb(TEXT).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let runs = if view.shown.is_empty() {
+            Vec::new()
+        } else {
+            vec![base]
+        };
+        let shaped = window.text_system().shape_line(
+            SharedString::from(view.shown),
+            font_size,
+            &runs,
+            None,
+        );
+        let cursor = view.cursor.min(shaped.len());
+        let anchor = view.anchor.min(shaped.len());
+        let caret_x = shaped.x_for_index(cursor);
+        let (scroll_x, scroll) = if self.active {
+            let line_width = f32::from(shaped.width()) as i32;
+            let x = text_edit::reveal(
+                view.scroll_x,
+                f32::from(caret_x) as i32,
+                f32::from(bounds.size.width) as i32,
+                line_width,
+                2,
+            );
+            (x, px(x as f32))
+        } else {
+            (0, px(0.0))
+        };
+        let mut selection = Vec::new();
+        let mut caret = None;
+        if self.active {
+            let (low, high) = (cursor.min(anchor), cursor.max(anchor));
+            if low < high {
+                let left = bounds.left() - scroll + shaped.x_for_index(low);
+                let right = bounds.left() - scroll + shaped.x_for_index(high);
+                let top = bounds.top();
+                selection.push(fill(
+                    Bounds::from_corners(point(left, top), point(right, top + line_height)),
+                    rgba((ACCENT << 8) | 0x66),
+                ));
+            }
+            let caret_left = bounds.left() - scroll + caret_x;
+            caret = Some(fill(
+                Bounds::new(point(caret_left, bounds.top()), size(px(1.5), line_height)),
+                rgb(TEXT),
+            ));
+        }
+        let layout = Rc::new(EditFieldLayout {
+            shaped,
+            bounds,
+            scroll_x: scroll,
+            line_height,
+        });
+        EditFieldPrepaint {
+            layout,
+            selection,
+            caret,
+            hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            scroll_x,
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let layout = prepaint.layout.clone();
+        window.set_cursor_style(CursorStyle::IBeam, &prepaint.hitbox);
+        if self.active {
+            window.handle_input(
+                &self.focus_handle,
+                ElementInputHandler::new(bounds, self.host.clone()),
+                cx,
+            );
+            let (item, scroll_x) = (self.item, prepaint.scroll_x);
+            let layout_for_store = layout.clone();
+            self.host.update(cx, |wizard, _| {
+                wizard.store_field_layout(item, layout_for_store, scroll_x);
+            });
+        }
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for quad in prepaint.selection.drain(..) {
+                window.paint_quad(quad);
+            }
+            let origin = point(bounds.left() - layout.scroll_x, bounds.top());
+            layout
+                .shaped
+                .paint(
+                    origin,
+                    layout.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                )
+                .ok();
+            if let Some(caret) = prepaint.caret.take() {
+                window.paint_quad(caret);
+            }
+        });
+        let host = self.host.clone();
+        let hitbox = prepaint.hitbox.clone();
+        let item = self.item;
+        let focus_handle = self.focus_handle.clone();
+        window.on_mouse_event({
+            let host = host.clone();
+            let layout = layout.clone();
+            let focus_handle = focus_handle.clone();
+            move |event: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble
+                    || event.button != MouseButton::Left
+                    || !hitbox.is_hovered_at(event.position, window)
+                {
+                    return;
+                }
+                let offset = layout.offset_for_point(event.position);
+                window.focus(&focus_handle, cx);
+                host.update(cx, |wizard, cx| {
+                    wizard.click_field(
+                        item,
+                        offset,
+                        event.click_count,
+                        event.modifiers.shift,
+                        cx,
+                    );
+                });
+            }
+        });
+        window.on_mouse_event({
+            let host = host.clone();
+            let layout = layout.clone();
+            move |event: &MouseMoveEvent, phase, _window, cx| {
+                if phase != DispatchPhase::Bubble
+                    || event.pressed_button != Some(MouseButton::Left)
+                {
+                    return;
+                }
+                if host.read(cx).dragging_field == Some(item) {
+                    let offset = layout.offset_for_point(event.position);
+                    host.update(cx, |wizard, cx| wizard.drag_field(item, offset, cx));
+                }
+            }
+        });
+        window.on_mouse_event(move |_: &MouseUpEvent, phase, _window, cx| {
+            if phase == DispatchPhase::Bubble && host.read(cx).dragging_field.is_some() {
+                host.update(cx, |wizard, _| wizard.dragging_field = None);
+            }
+        });
+    }
+}
+
+impl EntityInputHandler for Wizard {
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        actual_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let item = self.focus;
+        if !self.form.is_text_item(item) {
+            return None;
+        }
+        let text = self.form.text(item);
+        let range = text_edit::range_from_utf16(&text, &range_utf16);
+        actual_range.replace(text_edit::range_to_utf16(&text, &range));
+        Some(text[range].to_string())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let item = self.focus;
+        if !self.form.is_text_item(item) {
+            return None;
+        }
+        let text = self.form.text(item);
+        let state = self.form.edit_state(item);
+        Some(UTF16Selection {
+            range: text_edit::range_to_utf16(&text, &state.range(&text)),
+            reversed: state.cursor(&text) < state.anchor(&text),
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        let item = self.focus;
+        if !self.form.is_text_item(item) {
+            return None;
+        }
+        let text = self.form.text(item);
+        let state = self.form.edit_state(item);
+        state
+            .marked
+            .as_ref()
+            .map(|mark| text_edit::range_to_utf16(&text, mark))
+    }
+
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let item = self.focus;
+        if let Some((_, state)) = self.form.field_edit_mut(item) {
+            state.marked = None;
+        }
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let item = self.focus;
+        if !self.form.is_text_item(item) {
+            return;
+        }
+        let range = range_utf16.map(|range| {
+            let text = self.form.text(item);
+            text_edit::range_from_utf16(&text, &range)
+        });
+        let changed = self.form.replace_edit(item, range, new_text).unwrap_or(false);
+        if changed {
+            self.sync_https_after_edit();
+            self.error = None;
+        }
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range_utf16: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let item = self.focus;
+        if !self.form.is_text_item(item) {
+            return;
+        }
+        let range = range_utf16.map(|range| {
+            let text = self.form.text(item);
+            text_edit::range_from_utf16(&text, &range)
+        });
+        let selected = new_selected_range_utf16
+            .map(|selected| text_edit::range_from_utf16(new_text, &selected));
+        let changed = self
+            .form
+            .replace_and_mark_edit(item, range, new_text, selected)
+            .unwrap_or(false);
+        if changed {
+            self.sync_https_after_edit();
+            self.error = None;
+        }
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let item = self.focus;
+        let (layout_item, layout) = self.field_layout.clone()?;
+        if layout_item != item {
+            return None;
+        }
+        let text = self.form.text(item);
+        let range = text_edit::range_from_utf16(&text, &range_utf16);
+        Some(layout.bounds_for_range(range))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let item = self.focus;
+        let (layout_item, layout) = self.field_layout.clone()?;
+        if layout_item != item {
+            return None;
+        }
+        let text = self.form.text(item);
+        let offset = layout.offset_for_point(point);
+        Some(text_edit::utf16_from_utf8(&text, offset))
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let item = self.focus;
+        if !self.form.is_text_item(item) {
+            return;
+        }
+        let text = self.form.text(item);
+        let range = text_edit::range_from_utf16(&text, &range_utf16);
+        if let Some((_, state)) = self.form.field_edit_mut(item) {
+            state.set(&text, range.start, range.end);
+        }
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn text_length_utf16(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        if !self.form.is_text_item(self.focus) {
+            return None;
+        }
+        Some(self.form.text(self.focus).encode_utf16().count())
+    }
+}
+
 impl Render for Wizard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bar = titlebar::titlebar(
@@ -2176,6 +2865,7 @@ mod tests {
             http_tls_hosts: String::new(),
             client_ca_cert: String::new(),
             platform_timezone: String::new(),
+            edits: HashMap::new(),
         }
     }
 
@@ -2427,6 +3117,187 @@ mod tests {
             let key = info_key(item).expect("new field has info key");
             assert!(!i18n::t(key).trim().is_empty(), "{key}");
         }
+    }
+
+    #[test]
+    fn text_field_editing_moves_selects_deletes_and_replaces_selection() {
+        use sql_audit_desktop::text_edit::{Cmd, Motion};
+
+        let mut form = Form::from_config(&InstallConfig::default());
+        form.http_addr = "127.0.0.1:8080".into();
+        form.focus_field(Item::Http);
+        assert_eq!(form.edit_state(Item::Http).cursor(&form.http_addr), 14);
+
+        form.run_edit(
+            Item::Http,
+            Cmd::Move {
+                motion: Motion::Home,
+                extend: false,
+            },
+            || None,
+        );
+        assert_eq!(form.edit_state(Item::Http).cursor(&form.http_addr), 0);
+        form.run_edit(
+            Item::Http,
+            Cmd::Move {
+                motion: Motion::WordRight,
+                extend: true,
+            },
+            || None,
+        );
+        assert_eq!(form.edit_state(Item::Http).range(&form.http_addr), 0..3);
+        form.insert_edit(Item::Http, "X");
+        assert_eq!(form.http_addr, "X.0.0.1:8080");
+        assert_eq!(form.edit_state(Item::Http).cursor(&form.http_addr), 1);
+
+        form.run_edit(Item::Http, Cmd::SelectAll, || None);
+        assert_eq!(
+            form.edit_state(Item::Http).range(&form.http_addr),
+            0..form.http_addr.len()
+        );
+        form.insert_edit(Item::Http, "abc");
+        assert_eq!(form.http_addr, "abc");
+        form.run_edit(
+            Item::Http,
+            Cmd::Move {
+                motion: Motion::Left,
+                extend: false,
+            },
+            || None,
+        );
+        form.run_edit(Item::Http, Cmd::Delete, || None);
+        assert_eq!(form.http_addr, "ab");
+        form.run_edit(Item::Http, Cmd::Undo, || None);
+        assert_eq!(form.http_addr, "abc");
+        form.run_edit(Item::Http, Cmd::Redo, || None);
+        assert_eq!(form.http_addr, "ab");
+    }
+
+    #[test]
+    fn text_field_editing_copies_cuts_pastes_and_replaces_selection() {
+        use sql_audit_desktop::text_edit::Cmd;
+
+        let mut form = Form::from_config(&InstallConfig::default());
+        form.server_url = "https://ctl.example:9443".into();
+        form.focus_field(Item::ServerUrl);
+        form.run_edit(Item::ServerUrl, Cmd::SelectAll, || None);
+        let copied = form
+            .run_edit(Item::ServerUrl, Cmd::Copy, || None)
+            .expect("copy outcome");
+        assert_eq!(copied.clipboard.as_deref(), Some("https://ctl.example:9443"));
+        let cut = form
+            .run_edit(Item::ServerUrl, Cmd::Cut, || None)
+            .expect("cut outcome");
+        assert_eq!(cut.clipboard.as_deref(), Some("https://ctl.example:9443"));
+        assert_eq!(form.server_url, "");
+        form.run_edit(Item::ServerUrl, Cmd::Paste, || {
+            Some("https://new.example:9443".into())
+        });
+        assert_eq!(form.server_url, "https://new.example:9443");
+        form.insert_edit(Item::ServerUrl, "!");
+        assert_eq!(form.server_url, "https://new.example:9443!");
+        form.run_edit(Item::ServerUrl, Cmd::SelectAll, || None);
+        form.insert_edit(Item::ServerUrl, "replaced");
+        assert_eq!(form.server_url, "replaced");
+    }
+
+    #[test]
+    fn browse_pick_replaces_path_and_clamps_selection_to_end() {
+        use sql_audit_desktop::text_edit::{Cmd, Motion};
+
+        let mut form = Form::from_config(&InstallConfig::default());
+        form.ca_cert = "C:\\certs\\old-ca.pem".into();
+        form.focus_field(Item::CaCert);
+        form.run_edit(
+            Item::CaCert,
+            Cmd::Move {
+                motion: Motion::Home,
+                extend: false,
+            },
+            || None,
+        );
+        form.run_edit(
+            Item::CaCert,
+            Cmd::Move {
+                motion: Motion::Right,
+                extend: true,
+            },
+            || None,
+        );
+        form.apply_browse_pick(Item::CaCert, Ok(Some("C:\\certs\\new-ca.pem".into())))
+            .unwrap();
+        assert_eq!(form.ca_cert, "C:\\certs\\new-ca.pem");
+        let state = form.edit_state(Item::CaCert);
+        assert_eq!(state.range(&form.ca_cert), form.ca_cert.len()..form.ca_cert.len());
+        assert_eq!(form.apply_browse_pick(Item::CaCert, Err("failed".into())), Err("failed".into()));
+        assert_eq!(form.ca_cert, "C:\\certs\\new-ca.pem");
+        form.ca_cert = "keep.pem".into();
+        form.focus_field(Item::CaCert);
+        form.run_edit(
+            Item::CaCert,
+            Cmd::Move {
+                motion: Motion::Home,
+                extend: false,
+            },
+            || None,
+        );
+        form.run_edit(
+            Item::CaCert,
+            Cmd::Move {
+                motion: Motion::Right,
+                extend: true,
+            },
+            || None,
+        );
+        form.apply_browse_pick(Item::CaCert, Ok(None)).unwrap();
+        assert_eq!(form.ca_cert, "keep.pem");
+        let state = form.edit_state(Item::CaCert);
+        assert_eq!(
+            state.range(&form.ca_cert),
+            form.ca_cert.len()..form.ca_cert.len()
+        );
+        form.ca_cert = "x".into();
+        form.focus_field(Item::CaCert);
+        let state = form.edit_state(Item::CaCert);
+        assert_eq!(state.range(&form.ca_cert), 1..1);
+    }
+
+    #[test]
+    fn switching_fields_keeps_per_field_state_and_clamps_external_changes() {
+        use sql_audit_desktop::text_edit::{Cmd, Motion};
+
+        let mut form = Form::from_config(&InstallConfig::default());
+        form.http_addr = "abcdef".into();
+        form.focus_field(Item::Http);
+        form.run_edit(
+            Item::Http,
+            Cmd::Move {
+                motion: Motion::Home,
+                extend: false,
+            },
+            || None,
+        );
+        form.run_edit(
+            Item::Http,
+            Cmd::Move {
+                motion: Motion::Right,
+                extend: true,
+            },
+            || None,
+        );
+        form.focus_field(Item::Grpc);
+        form.insert_edit(Item::Grpc, "Z");
+        assert_eq!(form.edit_state(Item::Http).range(&form.http_addr), 0..1);
+        assert_eq!(form.edit_state(Item::Grpc).cursor(&form.grpc_addr), form.grpc_addr.len());
+        let text = form.http_addr.clone();
+        form.field_edit_mut(Item::Http)
+            .unwrap()
+            .1
+            .set(&text, 4, 6);
+        assert_eq!(form.edit_state(Item::Http).range(&form.http_addr), 4..6);
+        form.http_addr = "x".into();
+        form.focus_field(Item::Http);
+        assert_eq!(form.edit_state(Item::Http).range(&form.http_addr), 1..1);
     }
 
     #[test]
