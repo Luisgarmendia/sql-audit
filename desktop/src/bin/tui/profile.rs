@@ -347,7 +347,8 @@ impl std::fmt::Debug for Settings {
     }
 }
 
-/// Flags beat environment, environment beats the saved profile.
+/// Flags beat environment, environment beats the saved profile, then the
+/// installer-written API base.
 pub fn resolve_settings(
     cli: &Cli,
     env_url: Option<String>,
@@ -355,11 +356,37 @@ pub fn resolve_settings(
     profile: Option<&ConnectionProfile>,
     read_token: impl Fn(&str) -> Result<String, String>,
 ) -> Result<Settings, String> {
-    let url = cli
-        .url
-        .clone()
-        .or(env_url)
-        .or_else(|| profile.map(|profile| profile.url.clone()))
+    let installer_url = api::api_base_config_path_from_env()
+        .as_deref()
+        .and_then(api::read_api_base_config);
+    resolve_settings_with_installer(
+        cli,
+        env_url,
+        env_token_file,
+        profile,
+        installer_url.as_deref(),
+        read_token,
+    )
+}
+
+/// Resolution with the installer config URL injected for deterministic tests.
+pub fn resolve_settings_with_installer(
+    cli: &Cli,
+    env_url: Option<String>,
+    env_token_file: Option<String>,
+    profile: Option<&ConnectionProfile>,
+    installer_url: Option<&str>,
+    read_token: impl Fn(&str) -> Result<String, String>,
+) -> Result<Settings, String> {
+    let non_blank = |value: Option<String>| {
+        value
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    };
+    let url = non_blank(cli.url.clone())
+        .or_else(|| non_blank(env_url))
+        .or_else(|| non_blank(profile.map(|profile| profile.url.clone())))
+        .or_else(|| non_blank(installer_url.map(str::to_string)))
         .map(|url| normalize_url(&url))
         .unwrap_or_default();
     let token = match cli.token.clone().filter(|token| !token.trim().is_empty()) {
@@ -521,7 +548,7 @@ mod tests {
     #[test]
     fn flags_beat_environment_which_beats_the_profile() {
         let profile = ConnectionProfile::new("https://perfil:8080", "token-perfil");
-        let settings = resolve_settings(
+        let settings = resolve_settings_with_installer(
             &Cli {
                 url: Some("https://flag:9000/".into()),
                 token_file: Some("/run/token".into()),
@@ -531,6 +558,7 @@ mod tests {
             Some("https://env:8080".into()),
             Some("/run/env-token".into()),
             Some(&profile),
+            None,
             |path| Ok(format!("token-de-{path}")),
         )
         .unwrap();
@@ -543,11 +571,12 @@ mod tests {
             }
         );
 
-        let settings = resolve_settings(
+        let settings = resolve_settings_with_installer(
             &Cli::default(),
             Some("https://env:8080/".into()),
             None,
             Some(&profile),
+            None,
             |_| unreachable!(),
         )
         .unwrap();
@@ -556,12 +585,87 @@ mod tests {
     }
 
     #[test]
+    fn installer_config_prefills_the_url_after_flag_env_and_profile() {
+        let installer = Some("http://127.0.0.1:8080");
+        let settings = resolve_settings_with_installer(
+            &Cli::default(),
+            None,
+            None,
+            None,
+            installer,
+            |_| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(settings.url, "http://127.0.0.1:8080");
+
+        let profile = ConnectionProfile::new("https://perfil:8080", "token");
+        let settings = resolve_settings_with_installer(
+            &Cli::default(),
+            None,
+            None,
+            Some(&profile),
+            installer,
+            |_| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(settings.url, "https://perfil:8080");
+
+        let settings = resolve_settings_with_installer(
+            &Cli::default(),
+            Some("https://env:8080".into()),
+            None,
+            None,
+            installer,
+            |_| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(settings.url, "https://env:8080");
+
+        let settings = resolve_settings_with_installer(
+            &Cli {
+                url: Some("https://flag:9000/".into()),
+                ..Cli::default()
+            },
+            Some("https://env:8080".into()),
+            None,
+            Some(&profile),
+            installer,
+            |_| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(settings.url, "https://flag:9000");
+
+        let empty_profile = ConnectionProfile::new("", "token");
+        let settings = resolve_settings_with_installer(
+            &Cli::default(),
+            None,
+            None,
+            Some(&empty_profile),
+            installer,
+            |_| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(settings.url, "http://127.0.0.1:8080");
+
+        let settings = resolve_settings_with_installer(
+            &Cli::default(),
+            None,
+            None,
+            None,
+            Some("   "),
+            |_| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(settings.url, "");
+    }
+
+    #[test]
     fn token_file_errors_are_reported_without_the_token() {
         let cli = Cli {
             token_file: Some("/run/token".into()),
             ..Cli::default()
         };
-        let result = resolve_settings(&cli, None, None, None, |path| {
+        let result = resolve_settings_with_installer(&cli, None, None, None, None, |path| {
             Err(format!("no se pudo leer el token {path}: denegado"))
         });
         assert_eq!(
@@ -569,9 +673,16 @@ mod tests {
             Err("no se pudo leer el token /run/token: denegado".to_string())
         );
         assert_eq!(
-            resolve_settings(&Cli::default(), None, None, None, |_| unreachable!())
-                .unwrap()
-                .token,
+            resolve_settings_with_installer(
+                &Cli::default(),
+                None,
+                None,
+                None,
+                None,
+                |_| unreachable!(),
+            )
+            .unwrap()
+            .token,
             ""
         );
     }
@@ -714,7 +825,7 @@ mod tests {
             parse_args(&args(&["--token"])).unwrap_err(),
             "falta el valor de --token"
         );
-        let settings = resolve_settings(
+        let settings = resolve_settings_with_installer(
             &Cli {
                 token: Some("legacy".into()),
                 ..Cli::default()
@@ -722,18 +833,20 @@ mod tests {
             Some("https://cp:8443".into()),
             None,
             None,
+            None,
             |_| unreachable!(),
         )
         .unwrap();
         assert_eq!(settings.token, "legacy");
         assert_eq!(
-            resolve_settings(
+            resolve_settings_with_installer(
                 &Cli {
                     token: Some("legacy".into()),
                     token_file: Some("/run/token".into()),
                     ..Cli::default()
                 },
                 Some("https://cp:8443".into()),
+                None,
                 None,
                 None,
                 |_| Ok("from-file".into()),
@@ -747,11 +860,12 @@ mod tests {
     #[test]
     fn plaintext_http_to_non_loopback_is_refused_for_a_token_connection() {
         let remote = ConnectionProfile::new("http://192.0.2.1:8080", "tok");
-        let error = resolve_settings(
+        let error = resolve_settings_with_installer(
             &Cli::default(),
             None,
             None,
             Some(&remote),
+            None,
             |_| unreachable!(),
         )
         .unwrap_err();
@@ -759,21 +873,23 @@ mod tests {
         assert!(error.contains("192.0.2.1"), "{error}");
 
         let loopback = ConnectionProfile::new("http://127.0.0.1:8080", "tok");
-        assert!(resolve_settings(
+        assert!(resolve_settings_with_installer(
             &Cli::default(),
             None,
             None,
             Some(&loopback),
+            None,
             |_| unreachable!(),
         )
         .is_ok());
 
         let no_token = ConnectionProfile::new("http://192.0.2.1:8080", "");
-        assert!(resolve_settings(
+        assert!(resolve_settings_with_installer(
             &Cli::default(),
             None,
             None,
             Some(&no_token),
+            None,
             |_| unreachable!(),
         )
         .is_ok());

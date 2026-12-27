@@ -3657,9 +3657,70 @@ pub fn normalize_api_base(raw: &str) -> String {
     raw.trim().trim_end_matches('/').to_string()
 }
 
-pub fn resolve_api_base(
+/// Platform conventions for the installer-written API base file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // Both variants are exercised by tests; one exists per OS.
+pub enum ApiBaseConfigPlatform {
+    Unix,
+    Windows,
+}
+
+/// `%APPDATA%\SQL Audit Platform\api-base.txt` on Windows and
+/// `$XDG_CONFIG_HOME/sql-audit/api-base.txt` (falling back to
+/// `$HOME/.config/sql-audit/api-base.txt`) on Unix.
+pub fn api_base_config_path_for(
+    platform: ApiBaseConfigPlatform,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<PathBuf> {
+    let non_blank = |name: &str| {
+        env(name)
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    };
+    match platform {
+        ApiBaseConfigPlatform::Windows => non_blank("APPDATA")
+            .map(|base| Path::new(&base).join("SQL Audit Platform").join("api-base.txt")),
+        ApiBaseConfigPlatform::Unix => {
+            let base = non_blank("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .or_else(|| non_blank("HOME").map(|home| Path::new(&home).join(".config")))?;
+            Some(base.join("sql-audit").join("api-base.txt"))
+        }
+    }
+}
+
+#[cfg(windows)]
+fn current_api_base_config_platform() -> ApiBaseConfigPlatform {
+    ApiBaseConfigPlatform::Windows
+}
+
+#[cfg(not(windows))]
+fn current_api_base_config_platform() -> ApiBaseConfigPlatform {
+    ApiBaseConfigPlatform::Unix
+}
+
+/// Installer config location from the current environment.
+pub fn api_base_config_path_from_env() -> Option<PathBuf> {
+    api_base_config_path_for(current_api_base_config_platform(), |name| {
+        std::env::var(name).ok()
+    })
+}
+
+/// Reads and validates the installer API base file. Missing, unreadable,
+/// empty or non-http(s) values are ignored.
+pub fn read_api_base_config(path: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return None;
+    }
+    Some(normalize_api_base(trimmed))
+}
+
+pub fn resolve_api_base_with_installer(
     args: impl IntoIterator<Item = String>,
     env_value: Option<String>,
+    installer: Option<&str>,
 ) -> String {
     let mut args = args.into_iter();
     let _program = args.next();
@@ -3681,7 +3742,23 @@ pub fn resolve_api_base(
             return normalize_api_base(&env_value);
         }
     }
+    if let Some(installer) = installer {
+        let trimmed = installer.trim();
+        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            return normalize_api_base(trimmed);
+        }
+    }
     DEFAULT_API_BASE.to_string()
+}
+
+pub fn resolve_api_base(
+    args: impl IntoIterator<Item = String>,
+    env_value: Option<String>,
+) -> String {
+    let installer = api_base_config_path_from_env()
+        .as_deref()
+        .and_then(read_api_base_config);
+    resolve_api_base_with_installer(args, env_value, installer.as_deref())
 }
 
 fn flag_value(args: &[String], name: &str) -> Option<String> {
@@ -7377,13 +7454,208 @@ mod tests {
     fn default_api_base_is_https_loopback() {
         assert_eq!(DEFAULT_API_BASE, "https://127.0.0.1:8080");
         assert_eq!(
-            resolve_api_base(strings(&["sql-audit-desktop"]), None),
+            resolve_api_base_with_installer(strings(&["sql-audit-desktop"]), None, None),
             "https://127.0.0.1:8080"
         );
         assert_eq!(
-            resolve_api_base(strings(&["sql-audit-desktop"]), Some("  ".into())),
+            resolve_api_base_with_installer(
+                strings(&["sql-audit-desktop"]),
+                Some("  ".into()),
+                None
+            ),
             "https://127.0.0.1:8080"
         );
+    }
+
+    #[test]
+    fn installer_api_base_resolution_precedence_is_arg_env_file_default() {
+        let installer = Some("http://127.0.0.1:8080\n");
+        assert_eq!(
+            resolve_api_base_with_installer(
+                strings(&["sql-audit-desktop", "--api", "http://localhost:9000/"]),
+                Some("http://127.0.0.1:9999".into()),
+                installer
+            ),
+            "http://localhost:9000"
+        );
+        assert_eq!(
+            resolve_api_base_with_installer(
+                strings(&["sql-audit-desktop", "--api=http://localhost:7000/"]),
+                Some("http://127.0.0.1:9999".into()),
+                installer
+            ),
+            "http://localhost:7000"
+        );
+        assert_eq!(
+            resolve_api_base_with_installer(
+                strings(&["sql-audit-desktop"]),
+                Some("http://127.0.0.1:9999/".into()),
+                installer
+            ),
+            "http://127.0.0.1:9999"
+        );
+        assert_eq!(
+            resolve_api_base_with_installer(
+                strings(&["sql-audit-desktop"]),
+                Some("  ".into()),
+                installer
+            ),
+            "http://127.0.0.1:8080"
+        );
+        assert_eq!(
+            resolve_api_base_with_installer(
+                strings(&["sql-audit-desktop"]),
+                Some("ftp://127.0.0.1:9999".into()),
+                installer
+            ),
+            "ftp://127.0.0.1:9999"
+        );
+        assert_eq!(
+            resolve_api_base_with_installer(strings(&["sql-audit-desktop"]), None, installer),
+            "http://127.0.0.1:8080"
+        );
+        assert_eq!(
+            resolve_api_base_with_installer(strings(&["sql-audit-desktop"]), None, None),
+            DEFAULT_API_BASE
+        );
+    }
+
+    #[test]
+    fn installer_api_base_config_is_trimmed_validated_and_normalized() {
+        assert_eq!(
+            resolve_api_base_with_installer(
+                strings(&["sql-audit-desktop"]),
+                None,
+                Some("  https://127.0.0.1:9123/  \n")
+            ),
+            "https://127.0.0.1:9123"
+        );
+        assert_eq!(
+            resolve_api_base_with_installer(
+                strings(&["sql-audit-desktop"]),
+                None,
+                Some("http://[::1]:8080///\r\n")
+            ),
+            "http://[::1]:8080"
+        );
+        for invalid in [
+            "",
+            "   \n\t ",
+            "127.0.0.1:8080",
+            "ftp://127.0.0.1:8080",
+            "ws://127.0.0.1:8080",
+            "not a url",
+        ] {
+            assert_eq!(
+                resolve_api_base_with_installer(
+                    strings(&["sql-audit-desktop"]),
+                    None,
+                    Some(invalid)
+                ),
+                DEFAULT_API_BASE,
+                "{invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn installer_api_base_config_paths_follow_platform_conventions() {
+        let env = |pairs: &[(&str, &str)]| {
+            let pairs: Vec<(String, String)> = pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value.clone())
+            }
+        };
+        assert_eq!(
+            api_base_config_path_for(
+                ApiBaseConfigPlatform::Windows,
+                env(&[("APPDATA", "C:\\Users\\ana\\AppData\\Roaming")])
+            ),
+            Some(
+                PathBuf::from("C:\\Users\\ana\\AppData\\Roaming")
+                    .join("SQL Audit Platform")
+                    .join("api-base.txt")
+            )
+        );
+        assert_eq!(
+            api_base_config_path_for(ApiBaseConfigPlatform::Windows, env(&[])),
+            None
+        );
+        assert_eq!(
+            api_base_config_path_for(
+                ApiBaseConfigPlatform::Unix,
+                env(&[("XDG_CONFIG_HOME", "/home/ana/.config")])
+            ),
+            Some(
+                PathBuf::from("/home/ana/.config")
+                    .join("sql-audit")
+                    .join("api-base.txt")
+            )
+        );
+        assert_eq!(
+            api_base_config_path_for(ApiBaseConfigPlatform::Unix, env(&[("HOME", "/home/ana")])),
+            Some(
+                PathBuf::from("/home/ana")
+                    .join(".config")
+                    .join("sql-audit")
+                    .join("api-base.txt")
+            )
+        );
+        assert_eq!(
+            api_base_config_path_for(
+                ApiBaseConfigPlatform::Unix,
+                env(&[("XDG_CONFIG_HOME", "/xdg"), ("HOME", "/home/ana")])
+            ),
+            Some(
+                PathBuf::from("/xdg")
+                    .join("sql-audit")
+                    .join("api-base.txt")
+            )
+        );
+        assert_eq!(
+            api_base_config_path_for(
+                ApiBaseConfigPlatform::Unix,
+                env(&[("XDG_CONFIG_HOME", "  "), ("HOME", "/home/ana")])
+            ),
+            Some(
+                PathBuf::from("/home/ana")
+                    .join(".config")
+                    .join("sql-audit")
+                    .join("api-base.txt")
+            )
+        );
+        assert_eq!(
+            api_base_config_path_for(ApiBaseConfigPlatform::Unix, env(&[])),
+            None
+        );
+    }
+
+    #[test]
+    fn installer_api_base_config_is_read_from_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "sqlaudit-api-base-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("api-base.txt");
+        std::fs::write(&path, "  http://127.0.0.1:8080/  \n").unwrap();
+        assert_eq!(
+            read_api_base_config(&path).as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        std::fs::write(&path, "ftp://127.0.0.1:8080\n").unwrap();
+        assert_eq!(read_api_base_config(&path), None);
+        std::fs::write(&path, " \n").unwrap();
+        assert_eq!(read_api_base_config(&path), None);
+        assert_eq!(read_api_base_config(&dir.join("missing.txt")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -7487,32 +7759,39 @@ mod tests {
     #[test]
     fn api_base_resolution_prefers_cli_then_env_then_default() {
         assert_eq!(
-            resolve_api_base(
+            resolve_api_base_with_installer(
                 strings(&["sql-audit-desktop", "--api", "http://localhost:9000/"]),
-                Some("http://127.0.0.1:9999".into())
+                Some("http://127.0.0.1:9999".into()),
+                None
             ),
             "http://localhost:9000"
         );
         assert_eq!(
-            resolve_api_base(
+            resolve_api_base_with_installer(
                 strings(&["sql-audit-desktop", "--api=http://localhost:7000/"]),
+                None,
                 None
             ),
             "http://localhost:7000"
         );
         assert_eq!(
-            resolve_api_base(
+            resolve_api_base_with_installer(
                 strings(&["sql-audit-desktop"]),
-                Some("http://127.0.0.1:9999/".into())
+                Some("http://127.0.0.1:9999/".into()),
+                None
             ),
             "http://127.0.0.1:9999"
         );
         assert_eq!(
-            resolve_api_base(strings(&["sql-audit-desktop"]), None),
+            resolve_api_base_with_installer(strings(&["sql-audit-desktop"]), None, None),
             DEFAULT_API_BASE
         );
         assert_eq!(
-            resolve_api_base(strings(&["sql-audit-desktop"]), Some("  ".into())),
+            resolve_api_base_with_installer(
+                strings(&["sql-audit-desktop"]),
+                Some("  ".into()),
+                None
+            ),
             DEFAULT_API_BASE
         );
     }
