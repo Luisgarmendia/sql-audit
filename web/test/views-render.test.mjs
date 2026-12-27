@@ -95,6 +95,11 @@ const SEEDS = {
   "SettingsView.svelte": {
     activeTab: "activeTab", storage: "storage", loading: "loading", shortcutsOpen: "shortcutsOpen",
   },
+  "PortalTlsSettings.svelte": {
+    loaded: "loaded", loading: "loading", loadError: "loadError", forbidden: "forbidden",
+    tls: "tls", certPem: "certPem", keyPem: "keyPem", errors: "errors",
+    busy: "busy", actionError: "actionError", notice: "notice",
+  },
 };
 
 // A server render runs no handlers. For the flow tests the components hand
@@ -123,6 +128,7 @@ const EXPOSED = {
   "MfaSettings.svelte": "loadMfa, enrollMfa, confirmMfa, disableMfa, copySecret, copyUri, copyCodes, dismissEnrollment, setConfirmCode: (value) => { confirmCode = value; }, setDisableCode: (value) => { disableCode = value; }, setConfirmPassword: (value) => { confirmPassword = value; }, setDisablePassword: (value) => { disablePassword = value; }, mfa: () => mfa, enrollment: () => enrollment, loaded: () => loaded, loading: () => loading, loadError: () => loadError, unavailable: () => unavailable, errors: () => errors, actionError: () => actionError, notice: () => notice, busy: () => busy, copied: () => copied, confirmCode: () => confirmCode, disableCode: () => disableCode, confirmPassword: () => confirmPassword, disablePassword: () => disablePassword",
   "Dashboard.svelte": "attention: () => attention, activateAttention, openMaintenance",
   "SettingsView.svelte": "selectTab, syncFromHash, toggleShortcuts, closeShortcuts, shortcutsKeydown, onWindowClick, activeTab: () => activeTab, shortcutsOpen: () => shortcutsOpen",
+  "PortalTlsSettings.svelte": "loadTls, onCertFile, onKeyFile, submit, tls: () => tls, loaded: () => loaded, loading: () => loading, loadError: () => loadError, forbidden: () => forbidden, certPem: () => certPem, keyPem: () => keyPem, errors: () => errors, busy: () => busy, actionError: () => actionError, notice: () => notice",
 };
 
 function seeded(file) {
@@ -3206,7 +3212,7 @@ test("settings rail groups web sections and renders only the active pane", async
     "Acceso y seguridad", "Avisos y canales", "Servidor", "Almacenamiento", "Zona horaria", "Archivo",
     "Copia manual", "Copias programadas", "Directorio (LDAP)", "MFA", "Tokens de API", "Sesiones activas",
     "Auditoría administrativa", "Correo (SMTP)", "Canales de notificación", "Historial de envíos", "Salud de la auditoría",
-    'title="Servidor"');
+    "Certificado TLS del portal", 'title="Servidor"');
   assert.match(html, /<button[^>]*aria-current="true"[^>]*>[\s\S]*?<svg class="icon"[\s\S]*?<\/svg>\s*(?:<\/span>\s*)?Servidor\s*<\/button>/);
   assert.equal((html.match(/aria-current="true"/g) || []).length, 1);
   const pane = paneOf(html);
@@ -3224,7 +3230,7 @@ test("settings rail and mobile selector render an icon for every tab and the act
   assert.ok(navStart >= 0 && navEnd > navStart, "missing settings nav");
   const nav = html.slice(navStart, navEnd);
   const buttons = nav.match(/<button[^>]*class="settings-nav-item[^>]*>[\s\S]*?<\/button>/g) || [];
-  assert.equal(buttons.length, 15);
+  assert.equal(buttons.length, 16);
   for (const button of buttons) {
     assert.match(button, /<svg class="icon"[^>]*aria-hidden="true"/);
     assert.match(button, /<(path|rect|circle|polyline|line)\b/);
@@ -3257,6 +3263,7 @@ test("each settings tab renders its existing section component in the active pan
     return pane;
   };
   await renderTab("server", ["Plano de control", "Base de la API"]);
+  await renderTab("portal-tls", ["Certificado TLS del portal", "Certificado que sirve la consola"]);
   await renderTab("storage", ["Tamaño de la base de datos", "Días en caliente (retención)"], {
     loading: false, storage: { db_bytes: 1024, wal_bytes: 2048, events: 5 },
   });
@@ -3351,6 +3358,120 @@ test("settings navigation labels and subtitle are translated to English", async 
   const html = await renderView("SettingsView.svelte", {}, {}, "admin", "en");
   has(html, 'aria-label="Settings sections"', "Access &amp; security", "Alerts &amp; channels", "Manual backup", "Scheduled backups");
   lacks(html, "Acceso y seguridad");
+});
+
+const tlsCertificateFixture = {
+  subject: "CN=portal.example.local",
+  issuer: "CN=Internal CA",
+  dns_names: ["portal.example.local", "portal"],
+  not_before: "2026-01-01T00:00:00Z",
+  not_after: "2030-01-01T00:00:00Z",
+  fingerprint_sha256: "AA:BB:CC:DD",
+  days_remaining: 45,
+};
+const tlsManagedFixture = { managed: true, host_matches: true, certificate: tlsCertificateFixture };
+
+test("portal TLS settings render certificate metadata, expiry warning and host mismatch", async () => {
+  const html = await renderView("PortalTlsSettings.svelte", { loaded: true, tls: tlsManagedFixture }, {});
+  has(html, "Certificado TLS del portal", "Certificado actual", "portal.example.local", "CN=Internal CA",
+    "Nombres alternativos (SAN)", 'datetime="2030-01-01T00:00:00Z"', "AA:BB:CC:DD",
+    "Quedan 45 días", "tls-days days-ok", "actualizar", 'type="file"',
+    'accept=".pem,.crt,.cer,.key"', "Cadena de certificados (PEM)", "Clave privada (PEM)");
+  lacks(html, "El certificado no coincide", "menos de 30 días");
+
+  const soon = await renderView("PortalTlsSettings.svelte", {
+    loaded: true,
+    tls: {
+      ...tlsManagedFixture,
+      host_matches: false,
+      certificate: { ...tlsCertificateFixture, days_remaining: 12 },
+    },
+  }, {});
+  has(soon, "Quedan 12 días", "tls-days days-warn", "El certificado caduca en menos de 30 días",
+    "El certificado no coincide con el host solicitado");
+
+  const expired = await renderView("PortalTlsSettings.svelte", {
+    loaded: true,
+    tls: { ...tlsManagedFixture, certificate: { ...tlsCertificateFixture, days_remaining: -1 } },
+  }, {});
+  has(expired, "Caducado", "tls-days days-expired");
+});
+
+test("portal TLS settings show the not-managed note and no upload form", async () => {
+  const html = await renderView("PortalTlsSettings.svelte", {
+    loaded: true,
+    tls: { managed: false, reason: "controld does not terminate TLS" },
+  }, {});
+  has(html, "Certificado TLS del portal", "TLS no lo sirve controld (IIS o HTTP local)",
+    "Detalle del servidor: controld does not terminate TLS");
+  lacks(html, 'type="file"', "Cadena de certificados", "Clave privada", "Actualizar certificado");
+});
+
+test("portal TLS form reads files, sends cert and key as JSON and clears them after success", async () => {
+  const calls = [];
+  const certPem = "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----\n";
+  const keyPem = "-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----\n";
+  globalThis.fetch = async (path, { method = "GET", body } = {}) => {
+    calls.push({ method, path, body: body && JSON.parse(body) });
+    if (path === "/api/settings/tls" && method === "PUT") {
+      return { ok: true, status: 200, json: async () => ({ ok: true, host_matches: true, certificate: tlsCertificateFixture }) };
+    }
+    if (path === "/api/settings/tls" && method === "GET") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          managed: true,
+          host_matches: true,
+          certificate: { ...tlsCertificateFixture, days_remaining: 1 },
+        }),
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({ error: "not found" }) };
+  };
+  await renderView("PortalTlsSettings.svelte", { loaded: true, tls: tlsManagedFixture }, {});
+  const view = globalThis.exposedByComponent["PortalTlsSettings.svelte"];
+  await view.onCertFile({ currentTarget: { files: [{ text: async () => certPem }] } });
+  await view.onKeyFile({ currentTarget: { files: [{ text: async () => keyPem }] } });
+  assert.equal(view.certPem(), certPem);
+  assert.equal(view.keyPem(), keyPem);
+  calls.length = 0;
+  await view.submit({ preventDefault() {} });
+  assert.deepEqual(calls[0], {
+    method: "PUT",
+    path: "/api/settings/tls",
+    body: { cert_pem: certPem, key_pem: keyPem },
+  });
+  assert.ok(calls.some((call) => call.method === "GET" && call.path === "/api/settings/tls"));
+  assert.equal(view.certPem(), "");
+  assert.equal(view.keyPem(), "");
+  assert.match(view.notice(), /Certificado TLS del portal actualizado/);
+  assert.equal(view.actionError(), "");
+  assert.equal(view.tls().certificate.days_remaining, 1);
+});
+
+test("portal TLS form validates empty fields and maps backend errors with a generic fallback", async () => {
+  await renderView("PortalTlsSettings.svelte", { loaded: true, tls: tlsManagedFixture }, {});
+  const view = globalThis.exposedByComponent["PortalTlsSettings.svelte"];
+  await view.submit({ preventDefault() {} });
+  assert.equal(view.errors().cert, "tls.err.certRequired");
+  assert.equal(view.errors().key, "tls.err.keyRequired");
+
+  const calls = [];
+  globalThis.fetch = async (path, { method = "GET", body } = {}) => {
+    calls.push({ method, path, body: body && JSON.parse(body) });
+    return { ok: false, status: 400, json: async () => ({ error: "certificate and key do not match" }) };
+  };
+  await view.onCertFile({ currentTarget: { files: [{ text: async () => "CERT" }] } });
+  await view.onKeyFile({ currentTarget: { files: [{ text: async () => "KEY" }] } });
+  await view.submit({ preventDefault() {} });
+  assert.equal(calls.length, 1);
+  assert.match(view.actionError(), /El certificado y la clave privada no coinciden/);
+  assert.equal(view.keyPem(), "KEY");
+
+  globalThis.fetch = async () => ({ ok: false, status: 500, json: async () => ({ error: "unexpected failure" }) });
+  await view.submit({ preventDefault() {} });
+  assert.match(view.actionError(), /unexpected failure/);
 });
 
 test("security strings exist in ES and EN with key parity", () => {

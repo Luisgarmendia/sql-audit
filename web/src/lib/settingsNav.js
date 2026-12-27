@@ -5,7 +5,7 @@
 export const DEFAULT_SETTINGS_TAB = "server";
 
 export const SETTINGS_GROUPS = [
-  { id: "general", labelKey: "settings.group.general", tabIds: ["server"] },
+  { id: "general", labelKey: "settings.group.general", tabIds: ["server", "portal-tls"] },
   { id: "data", labelKey: "settings.group.data", tabIds: ["storage", "zone", "archive"] },
   { id: "backups", labelKey: "settings.group.backups", tabIds: ["manual-backup", "backup"] },
   { id: "security", labelKey: "settings.group.security", tabIds: ["ldap", "mfa", "tokens", "sessions", "audit"] },
@@ -19,6 +19,7 @@ export const SETTINGS_GROUPS = [
 
 export const SETTINGS_TABS = [
   { id: "server", group: "general", labelKey: "settings.nav.server", icon: "server" },
+  { id: "portal-tls", group: "general", labelKey: "tls.title", icon: "lock" },
   { id: "storage", group: "data", labelKey: "settings.storageTitle", icon: "database" },
   { id: "zone", group: "data", labelKey: "zone.title", icon: "clock" },
   { id: "archive", group: "data", labelKey: "archive.title", icon: "archive" },

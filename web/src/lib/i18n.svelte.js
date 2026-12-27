@@ -12,6 +12,7 @@ import { timelineEn, timelineEs } from "./i18n.timeline.js";
 import { evidenceEn, evidenceEs } from "./i18n.evidence.js";
 import { attentionEn, attentionEs } from "./i18n.attention.js";
 import { backupEn, backupEs } from "./i18n.backup.js";
+import { tlsEn, tlsEs } from "./i18n.tls.js";
 import { securityEn, securityEs } from "./i18n.security.js";
 import { realtimeEn, realtimeEs } from "./i18n.realtime.js";
 
@@ -1469,6 +1470,7 @@ export const en = {
   ...evidenceEn,
   ...attentionEn,
   ...backupEn,
+  ...tlsEn,
   ...securityEn,
   ...realtimeEn,
 };
@@ -2925,6 +2927,7 @@ export const es = {
   ...evidenceEs,
   ...attentionEs,
   ...backupEs,
+  ...tlsEs,
   ...securityEs,
   ...realtimeEs,
 };

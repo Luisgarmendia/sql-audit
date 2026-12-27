@@ -13,7 +13,7 @@ test("settings navigation covers every web section in its group", () => {
   assert.deepEqual(
     groups.map((group) => [group.id, group.tabs.map((tab) => tab.id)]),
     [
-      ["general", ["server"]],
+      ["general", ["server", "portal-tls"]],
       ["data", ["storage", "zone", "archive"]],
       ["backups", ["manual-backup", "backup"]],
       ["security", ["ldap", "mfa", "tokens", "sessions", "audit"]],
@@ -73,6 +73,7 @@ const EXPECTED_ICONS = {
   channels: "webhook",
   deliveries: "send",
   health: "activity",
+  "portal-tls": "lock",
 };
 
 test("every settings tab declares a distinct Lucide icon and groups carry it", () => {

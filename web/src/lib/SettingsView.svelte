@@ -13,6 +13,7 @@
   import HealthSettings from "./HealthSettings.svelte";
   import ArchiveSettings from "./ArchiveSettings.svelte";
   import BackupSettings from "./BackupSettings.svelte";
+  import PortalTlsSettings from "./PortalTlsSettings.svelte";
   import TokensSettings from "./TokensSettings.svelte";
   import SessionsSettings from "./SessionsSettings.svelte";
   import MfaSettings from "./MfaSettings.svelte";
@@ -449,6 +450,8 @@
           </dl>
           <UpdateNotice />
         </section>
+      {:else if activeTab === "portal-tls"}
+        <PortalTlsSettings {refreshToken} />
       {:else if activeTab === "storage"}
         <div class="section-head">
           <h2 class="section-title">{t("settings.storageTitle")}</h2>
