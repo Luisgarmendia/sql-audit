@@ -33,3 +33,5 @@
 
 ## Log
 - L1 User request S1; refinement S2 (validate server availability/preflight; certificate managed by IIS); flow S3-S8.
+
+- L2 v0.1.77 published: commit cf30c99 (IIS reverse-proxy portal mode in platform_setup), notes/bump/docs 8b59848/b1fa3f4/6fd5d45; CI green on 6fd5d45; tag v0.1.77; Release success 10m19s; gh release v0.1.77 9 assets verified. Real IIS privileged execution not tested in CI; manual validation recommended (appcmd sslFlags, ARR state restore, cert probe).
