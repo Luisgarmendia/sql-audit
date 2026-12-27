@@ -356,29 +356,9 @@ pub(crate) fn validate_data_dir(data_dir: &std::path::Path) -> Result<()> {
     })?;
     #[cfg(windows)]
     if data_dir.exists() {
-        let findings = crate::winacl::findings(data_dir, None)
+        let findings = crate::winacl::data_dir_findings(data_dir)
             .context("checking the agent data directory permissions")?;
-        // The current user owns its temporary/data folders with inherited group
-        // entries; only broad built-in principals other than the account itself
-        // make the folder writable by another user here.
-        const BROAD: [&str; 5] = [
-            "S-1-1-0",
-            "S-1-5-11",
-            "S-1-5-32-545",
-            "S-1-5-32-546",
-            "S-1-5-7",
-        ];
-        let bad: Vec<_> = findings
-            .into_iter()
-            .filter(|f| BROAD.contains(&f.sid.as_str()))
-            .collect();
-        if !bad.is_empty() {
-            anyhow::bail!(
-                "agent data directory {} is writable by another principal: {}",
-                data_dir.display(),
-                crate::winacl::explain(&bad)
-            );
-        }
+        crate::winacl::require_data_dir(data_dir, &findings).map_err(anyhow::Error::msg)?;
     }
     Ok(())
 }

@@ -6,13 +6,15 @@
 use crate::i18n;
 use std::path::Path;
 
+const SYSTEM: &str = "S-1-5-18";
+const ADMINISTRATORS: &str = "S-1-5-32-544";
+const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+
 /// SYSTEM, Administrators, TrustedInstaller and the CREATOR OWNER placeholder.
-const TRUSTED: [&str; 4] = [
-    "S-1-5-18",
-    "S-1-5-32-544",
-    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
-    "S-1-3-0",
-];
+const TRUSTED: [&str; 4] = [SYSTEM, ADMINISTRATORS, TRUSTED_INSTALLER, "S-1-3-0"];
+/// Principals allowed to hold write rights on the agent data directory, besides the
+/// account the agent runs as.
+const DATA_DIR_TRUSTED: [&str; 3] = [SYSTEM, ADMINISTRATORS, TRUSTED_INSTALLER];
 
 /// Rights that let someone alter a protected folder or file itself (`F`): write, append,
 /// attributes, delete child, delete, change permissions or owner, generic write/all.
@@ -37,6 +39,20 @@ pub struct Finding {
 /// A line that cannot be read counts as a finding, and an owner without any access rule
 /// (for example a NULL DACL) does too.
 pub fn untrusted_writers(report: &str) -> Vec<Finding> {
+    untrusted_writers_with(report, |sid| TRUSTED.contains(&sid))
+}
+
+/// Findings for the agent data directory: besides SYSTEM, Administrators and
+/// TrustedInstaller only the account the agent runs as may own it or hold write or
+/// modify rights.
+pub fn untrusted_data_dir_writers(report: &str, current_user: &str) -> Vec<Finding> {
+    untrusted_writers_with(report, |sid| {
+        DATA_DIR_TRUSTED.contains(&sid)
+            || (!current_user.is_empty() && sid.eq_ignore_ascii_case(current_user))
+    })
+}
+
+fn untrusted_writers_with(report: &str, trusted: impl Fn(&str) -> bool) -> Vec<Finding> {
     let unreadable = |line: &str| Finding {
         level: '?',
         path: line.to_string(),
@@ -44,7 +60,6 @@ pub fn untrusted_writers(report: &str) -> Vec<Finding> {
         owner: false,
     };
     let finding = |line: &str| -> Option<Finding> {
-        let trusted = |sid: &str| TRUSTED.contains(&sid);
         let found = |level: &str, path: &str, sid: &str, owner| Finding {
             level: level.chars().next().unwrap_or('?'),
             path: path.to_string(),
@@ -95,9 +110,7 @@ pub fn untrusted_writers(report: &str) -> Vec<Finding> {
     for line in lines {
         let parsed = line.split('|').collect::<Vec<_>>();
         let owner_only = match parsed[..] {
-            ["O", level @ ("F" | "P" | "R"), path, sid] => {
-                TRUSTED.contains(&sid) && !has_acl(level, path)
-            }
+            ["O", level @ ("F" | "P" | "R"), path, sid] => trusted(sid) && !has_acl(level, path),
             _ => false,
         };
         if owner_only {
@@ -180,6 +193,17 @@ pub fn require_config_dir(dir: &Path, findings: &[Finding]) -> Result<(), String
         .map_err(|why| format!("{}: {why}", dir.display()))
 }
 
+/// Rejects a data directory whose findings are not empty, always failing closed and
+/// naming the directory and the offending account.
+pub fn require_data_dir(dir: &Path, findings: &[Finding]) -> Result<(), String> {
+    verdict(false, findings).map(|_| ()).map_err(|why| {
+        format!(
+            "agent data directory {} is writable by another principal: {why}",
+            dir.display()
+        )
+    })
+}
+
 /// The warning for an installed agent, given the result of looking at its folder.
 pub fn location_warning(looked: anyhow::Result<Vec<Finding>>) -> Option<String> {
     match looked {
@@ -213,11 +237,21 @@ fn acl_script(items: &[(char, &Path)]) -> String {
     )
 }
 
-/// Who else can write `dir` (and `file` in it) or replace it through a parent folder.
-/// Read-only.
+/// Runs a PowerShell snippet without profile or interactive input.
 #[cfg(windows)]
-pub fn findings(dir: &Path, file: Option<&Path>) -> anyhow::Result<Vec<Finding>> {
+fn run_powershell(script: &str) -> anyhow::Result<String> {
     use anyhow::Context;
+    let system = std::env::var_os("SystemRoot").context("SystemRoot is not set")?;
+    let exe = Path::new(&system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let args = ["-NoProfile", "-NonInteractive", "-Command", script].map(String::from);
+    crate::install::run_checked(&exe.to_string_lossy(), &args)
+        .context(i18n::t("common.permissions_check_failed_bare"))
+}
+
+/// PowerShell report of the owner and effective allow entries of `dir` (and `file`
+/// in it) and its ancestors.
+#[cfg(windows)]
+fn acl_report(dir: &Path, file: Option<&Path>) -> anyhow::Result<String> {
     let mut items: Vec<(char, &Path)> = file.map(|f| ('F', f)).into_iter().collect();
     items.push(('F', dir));
     let mut parents = dir.ancestors().skip(1).peekable();
@@ -225,18 +259,35 @@ pub fn findings(dir: &Path, file: Option<&Path>) -> anyhow::Result<Vec<Finding>>
         let level = if parents.peek().is_some() { 'P' } else { 'R' };
         items.push((level, parent));
     }
-    let system = std::env::var_os("SystemRoot").context("SystemRoot is not set")?;
-    let exe = Path::new(&system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let args = [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        &acl_script(&items),
-    ]
-    .map(String::from);
-    let report = crate::install::run_checked(&exe.to_string_lossy(), &args)
-        .context(i18n::t("common.permissions_check_failed_bare"))?;
-    Ok(untrusted_writers(&report))
+    run_powershell(&acl_script(&items))
+}
+
+/// SID of the account the agent process runs as.
+#[cfg(windows)]
+fn current_user_sid() -> anyhow::Result<String> {
+    let out = run_powershell("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value")?;
+    let sid = out.trim();
+    if !sid.starts_with("S-1-") || sid.chars().any(char::is_whitespace) {
+        anyhow::bail!("could not determine the current user SID: {sid:?}");
+    }
+    Ok(sid.to_string())
+}
+
+/// Who else can write `dir` (and `file` in it) or replace it through a parent folder.
+/// Read-only.
+#[cfg(windows)]
+pub fn findings(dir: &Path, file: Option<&Path>) -> anyhow::Result<Vec<Finding>> {
+    Ok(untrusted_writers(&acl_report(dir, file)?))
+}
+
+/// Findings for the data directory, allowing only SYSTEM, Administrators,
+/// TrustedInstaller and the current user to write or modify it.
+#[cfg(windows)]
+pub fn data_dir_findings(dir: &Path) -> anyhow::Result<Vec<Finding>> {
+    use anyhow::Context;
+    let report = acl_report(dir, None)?;
+    let user = current_user_sid().context("identifying the agent account")?;
+    Ok(untrusted_data_dir_writers(&report, &user))
 }
 
 /// Fails, explaining, unless only administrators and SYSTEM can change what is there.
@@ -298,6 +349,86 @@ mod tests {
     }
 
     const PERSON: &str = "S-1-5-21-1-2-3-1001";
+    const OTHER_USER: &str = "S-1-5-21-1-2-3-2002";
+    const EVERYONE: &str = "S-1-1-0";
+    const FULL: u32 = 0x001F_01FF;
+
+    #[test]
+    fn data_dir_allows_the_current_user_owner_and_trusted_writers() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::En);
+        let dir = Path::new(r"C:\ProgramData\SQLAudit\data");
+        let owner_only = format!(
+            "O|F|{}|{PERSON}\nA|F|{}|{PERSON}|{MODIFY}",
+            dir.display(),
+            dir.display()
+        );
+        let findings = untrusted_data_dir_writers(&owner_only, PERSON);
+        assert_eq!(findings, Vec::new());
+        assert_eq!(require_data_dir(dir, &findings), Ok(()));
+
+        let with_trusted = format!(
+            "O|F|{}|{SYSTEM}\nA|F|{}|{SYSTEM}|{FULL}\nA|F|{}|{ADMINS}|{FULL}\n\
+             A|F|{}|{INSTALLER}|{FULL}\nA|F|{}|{PERSON}|{MODIFY}",
+            dir.display(),
+            dir.display(),
+            dir.display(),
+            dir.display(),
+            dir.display()
+        );
+        assert_eq!(
+            untrusted_data_dir_writers(&with_trusted, PERSON),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn data_dir_rejects_a_non_broad_user_sid_with_write() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::En);
+        let dir = Path::new(r"C:\ProgramData\SQLAudit\data");
+        let report = format!(
+            "O|F|{}|{PERSON}\nA|F|{}|{PERSON}|{MODIFY}\nA|F|{}|{OTHER_USER}|{MODIFY}",
+            dir.display(),
+            dir.display(),
+            dir.display()
+        );
+        let findings = untrusted_data_dir_writers(&report, PERSON);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].sid, OTHER_USER);
+        assert!(!findings[0].owner);
+        let error = require_data_dir(dir, &findings).unwrap_err();
+        assert!(error.contains(&dir.display().to_string()), "{error}");
+        assert!(error.contains(OTHER_USER), "{error}");
+    }
+
+    #[test]
+    fn data_dir_rejects_everyone_with_full_control() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::En);
+        let dir = Path::new(r"C:\ProgramData\SQLAudit\data");
+        let report = format!(
+            "O|F|{}|{PERSON}\nA|F|{}|{PERSON}|{MODIFY}\nA|F|{}|{EVERYONE}|{FULL}",
+            dir.display(),
+            dir.display(),
+            dir.display()
+        );
+        let findings = untrusted_data_dir_writers(&report, PERSON);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].sid, EVERYONE);
+        let error = require_data_dir(dir, &findings).unwrap_err();
+        assert!(error.contains(&dir.display().to_string()), "{error}");
+        assert!(error.contains(EVERYONE), "{error}");
+    }
+
+    #[test]
+    fn data_dir_rejects_a_null_dacl_even_when_the_owner_is_allowed() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::En);
+        let dir = Path::new(r"C:\ProgramData\SQLAudit\data");
+        let report = format!("O|F|{}|{PERSON}", dir.display());
+        let findings = untrusted_data_dir_writers(&report, PERSON);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        let error = require_data_dir(dir, &findings).unwrap_err();
+        assert!(error.contains(&dir.display().to_string()), "{error}");
+        assert!(error.contains("writable"), "{error}");
+    }
 
     /// A file owned by one member of Administrators: the elevated command refuses it and
     /// says how to fix it; an upgrade goes on with that warning; a new install does not.

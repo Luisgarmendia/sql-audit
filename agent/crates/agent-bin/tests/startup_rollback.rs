@@ -9,6 +9,82 @@ fn agent_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_agent-bin"))
 }
 
+/// Temp directory with an explicit private ACL so inherited host entries cannot make
+/// the agent data directory writable by other principals.
+fn private_tempdir() -> tempfile::TempDir {
+    // ProgramData's ancestors are limited to trusted principals on Windows, unlike a
+    // user profile temp folder that may inherit grants to other accounts.
+    #[cfg(windows)]
+    let base = std::env::var_os("ProgramData")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    #[cfg(not(windows))]
+    let base = std::env::temp_dir();
+    let dir = tempfile::Builder::new()
+        .prefix("sqlaudit-agent-test-")
+        .tempdir_in(base)
+        .expect("temp dir");
+    harden_dir(dir.path());
+    dir
+}
+
+#[cfg(windows)]
+fn current_user_sid() -> &'static str {
+    static SID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SID.get_or_init(|| {
+        let system = std::env::var_os("SystemRoot").expect("SystemRoot is set");
+        let powershell =
+            PathBuf::from(system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let out = Command::new(powershell)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+            ])
+            .output()
+            .expect("query current user SID");
+        assert!(
+            out.status.success(),
+            "powershell failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let sid = String::from_utf8(out.stdout)
+            .expect("SID is UTF-8")
+            .trim()
+            .to_string();
+        assert!(sid.starts_with("S-1-"), "unexpected SID: {sid}");
+        sid
+    })
+}
+
+#[cfg(windows)]
+fn harden_dir(path: &Path) {
+    let system = std::env::var_os("SystemRoot").expect("SystemRoot is set");
+    let icacls = PathBuf::from(system).join(r"System32\icacls.exe");
+    let grants = [
+        format!("*{}:(OI)(CI)F", current_user_sid()),
+        "*S-1-5-18:(OI)(CI)F".to_string(),
+        "*S-1-5-32-544:(OI)(CI)F".to_string(),
+    ];
+    let out = Command::new(icacls)
+        .arg(path)
+        .args(["/inheritance:r", "/grant:r"])
+        .args(grants)
+        .output()
+        .expect("run icacls");
+    assert!(
+        out.status.success(),
+        "icacls failed on {}: {}{}",
+        path.display(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[cfg(not(windows))]
+fn harden_dir(_path: &Path) {}
+
 fn suffixed(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(suffix);
@@ -40,7 +116,7 @@ fn write_pending(staging: &Path, attempts: u64) {
 }
 
 fn run_exe(exe: &Path, args: &[&str]) -> (std::process::ExitStatus, String) {
-    let dir = tempfile::tempdir().expect("temp dir for stderr");
+    let dir = private_tempdir();
     let stderr_path = dir.path().join("stderr.txt");
     let stderr = fs::File::create(&stderr_path).expect("create stderr file");
     let mut child = Command::new(exe)
@@ -117,7 +193,7 @@ fn assert_rolled_back(exe: &Path, staging: &Path, status: std::process::ExitStat
 
 #[test]
 fn invalid_config_still_rolls_back_using_the_configured_buffer_dir() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = private_tempdir();
     let root = dir.path();
     let exe = copied_exe(root);
     make_previous(&exe);
@@ -141,7 +217,7 @@ fn invalid_config_still_rolls_back_using_the_configured_buffer_dir() {
 
 #[test]
 fn unreadable_config_falls_back_to_its_default_buffer_dir_and_rolls_back() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = private_tempdir();
     let root = dir.path();
     let exe = copied_exe(root);
     make_previous(&exe);
@@ -156,7 +232,7 @@ fn unreadable_config_falls_back_to_its_default_buffer_dir_and_rolls_back() {
 
 #[test]
 fn a_pending_update_is_counted_once_per_process_start() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = private_tempdir();
     let root = dir.path();
     let exe = copied_exe(root);
     let staging = root.join("agent-update");
