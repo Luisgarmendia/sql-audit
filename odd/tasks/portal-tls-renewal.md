@@ -22,3 +22,5 @@
 
 ## Log
 - L1 User request S1; scope S2-S5; IIS mode deferred to v0.1.77 per spec iis-deployment.md.
+
+- L2 v0.1.76 published: commits 30f10ab (backend TLS hot reload + /api/settings/tls), 20c4813 (web panel), 1a9f3b5 (installer managed cert/key), aaa84a9 + 9be9775 (desktop TLS panel + bundle), b38f038/61f8b9c/8332d24 (notes/bump/docs); CI green on 8332d24; tag v0.1.76; Release success 16m14s; gh release v0.1.76 9 assets verified.
