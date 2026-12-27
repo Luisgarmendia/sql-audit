@@ -135,7 +135,13 @@ fn main() {
     let prepared = core::prepare();
     if let Err(e) = &prepared {
         log::fail(e);
-        core::persist_platform_log(&plan::InstallConfig::from_args(&args).data_dir);
+        let cfg = plan::InstallConfig::from_args(&args);
+        let role = core::resolve_install_config(&cfg)
+            .map(|resolved| resolved.role)
+            .unwrap_or(cfg.role);
+        if role != plan::InstallRole::Client {
+            core::persist_platform_log(&cfg.data_dir);
+        }
     }
     ui::run_install(args, prepared);
 }

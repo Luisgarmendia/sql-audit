@@ -15,7 +15,7 @@ use sql_audit_desktop::i18n;
 use crate::args::Args;
 use crate::core::{self, InstallOutcome, Session};
 use crate::log;
-use crate::plan::{self, InstallConfig, UninstallConfig};
+use crate::plan::{self, InstallConfig, InstallRole, UninstallConfig};
 use crate::titlebar;
 
 const BG: u32 = 0x050708;
@@ -48,13 +48,19 @@ enum Initial {
         fatal: Option<String>,
     },
     Uninstall {
+        role: InstallRole,
         install_dir: PathBuf,
         data_dir: PathBuf,
     },
 }
 
 pub fn run_install(args: Args, prepared: Result<Session, String>) {
-    let config = InstallConfig::from_args(&args);
+    let mut config = InstallConfig::from_args(&args);
+    if !config.role_explicit {
+        if let Some(role) = plan::read_recorded_role(&config.install_dir) {
+            config.role = role;
+        }
+    }
     let (session, fatal) = match prepared {
         Ok(s) => (Some(s), None),
         Err(e) => (None, Some(e)),
@@ -69,6 +75,7 @@ pub fn run_install(args: Args, prepared: Result<Session, String>) {
 pub fn run_uninstall(args: Args) {
     let cfg = UninstallConfig::from_args(&args);
     run_wizard(Initial::Uninstall {
+        role: cfg.role,
         install_dir: cfg.install_dir,
         data_dir: cfg.data_dir,
     });
@@ -129,60 +136,122 @@ enum Step {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Item {
+    RoleFull,
+    RoleServer,
+    RoleClient,
     Http,
     Grpc,
     InstallDir,
     DataDir,
     Advertise,
+    ServerUrl,
+    CaCert,
+    PublicUrl,
+    TlsCert,
+    TlsKey,
+    TlsHosts,
+    ClientCaCert,
+    Timezone,
     Launch,
     DeleteData,
 }
 
 struct Form {
+    role: InstallRole,
+    role_explicit: bool,
     http_addr: String,
     grpc_addr: String,
     install_dir: String,
     data_dir: String,
     advertise_addr: String,
     launch: bool,
+    server_url: String,
+    ca_cert: String,
+    public_url: String,
+    http_tls_cert: String,
+    http_tls_key: String,
+    http_tls_hosts: String,
+    client_ca_cert: String,
+    platform_timezone: String,
 }
 
 impl Form {
     fn from_config(cfg: &InstallConfig) -> Form {
         Form {
+            role: cfg.role,
+            role_explicit: cfg.role_explicit,
             http_addr: cfg.http_addr.clone(),
             grpc_addr: cfg.grpc_addr.clone(),
             install_dir: cfg.install_dir.display().to_string(),
             data_dir: cfg.data_dir.display().to_string(),
             advertise_addr: cfg.advertise_addr.clone(),
             launch: cfg.launch,
+            server_url: cfg.server_url.clone(),
+            ca_cert: cfg.ca_cert.display().to_string(),
+            public_url: cfg.public_url.clone(),
+            http_tls_cert: cfg.http_tls_cert.display().to_string(),
+            http_tls_key: cfg.http_tls_key.display().to_string(),
+            http_tls_hosts: cfg.http_tls_hosts.clone(),
+            client_ca_cert: cfg.client_ca_cert.display().to_string(),
+            platform_timezone: cfg.platform_timezone.clone(),
         }
     }
 
     fn validate(&self) -> Result<(), String> {
-        if self.http_addr.trim().is_empty() {
-            return Err(i18n::t("platform_setup.ui.http_required").to_string());
+        match self.role {
+            InstallRole::Client => {
+                if self.server_url.trim().is_empty() {
+                    return Err(i18n::t("platform_setup.ui.server_url_required").to_string());
+                }
+                if self.install_dir.trim().is_empty() {
+                    return Err(i18n::t("platform_setup.ui.install_dir_required").to_string());
+                }
+            }
+            InstallRole::Full | InstallRole::Server => {
+                if self.http_addr.trim().is_empty() {
+                    return Err(i18n::t("platform_setup.ui.http_required").to_string());
+                }
+                if self.grpc_addr.trim().is_empty() {
+                    return Err(i18n::t("platform_setup.ui.grpc_required").to_string());
+                }
+                if self.install_dir.trim().is_empty() {
+                    return Err(i18n::t("platform_setup.ui.install_dir_required").to_string());
+                }
+                if self.data_dir.trim().is_empty() {
+                    return Err(i18n::t("platform_setup.ui.data_dir_required").to_string());
+                }
+                let cert_set = !self.http_tls_cert.trim().is_empty();
+                let key_set = !self.http_tls_key.trim().is_empty();
+                if cert_set != key_set {
+                    return Err(i18n::t("platform_setup.ui.tls_pair_required").to_string());
+                }
+            }
         }
-        if self.grpc_addr.trim().is_empty() {
-            return Err(i18n::t("platform_setup.ui.grpc_required").to_string());
-        }
-        if self.install_dir.trim().is_empty() {
-            return Err(i18n::t("platform_setup.ui.install_dir_required").to_string());
-        }
-        if self.data_dir.trim().is_empty() {
-            return Err(i18n::t("platform_setup.ui.data_dir_required").to_string());
-        }
-        Ok(())
+        self.apply().validate()
     }
 
     fn apply(&self) -> InstallConfig {
         InstallConfig {
+            role: self.role,
+            role_explicit: self.role_explicit,
             http_addr: self.http_addr.trim().to_string(),
             grpc_addr: self.grpc_addr.trim().to_string(),
             install_dir: PathBuf::from(self.install_dir.trim()),
             data_dir: PathBuf::from(self.data_dir.trim()),
             advertise_addr: self.advertise_addr.trim().to_string(),
-            launch: self.launch,
+            launch: if self.role == InstallRole::Server {
+                false
+            } else {
+                self.launch
+            },
+            server_url: self.server_url.trim().to_string(),
+            ca_cert: PathBuf::from(self.ca_cert.trim()),
+            public_url: self.public_url.trim().to_string(),
+            http_tls_cert: PathBuf::from(self.http_tls_cert.trim()),
+            http_tls_key: PathBuf::from(self.http_tls_key.trim()),
+            http_tls_hosts: self.http_tls_hosts.trim().to_string(),
+            client_ca_cert: PathBuf::from(self.client_ca_cert.trim()),
+            platform_timezone: self.platform_timezone.trim().to_string(),
         }
     }
 
@@ -193,6 +262,14 @@ impl Form {
             Item::InstallDir => Some(&mut self.install_dir),
             Item::DataDir => Some(&mut self.data_dir),
             Item::Advertise => Some(&mut self.advertise_addr),
+            Item::ServerUrl => Some(&mut self.server_url),
+            Item::CaCert => Some(&mut self.ca_cert),
+            Item::PublicUrl => Some(&mut self.public_url),
+            Item::TlsCert => Some(&mut self.http_tls_cert),
+            Item::TlsKey => Some(&mut self.http_tls_key),
+            Item::TlsHosts => Some(&mut self.http_tls_hosts),
+            Item::ClientCaCert => Some(&mut self.client_ca_cert),
+            Item::Timezone => Some(&mut self.platform_timezone),
             _ => None,
         }
     }
@@ -204,19 +281,44 @@ impl Form {
             Item::InstallDir => self.install_dir.clone(),
             Item::DataDir => self.data_dir.clone(),
             Item::Advertise => self.advertise_addr.clone(),
+            Item::ServerUrl => self.server_url.clone(),
+            Item::CaCert => self.ca_cert.clone(),
+            Item::PublicUrl => self.public_url.clone(),
+            Item::TlsCert => self.http_tls_cert.clone(),
+            Item::TlsKey => self.http_tls_key.clone(),
+            Item::TlsHosts => self.http_tls_hosts.clone(),
+            Item::ClientCaCert => self.client_ca_cert.clone(),
+            Item::Timezone => self.platform_timezone.clone(),
             _ => String::new(),
         }
     }
 
     fn items(&self) -> Vec<Item> {
-        vec![
-            Item::Http,
-            Item::Grpc,
-            Item::InstallDir,
-            Item::DataDir,
-            Item::Advertise,
-            Item::Launch,
-        ]
+        let mut items = vec![Item::RoleFull, Item::RoleServer, Item::RoleClient];
+        match self.role {
+            InstallRole::Client => {
+                items.extend([Item::ServerUrl, Item::CaCert, Item::InstallDir, Item::Launch]);
+            }
+            InstallRole::Full | InstallRole::Server => {
+                items.extend([
+                    Item::Http,
+                    Item::Grpc,
+                    Item::InstallDir,
+                    Item::DataDir,
+                    Item::Advertise,
+                    Item::PublicUrl,
+                    Item::TlsCert,
+                    Item::TlsKey,
+                    Item::TlsHosts,
+                    Item::ClientCaCert,
+                    Item::Timezone,
+                ]);
+                if self.role == InstallRole::Full {
+                    items.push(Item::Launch);
+                }
+            }
+        }
+        items
     }
 }
 
@@ -233,6 +335,7 @@ struct Wizard {
     session: Option<Session>,
     form: Form,
     applied_config: InstallConfig,
+    uninstall_role: InstallRole,
     uninstall_install_dir: PathBuf,
     uninstall_data_dir: PathBuf,
     delete_data: bool,
@@ -282,6 +385,7 @@ impl Wizard {
                     session,
                     form,
                     applied_config: config,
+                    uninstall_role: InstallRole::Full,
                     uninstall_install_dir: PathBuf::new(),
                     uninstall_data_dir: PathBuf::new(),
                     delete_data: false,
@@ -296,6 +400,7 @@ impl Wizard {
                 }
             }
             Initial::Uninstall {
+                role,
                 install_dir,
                 data_dir,
             } => {
@@ -308,6 +413,7 @@ impl Wizard {
                     session: None,
                     form,
                     applied_config: config,
+                    uninstall_role: role,
                     uninstall_install_dir: install_dir,
                     uninstall_data_dir: data_dir,
                     delete_data: false,
@@ -359,17 +465,20 @@ impl Wizard {
                     self.error = Some(e);
                 } else {
                     let cfg = self.form.apply();
-                    if let Err(e) = cfg.validate() {
-                        log::warn(i18n::t_fmt(
-                            "platform_setup.ui.config_invalid",
-                            &[("error", &e)],
-                        ));
-                        self.error = Some(e);
-                    } else {
-                        self.error = None;
-                        self.applied_config = cfg;
-                        self.step = Step::Install;
-                        self.start_install(cx);
+                    match core::resolve_install_config(&cfg) {
+                        Ok(resolved) => {
+                            self.error = None;
+                            self.applied_config = resolved;
+                            self.step = Step::Install;
+                            self.start_install(cx);
+                        }
+                        Err(e) => {
+                            log::warn(i18n::t_fmt(
+                                "platform_setup.ui.config_invalid",
+                                &[("error", &e)],
+                            ));
+                            self.error = Some(e);
+                        }
                     }
                 }
             }
@@ -457,22 +566,45 @@ impl Wizard {
             let result = core::install(&session, &cfg, &mut sink);
             match result {
                 Ok(info) => {
-                    let lines = [
-                        i18n::t_fmt(
-                            "platform_setup.ui.console_url_line",
-                            &[("url", &info.console_url)],
-                        ),
-                        i18n::t_fmt(
-                            "platform_setup.ui.admin_token_line",
-                            &[("path", &info.token_path.display().to_string())],
-                        ),
-                        i18n::t("platform_setup.ui.result_success_line").to_string(),
-                    ];
+                    let mut lines = Vec::new();
+                    lines.push(i18n::t_fmt(
+                        "platform_setup.ui.role_line",
+                        &[("role", info.role.as_str())],
+                    ));
+                    match info.role {
+                        InstallRole::Client => {
+                            lines.push(i18n::t_fmt(
+                                "platform_setup.ui.server_url_line",
+                                &[("url", &info.console_url)],
+                            ));
+                            if let Some(path) = &info.client_config_path {
+                                lines.push(i18n::t_fmt(
+                                    "platform_setup.ui.client_config_line",
+                                    &[("path", &path.display().to_string())],
+                                ));
+                            }
+                        }
+                        InstallRole::Full | InstallRole::Server => {
+                            lines.push(i18n::t_fmt(
+                                "platform_setup.ui.console_url_line",
+                                &[("url", &info.console_url)],
+                            ));
+                            if let Some(token) = &info.token_path {
+                                lines.push(i18n::t_fmt(
+                                    "platform_setup.ui.admin_token_line",
+                                    &[("path", &token.display().to_string())],
+                                ));
+                            }
+                        }
+                    }
+                    lines.push(i18n::t("platform_setup.ui.result_success_line").to_string());
                     for line in lines {
                         log::append_raw(&line);
                         let _ = line_tx.send(Msg::Line(line));
                     }
-                    core::persist_platform_log(&cfg.data_dir);
+                    if info.role != InstallRole::Client {
+                        core::persist_platform_log(&cfg.data_dir);
+                    }
                     let _ = tx.send(Msg::Outcome(info));
                     let _ = tx.send(Msg::Done(true));
                 }
@@ -485,7 +617,9 @@ impl Wizard {
                         log::append_raw(&line);
                         let _ = line_tx.send(Msg::Line(line));
                     }
-                    core::persist_platform_log(&cfg.data_dir);
+                    if cfg.role != InstallRole::Client {
+                        core::persist_platform_log(&cfg.data_dir);
+                    }
                     let _ = tx.send(Msg::Done(false));
                 }
             }
@@ -495,9 +629,10 @@ impl Wizard {
 
     fn start_uninstall(&mut self, cx: &mut Context<Self>) {
         let cfg = UninstallConfig {
+            role: self.uninstall_role,
             install_dir: self.uninstall_install_dir.clone(),
             data_dir: self.uninstall_data_dir.clone(),
-            keep_data: !self.delete_data,
+            keep_data: self.uninstall_role == InstallRole::Client || !self.delete_data,
         };
         self.lines.clear();
         self.running = true;
@@ -610,6 +745,25 @@ impl Wizard {
             .child(label)
     }
 
+    fn activate_toggle(&mut self) {
+        match self.focus {
+            Item::RoleFull => {
+                self.form.role = InstallRole::Full;
+                self.form.role_explicit = true;
+            }
+            Item::RoleServer => {
+                self.form.role = InstallRole::Server;
+                self.form.role_explicit = true;
+            }
+            Item::RoleClient => {
+                self.form.role = InstallRole::Client;
+                self.form.role_explicit = true;
+            }
+            Item::Launch => self.form.launch = !self.form.launch,
+            _ => {}
+        }
+    }
+
     fn on_key_down(&mut self, event: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let mods = &event.keystroke.modifiers;
@@ -652,16 +806,14 @@ impl Wizard {
                         }
                     }
                     "space" if self.form.text_mut(self.focus).is_none() => {
-                        if self.focus == Item::Launch {
-                            self.form.launch = !self.form.launch;
-                        }
+                        self.activate_toggle();
                     }
                     _ => match event.keystroke.key_char.as_deref() {
                         Some(t) if !t.chars().any(char::is_control) => {
                             if let Some(f) = self.form.text_mut(self.focus) {
                                 f.push_str(t);
-                            } else if t == " " && self.focus == Item::Launch {
-                                self.form.launch = !self.form.launch;
+                            } else if t == " " {
+                                self.activate_toggle();
                             }
                         }
                         _ => return,
@@ -781,39 +933,165 @@ impl Wizard {
 
     fn render_config(&self, cx: &mut Context<Self>) -> Div {
         let f = &self.form;
-        div()
+        let mut col = div()
             .flex()
             .flex_col()
             .gap(px(8.0))
             .child(heading(i18n::t("platform_setup.ui.config_heading")))
-            .child(self.text_field(i18n::t("platform_setup.ui.http_address"), Item::Http, cx))
-            .child(self.text_field(i18n::t("platform_setup.ui.grpc_address"), Item::Grpc, cx))
-            .child(self.text_field(
-                i18n::t("platform_setup.ui.install_dir"),
-                Item::InstallDir,
-                cx,
-            ))
-            .child(self.text_field(i18n::t("platform_setup.ui.data_dir"), Item::DataDir, cx))
-            .child(self.text_field(
-                i18n::t("platform_setup.ui.advertise_url"),
-                Item::Advertise,
-                cx,
-            ))
-            .child(
-                div()
-                    .text_color(rgb(FAINT))
-                    .child(i18n::t("platform_setup.ui.advertise_hint")),
-            )
             .child(self.row(
-                i18n::t("platform_setup.ui.console"),
-                div().child(self.option(
-                    Item::Launch,
-                    i18n::t("platform_setup.ui.open_console_when_finished"),
-                    f.launch,
-                    cx,
-                    |w| w.form.launch = !w.form.launch,
-                )),
-            ))
+                i18n::t("platform_setup.ui.role"),
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.0))
+                    .child(self.option(
+                        Item::RoleFull,
+                        i18n::t("platform_setup.ui.role_full"),
+                        f.role == InstallRole::Full,
+                        cx,
+                        set_role_full,
+                    ))
+                    .child(self.option(
+                        Item::RoleServer,
+                        i18n::t("platform_setup.ui.role_server"),
+                        f.role == InstallRole::Server,
+                        cx,
+                        set_role_server,
+                    ))
+                    .child(self.option(
+                        Item::RoleClient,
+                        i18n::t("platform_setup.ui.role_client"),
+                        f.role == InstallRole::Client,
+                        cx,
+                        set_role_client,
+                    )),
+            ));
+        match f.role {
+            InstallRole::Client => {
+                col = col
+                    .child(self.text_field(
+                        i18n::t("platform_setup.ui.server_url"),
+                        Item::ServerUrl,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_color(rgb(FAINT))
+                            .child(i18n::t("platform_setup.ui.server_url_hint")),
+                    )
+                    .child(self.text_field(
+                        i18n::t("platform_setup.ui.ca_cert"),
+                        Item::CaCert,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_color(rgb(FAINT))
+                            .child(i18n::t("platform_setup.ui.ca_cert_hint")),
+                    )
+                    .child(self.text_field(
+                        i18n::t("platform_setup.ui.install_dir"),
+                        Item::InstallDir,
+                        cx,
+                    ))
+                    .child(self.row(
+                        i18n::t("platform_setup.ui.console"),
+                        div().child(self.option(
+                            Item::Launch,
+                            i18n::t("platform_setup.ui.open_console_when_finished"),
+                            f.launch,
+                            cx,
+                            |w| w.form.launch = !w.form.launch,
+                        )),
+                    ));
+            }
+            InstallRole::Full | InstallRole::Server => {
+                col = col
+                    .child(self.text_field(
+                        i18n::t("platform_setup.ui.http_address"),
+                        Item::Http,
+                        cx,
+                    ))
+                    .child(self.text_field(
+                        i18n::t("platform_setup.ui.grpc_address"),
+                        Item::Grpc,
+                        cx,
+                    ))
+                    .child(self.text_field(
+                        i18n::t("platform_setup.ui.install_dir"),
+                        Item::InstallDir,
+                        cx,
+                    ))
+                    .child(self.text_field(
+                        i18n::t("platform_setup.ui.data_dir"),
+                        Item::DataDir,
+                        cx,
+                    ))
+                    .child(self.text_field(
+                        i18n::t("platform_setup.ui.advertise_url"),
+                        Item::Advertise,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_color(rgb(FAINT))
+                            .child(i18n::t("platform_setup.ui.advertise_hint")),
+                    )
+                    .child(self.text_field(
+                        i18n::t("platform_setup.ui.public_url"),
+                        Item::PublicUrl,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_color(rgb(FAINT))
+                            .child(i18n::t("platform_setup.ui.public_url_hint")),
+                    )
+                    .child(self.text_field(
+                        i18n::t("platform_setup.ui.http_tls_cert"),
+                        Item::TlsCert,
+                        cx,
+                    ))
+                    .child(self.text_field(
+                        i18n::t("platform_setup.ui.http_tls_key"),
+                        Item::TlsKey,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_color(rgb(FAINT))
+                            .child(i18n::t("platform_setup.ui.tls_hint")),
+                    )
+                    .child(self.text_field(
+                        i18n::t("platform_setup.ui.http_hosts"),
+                        Item::TlsHosts,
+                        cx,
+                    ))
+                    .child(self.text_field(
+                        i18n::t("platform_setup.ui.client_ca_cert"),
+                        Item::ClientCaCert,
+                        cx,
+                    ))
+                    .child(self.text_field(
+                        i18n::t("platform_setup.ui.platform_timezone"),
+                        Item::Timezone,
+                        cx,
+                    ));
+                if f.role == InstallRole::Full {
+                    col = col.child(self.row(
+                        i18n::t("platform_setup.ui.console"),
+                        div().child(self.option(
+                            Item::Launch,
+                            i18n::t("platform_setup.ui.open_console_when_finished"),
+                            f.launch,
+                            cx,
+                            |w| w.form.launch = !w.form.launch,
+                        )),
+                    ));
+                }
+            }
+        }
+        col
     }
 
     fn render_output(&self) -> Div {
@@ -889,53 +1167,91 @@ impl Wizard {
     }
 
     fn render_done_install(&self, cx: &mut Context<Self>) -> Div {
-        let (console_url, token_path) = match &self.outcome {
-            Some(info) => (
-                info.console_url.clone(),
-                info.token_path.display().to_string(),
-            ),
-            None => (
-                plan::console_url(&self.applied_config.http_addr),
-                r"%APPDATA%\SQL Audit Platform\admin.token".to_string(),
-            ),
-        };
+        let role = self
+            .outcome
+            .as_ref()
+            .map(|info| info.role)
+            .unwrap_or(self.applied_config.role);
+        let console_url = self
+            .outcome
+            .as_ref()
+            .map(|info| info.console_url.clone())
+            .unwrap_or_else(|| match role {
+                InstallRole::Client => {
+                    plan::normalize_server_url(&self.applied_config.server_url)
+                }
+                InstallRole::Full | InstallRole::Server => self.applied_config.portal_url(),
+            });
+        let token_path = self
+            .outcome
+            .as_ref()
+            .and_then(|info| info.token_path.clone())
+            .map(|p| p.display().to_string())
+            .or_else(|| {
+                (role == InstallRole::Server)
+                    .then(|| self.applied_config.data_dir.join(plan::ADMIN_TOKEN_NAME).display().to_string())
+            })
+            .or_else(|| {
+                (role == InstallRole::Full)
+                    .then(|| r"%APPDATA%\SQL Audit Platform\admin.token".to_string())
+            });
         let upgraded = self.outcome.as_ref().is_some_and(|info| info.upgraded);
-        let done_text = if upgraded {
-            i18n::t("platform_setup.ui.done_upgraded_text")
-        } else {
-            i18n::t("platform_setup.ui.done_installed_text")
+        let done_text = match (upgraded, role) {
+            (true, InstallRole::Client) => i18n::t("platform_setup.ui.done_upgraded_client_text"),
+            (true, InstallRole::Server) => i18n::t("platform_setup.ui.done_upgraded_server_text"),
+            (true, InstallRole::Full) => i18n::t("platform_setup.ui.done_upgraded_text"),
+            (false, InstallRole::Client) => i18n::t("platform_setup.ui.done_installed_client_text"),
+            (false, InstallRole::Server) => i18n::t("platform_setup.ui.done_installed_server_text"),
+            (false, InstallRole::Full) => i18n::t("platform_setup.ui.done_installed_text"),
         };
         let mut col = div()
             .flex()
             .flex_col()
             .gap(px(10.0))
             .child(heading(i18n::t("platform_setup.ui.done_heading")))
-            .child(div().text_color(rgb(OK)).child(done_text));
+            .child(div().text_color(rgb(OK)).child(done_text))
+            .child(kv(
+                i18n::t("platform_setup.ui.role"),
+                role_label(role).to_string(),
+            ));
         if upgraded {
             col = col.child(kv(
                 i18n::t("platform_setup.ui.upgrade"),
                 i18n::t("platform_setup.ui.existing_upgraded").to_string(),
             ));
         }
-        col.child(kv(
-            i18n::t("platform_setup.ui.service"),
-            plan::SERVICE_NAME.to_string(),
-        ))
-        .child(kv(
+        if role != InstallRole::Client {
+            col = col.child(kv(
+                i18n::t("platform_setup.ui.service"),
+                plan::SERVICE_NAME.to_string(),
+            ));
+        }
+        col = col.child(kv(
             i18n::t("platform_setup.ui.installed_to"),
             self.applied_config.install_dir.display().to_string(),
-        ))
-        .child(kv(i18n::t("platform_setup.ui.console_url"), console_url))
-        .child(kv(i18n::t("platform_setup.ui.admin_token"), token_path))
-        .child(self.log_row(cx))
-        .child(self.button(
-            i18n::t("platform_setup.ui.launch_console"),
-            true,
-            false,
-            cx,
-            |w, cx| w.open_console(cx),
-        ))
-        .child(
+        ));
+        if role == InstallRole::Client {
+            col = col.child(kv(
+                i18n::t("platform_setup.ui.server_url"),
+                console_url,
+            ));
+        } else {
+            col = col.child(kv(i18n::t("platform_setup.ui.console_url"), console_url));
+            if let Some(token) = token_path {
+                col = col.child(kv(i18n::t("platform_setup.ui.admin_token"), token));
+            }
+        }
+        col = col.child(self.log_row(cx));
+        if role != InstallRole::Server {
+            col = col.child(self.button(
+                i18n::t("platform_setup.ui.launch_console"),
+                true,
+                false,
+                cx,
+                |w, cx| w.open_console(cx),
+            ));
+        }
+        col.child(
             div()
                 .text_color(rgb(MUTED))
                 .child(i18n::t("platform_setup.ui.uninstall_hint")),
@@ -943,6 +1259,11 @@ impl Wizard {
     }
 
     fn render_confirm_uninstall(&self, cx: &mut Context<Self>) -> Div {
+        let body_text = match self.uninstall_role {
+            InstallRole::Full => i18n::t("platform_setup.ui.confirm_uninstall_text"),
+            InstallRole::Server => i18n::t("platform_setup.ui.confirm_uninstall_text_server"),
+            InstallRole::Client => i18n::t("platform_setup.ui.confirm_uninstall_text_client"),
+        };
         let mut col = div()
             .flex()
             .flex_col()
@@ -950,11 +1271,11 @@ impl Wizard {
             .child(heading(i18n::t(
                 "platform_setup.ui.confirm_uninstall_heading",
             )))
-            .child(
-                div()
-                    .text_color(rgb(MUTED))
-                    .child(i18n::t("platform_setup.ui.confirm_uninstall_text")),
-            )
+            .child(div().text_color(rgb(MUTED)).child(body_text))
+            .child(kv(
+                i18n::t("platform_setup.ui.role"),
+                role_label(self.uninstall_role).to_string(),
+            ))
             .child(kv(
                 i18n::t("platform_setup.ui.install_dir"),
                 self.uninstall_install_dir.display().to_string(),
@@ -962,20 +1283,28 @@ impl Wizard {
             .child(kv(
                 i18n::t("platform_setup.ui.data_dir"),
                 self.uninstall_data_dir.display().to_string(),
-            ))
-            .child(self.option(
+            ));
+        if self.uninstall_role == InstallRole::Client {
+            col = col.child(
+                div()
+                    .text_color(rgb(FAINT))
+                    .child(i18n::t("platform_setup.ui.client_data_untouched")),
+            );
+        } else {
+            col = col.child(self.option(
                 Item::DeleteData,
                 i18n::t("platform_setup.ui.delete_data_option"),
                 self.delete_data,
                 cx,
                 |w| w.delete_data = !w.delete_data,
             ));
-        if self.delete_data {
-            col = col.child(
-                div()
-                    .text_color(rgb(WARN))
-                    .child(i18n::t("platform_setup.ui.delete_data_warning")),
-            );
+            if self.delete_data {
+                col = col.child(
+                    div()
+                        .text_color(rgb(WARN))
+                        .child(i18n::t("platform_setup.ui.delete_data_warning")),
+                );
+            }
         }
         col
     }
@@ -1004,6 +1333,29 @@ impl Wizard {
         col = col.child(kv(i18n::t("platform_setup.ui.data_dir"), data_value));
         col.child(self.log_row(cx))
     }
+}
+
+fn role_label(role: InstallRole) -> &'static str {
+    match role {
+        InstallRole::Full => i18n::t("platform_setup.ui.role_full"),
+        InstallRole::Server => i18n::t("platform_setup.ui.role_server"),
+        InstallRole::Client => i18n::t("platform_setup.ui.role_client"),
+    }
+}
+
+fn set_role_full(w: &mut Wizard) {
+    w.form.role = InstallRole::Full;
+    w.form.role_explicit = true;
+}
+
+fn set_role_server(w: &mut Wizard) {
+    w.form.role = InstallRole::Server;
+    w.form.role_explicit = true;
+}
+
+fn set_role_client(w: &mut Wizard) {
+    w.form.role = InstallRole::Client;
+    w.form.role_explicit = true;
 }
 
 fn open_log_action(_w: &mut Wizard, _cx: &mut Context<Wizard>) {
@@ -1202,13 +1554,71 @@ mod tests {
 
     fn empty_form() -> Form {
         Form {
+            role: InstallRole::Full,
+            role_explicit: false,
             http_addr: String::new(),
             grpc_addr: String::new(),
             install_dir: String::new(),
             data_dir: String::new(),
             advertise_addr: String::new(),
             launch: false,
+            server_url: String::new(),
+            ca_cert: String::new(),
+            public_url: String::new(),
+            http_tls_cert: String::new(),
+            http_tls_key: String::new(),
+            http_tls_hosts: String::new(),
+            client_ca_cert: String::new(),
+            platform_timezone: String::new(),
         }
+    }
+
+    #[test]
+    fn client_form_shows_only_client_fields_and_requires_server_url() {
+        let _locale = crate::test_locale(Lang::En);
+        let mut form = Form::from_config(&InstallConfig::default());
+        form.role = InstallRole::Client;
+        form.role_explicit = true;
+        assert_eq!(form.validate().unwrap_err(), "Server URL is required");
+        form.server_url = "https://ctl.example:9443".into();
+        assert_eq!(form.validate(), Ok(()));
+        let items = form.items();
+        assert!(items.contains(&Item::ServerUrl));
+        assert!(items.contains(&Item::CaCert));
+        assert!(items.contains(&Item::InstallDir));
+        assert!(items.contains(&Item::Launch));
+        assert!(!items.contains(&Item::Http));
+        assert!(!items.contains(&Item::DataDir));
+        assert!(!items.contains(&Item::PublicUrl));
+        let cfg = form.apply();
+        assert_eq!(cfg.role, InstallRole::Client);
+        assert_eq!(cfg.server_url, "https://ctl.example:9443");
+    }
+
+    #[test]
+    fn server_form_hides_launch_and_full_shows_portal_fields() {
+        let mut form = Form::from_config(&InstallConfig::default());
+        form.role = InstallRole::Server;
+        let server_items = form.items();
+        assert!(server_items.contains(&Item::PublicUrl));
+        assert!(server_items.contains(&Item::TlsCert));
+        assert!(server_items.contains(&Item::TlsKey));
+        assert!(server_items.contains(&Item::TlsHosts));
+        assert!(server_items.contains(&Item::ClientCaCert));
+        assert!(server_items.contains(&Item::Timezone));
+        assert!(!server_items.contains(&Item::Launch));
+        form.launch = true;
+        assert!(!form.apply().launch, "server never launches a desktop");
+        form.role = InstallRole::Full;
+        assert!(form.items().contains(&Item::Launch));
+    }
+
+    #[test]
+    fn form_rejects_one_sided_tls_pair() {
+        let _locale = crate::test_locale(Lang::En);
+        let mut form = Form::from_config(&InstallConfig::default());
+        form.http_tls_cert = "http.crt".into();
+        assert!(form.validate().is_err());
     }
 
     #[test]

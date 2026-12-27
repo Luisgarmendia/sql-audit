@@ -587,6 +587,35 @@ fn run_capture(program: &str, args: &[String]) -> Result<std::process::Output, S
     }
 }
 
+/// Opens the Windows Firewall TCP port for the portal (best effort, no-op elsewhere).
+/// Returns true when a rule was added, false when skipped on this platform.
+#[cfg(windows)]
+pub fn open_firewall_port(rule: &plan::FirewallRule) -> Result<bool, String> {
+    // Remove any previous rule with the same name so re-running setup stays idempotent.
+    let _ = Command::new("netsh.exe")
+        .args(plan::firewall_delete_args(rule))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    let output = run_capture("netsh.exe", &plan::firewall_add_args(rule))?;
+    if output.status.success() {
+        Ok(true)
+    } else {
+        Err(format!(
+            "netsh exit code {}: {}",
+            output.status.code().unwrap_or(-1),
+            output_text(&output)
+        ))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn open_firewall_port(_rule: &plan::FirewallRule) -> Result<bool, String> {
+    Ok(false)
+}
+
 /// Returns the service status when SqlAuditPlatformControl exists.
 #[cfg(windows)]
 pub fn query_service_status() -> Result<Option<plan::ServiceStatus>, String> {

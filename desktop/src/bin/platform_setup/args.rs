@@ -6,16 +6,27 @@ use std::path::{Path, PathBuf};
 
 use sql_audit_desktop::i18n::{self, Lang};
 
-pub const OVERRIDE_KEYS: [&str; 6] = [
+use crate::plan::InstallRole;
+
+pub const OVERRIDE_KEYS: [&str; 15] = [
     "HTTP_ADDR",
     "GRPC_ADDR",
     "INSTALL_DIR",
     "DATA_DIR",
     "ADVERTISE_ADDR",
     "LAUNCH",
+    "SERVER_URL",
+    "CA_CERT",
+    "PUBLIC_URL",
+    "HTTP_TLS_CERT",
+    "HTTP_TLS_KEY",
+    "HTTP_TLS_HOSTS",
+    "HTTP_HOSTS",
+    "CLIENT_CA_CERT",
+    "PLATFORM_TIMEZONE",
 ];
 
-const KNOWN_OPTIONS: [&str; 11] = [
+const KNOWN_OPTIONS: [&str; 14] = [
     "quiet",
     "q",
     "silent",
@@ -25,6 +36,9 @@ const KNOWN_OPTIONS: [&str; 11] = [
     "uninstall",
     "keepdata",
     "lang",
+    "role",
+    "server",
+    "client",
     "help",
     "h",
 ];
@@ -38,6 +52,7 @@ pub struct Args {
     pub uninstall: bool,
     pub keep_data: bool,
     pub overrides: Vec<(String, String)>,
+    pub role: Option<InstallRole>,
     pub lang: Option<Lang>,
     pub help: bool,
 }
@@ -60,12 +75,26 @@ fn classify(arg: &str) -> Option<(String, Option<String>)> {
         return None;
     }
     let norm = arg.to_ascii_lowercase().replace('\\', "/");
-    for flag in ["/quiet", "/q", "/silent", "/uninstall", "/keepdata"] {
+    for flag in [
+        "/quiet",
+        "/q",
+        "/silent",
+        "/uninstall",
+        "/keepdata",
+        "/server",
+        "/client",
+    ] {
         if norm.len() > flag.len() && norm.ends_with(flag) {
             return Some((flag[1..].to_string(), None));
         }
     }
-    for marker in ["/installdir=", "/datadir=", "/extract=", "/lang="] {
+    for marker in [
+        "/installdir=",
+        "/datadir=",
+        "/extract=",
+        "/lang=",
+        "/role=",
+    ] {
         if let Some(i) = norm.find(marker) {
             if i > 0 {
                 return Some(split(&arg[i + 1..]));
@@ -149,6 +178,21 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
                 }
                 ("uninstall", None) => out.uninstall = true,
                 ("keepdata", None) => out.keep_data = true,
+                ("server", None) => out.role = Some(InstallRole::Server),
+                ("client", None) => out.role = Some(InstallRole::Client),
+                ("role", value) => {
+                    let shown: String = value
+                        .as_deref()
+                        .unwrap_or("")
+                        .trim()
+                        .chars()
+                        .take(32)
+                        .collect();
+                    let role = value.as_deref().and_then(InstallRole::parse).ok_or_else(|| {
+                        i18n::t_fmt("platform_setup.args.role_invalid", &[("value", &shown)])
+                    })?;
+                    out.role = Some(role);
+                }
                 ("installdir", Some(v)) if !v.is_empty() => out.install_dir = Some(v.into()),
                 ("datadir", Some(v)) if !v.is_empty() => out.data_dir = Some(v.into()),
                 ("extract", Some(v)) if !v.is_empty() => out.extract = Some(v.into()),
@@ -168,6 +212,15 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
                     && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
             {
                 let key = key.to_ascii_uppercase();
+                if key == "ROLE" {
+                    let shown: String = value.trim().chars().take(32).collect();
+                    let role = InstallRole::parse(value).ok_or_else(|| {
+                        i18n::t_fmt("platform_setup.args.role_invalid", &[("value", &shown)])
+                    })?;
+                    out.role = Some(role);
+                    i += 1;
+                    continue;
+                }
                 if !OVERRIDE_KEYS.contains(&key.as_str()) {
                     let shown: String = key.chars().take(32).collect();
                     return Err(i18n::t_fmt(
@@ -397,6 +450,120 @@ mod tests {
         assert_eq!(language_flag(&v(&["--lang"])), None);
         assert_eq!(language_flag(&v(&["--lang", "/quiet"])), None);
         assert_eq!(language_flag(&v(&["/quiet"])), None);
+    }
+
+    #[test]
+    fn role_flag_aliases_and_override_parse_last_wins() {
+        assert_eq!(p(&[]).unwrap().role, None);
+        assert_eq!(
+            p(&["/role=server"]).unwrap().role,
+            Some(crate::plan::InstallRole::Server)
+        );
+        assert_eq!(
+            p(&["--role=client"]).unwrap().role,
+            Some(crate::plan::InstallRole::Client)
+        );
+        assert_eq!(
+            p(&["-role=FULL"]).unwrap().role,
+            Some(crate::plan::InstallRole::Full)
+        );
+        assert_eq!(
+            p(&["ROLE=server"]).unwrap().role,
+            Some(crate::plan::InstallRole::Server)
+        );
+        assert_eq!(
+            p(&["/server"]).unwrap().role,
+            Some(crate::plan::InstallRole::Server)
+        );
+        assert_eq!(
+            p(&["/client"]).unwrap().role,
+            Some(crate::plan::InstallRole::Client)
+        );
+        assert_eq!(
+            p(&["/role=server", "ROLE=client"]).unwrap().role,
+            Some(crate::plan::InstallRole::Client)
+        );
+        assert_eq!(
+            p(&["/client", "/role=full"]).unwrap().role,
+            Some(crate::plan::InstallRole::Full)
+        );
+        let parsed = p(&["/quiet", "ROLE=client", "SERVER_URL=https://ctl.example:9443"])
+            .unwrap();
+        assert_eq!(parsed.role, Some(crate::plan::InstallRole::Client));
+        assert!(parsed.overrides.contains(&(
+            "SERVER_URL".to_string(),
+            "https://ctl.example:9443".to_string()
+        )));
+    }
+
+    #[test]
+    fn role_invalid_and_missing_values_are_rejected() {
+        for bad in [
+            &["/role=bogus"][..],
+            &["ROLE=manager"],
+            &["/role"],
+            &["/role="],
+            &["ROLE="],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn client_and_tls_override_keys_are_accepted() {
+        let a = p(&[
+            "/quiet",
+            "SERVER_URL=https://ctl.example:9443",
+            "CA_CERT=C:\\certs\\ca.pem",
+            "HTTP_TLS_CERT=C:\\certs\\http.crt",
+            "HTTP_TLS_KEY=C:\\certs\\http.pem",
+            "HTTP_TLS_HOSTS=ctl.example,10.0.0.5",
+            "PUBLIC_URL=https://portal.example:8443",
+            "HTTP_HOSTS=portal.example",
+            "CLIENT_CA_CERT=C:\\certs\\client-ca.pem",
+            "PLATFORM_TIMEZONE=America/Tegucigalpa",
+        ])
+        .unwrap();
+        let keys: Vec<&str> = a.overrides.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "SERVER_URL",
+                "CA_CERT",
+                "HTTP_TLS_CERT",
+                "HTTP_TLS_KEY",
+                "HTTP_TLS_HOSTS",
+                "PUBLIC_URL",
+                "HTTP_HOSTS",
+                "CLIENT_CA_CERT",
+                "PLATFORM_TIMEZONE"
+            ]
+        );
+        for bad in [
+            &["SERVER_URL="][..],
+            &["CA_CERT=   "],
+            &["HTTP_TLS_CERT="],
+            &["HTTP_TLS_KEY="],
+            &["HTTP_TLS_HOSTS="],
+            &["PUBLIC_URL="],
+            &["HTTP_HOSTS="],
+            &["CLIENT_CA_CERT="],
+            &["PLATFORM_TIMEZONE="],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn help_usage_documents_roles() {
+        let _locale = crate::test_locale(Lang::Es);
+        let spanish = usage();
+        assert!(spanish.contains("/role=full|server|client"), "{spanish}");
+        assert!(spanish.contains("SERVER_URL"), "{spanish}");
+        crate::apply_language(Lang::En);
+        let english = usage();
+        assert!(english.contains("/role=full|server|client"), "{english}");
+        assert!(english.contains("SERVER_URL"), "{english}");
     }
 
     #[test]

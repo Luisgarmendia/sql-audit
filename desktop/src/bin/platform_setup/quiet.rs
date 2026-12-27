@@ -5,7 +5,7 @@ use sql_audit_desktop::i18n;
 use crate::args::Args;
 use crate::core;
 use crate::log;
-use crate::plan::{InstallConfig, UninstallConfig};
+use crate::plan::{self, InstallConfig, InstallRole, UninstallConfig};
 
 pub fn log_error(message: &str) {
     log::fail(message);
@@ -44,14 +44,36 @@ fn run_install_inner(cfg: &InstallConfig) -> i32 {
     match result {
         Ok(info) => {
             log::ok(i18n::t_fmt(
-                "platform_setup.quiet.console_url",
-                &[("url", &info.console_url)],
+                "platform_setup.quiet.role",
+                &[("role", info.role.as_str())],
             ));
-            log::ok(i18n::t_fmt(
-                "platform_setup.quiet.admin_token",
-                &[("path", &info.token_path.display().to_string())],
-            ));
-            if cfg.launch {
+            match info.role {
+                InstallRole::Client => {
+                    log::ok(i18n::t_fmt(
+                        "platform_setup.quiet.server_url",
+                        &[("url", &info.console_url)],
+                    ));
+                    if let Some(path) = &info.client_config_path {
+                        log::ok(i18n::t_fmt(
+                            "platform_setup.quiet.client_config",
+                            &[("path", &path.display().to_string())],
+                        ));
+                    }
+                }
+                InstallRole::Full | InstallRole::Server => {
+                    log::ok(i18n::t_fmt(
+                        "platform_setup.quiet.console_url",
+                        &[("url", &info.console_url)],
+                    ));
+                    if let Some(token) = &info.token_path {
+                        log::ok(i18n::t_fmt(
+                            "platform_setup.quiet.admin_token",
+                            &[("path", &token.display().to_string())],
+                        ));
+                    }
+                }
+            }
+            if cfg.launch && info.role != InstallRole::Server {
                 match core::launch_console(&cfg.install_dir) {
                     Ok(()) => log::ok(i18n::t_fmt(
                         "platform_setup.quiet.launched",
@@ -74,8 +96,24 @@ fn run_install_inner(cfg: &InstallConfig) -> i32 {
 
 /// Returns the process exit code (0 = installed and running).
 pub fn run_install(args: &Args) -> i32 {
-    let cfg = InstallConfig::from_args(args);
+    let requested = InstallConfig::from_args(args);
     log::info(i18n::t("platform_setup.quiet.mode_install"));
+    let cfg = match core::resolve_install_config(&requested) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            core::log_install_config(&requested);
+            fail(&e);
+            log::fail(i18n::t("platform_setup.quiet.result_failed"));
+            let client = (requested.role_explicit && requested.role == InstallRole::Client)
+                || (!requested.role_explicit
+                    && plan::read_recorded_role(&requested.install_dir)
+                        == Some(InstallRole::Client));
+            if !client {
+                core::persist_platform_log(&requested.data_dir);
+            }
+            return 2;
+        }
+    };
     core::log_install_config(&cfg);
     let code = run_install_inner(&cfg);
     if code == 0 {
@@ -83,7 +121,9 @@ pub fn run_install(args: &Args) -> i32 {
     } else {
         log::fail(i18n::t("platform_setup.quiet.result_failed"));
     }
-    core::persist_platform_log(&cfg.data_dir);
+    if cfg.role != InstallRole::Client {
+        core::persist_platform_log(&cfg.data_dir);
+    }
     code
 }
 

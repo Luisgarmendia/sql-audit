@@ -33,7 +33,11 @@ pub static ES: &[(&str, &str)] = &[
     ),
     (
         "platform_setup.args.usage",
-        "Uso: sqlaudit-platform-setup [/quiet | --quiet | -quiet] [/installdir=<dir>] [/datadir=<dir>] [/extract=<dir>] [/uninstall] [/keepdata] [CLAVE=VALOR ...] [--lang es|en]\n\n  /quiet, /q, /silent   instala o desinstala sin ventana (modo desatendido)\n  /installdir=<dir>     directorio de instalación\n  /datadir=<dir>        directorio de datos\n  /extract=<dir>        extrae el paquete en <dir> y sale\n  /uninstall            desinstala la plataforma\n  /keepdata             con /uninstall: conserva el directorio de datos\n  --help                muestra esta ayuda y sale\n  --lang es|en          idioma de la interfaz (por defecto es)\n  SQLAUDIT_LANG         variable de entorno; --lang tiene prioridad\n",
+        "Uso: sqlaudit-platform-setup [/quiet | --quiet | -quiet] [/installdir=<dir>] [/datadir=<dir>] [/role=full|server|client | /server | /client] [/extract=<dir>] [/uninstall] [/keepdata] [CLAVE=VALOR ...] [--lang es|en]\n\n  /quiet, /q, /silent   instala o desinstala sin ventana (modo desatendido)\n  /installdir=<dir>     directorio de instalación\n  /datadir=<dir>        directorio de datos\n  /role=full|server|client  rol instalado (también ROLE=full|server|client)\n  /server, /client      atajos para /role=server y /role=client\n  /extract=<dir>        extrae el paquete en <dir> y sale\n  /uninstall            desinstala la plataforma\n  /keepdata             con /uninstall: conserva el directorio de datos\n  --help                muestra esta ayuda y sale\n  --lang es|en          idioma de la interfaz (por defecto es)\n  SQLAUDIT_LANG         variable de entorno; --lang tiene prioridad\n\nVariables: HTTP_ADDR, GRPC_ADDR, ADVERTISE_ADDR, INSTALL_DIR, DATA_DIR, LAUNCH,\n  SERVER_URL y CA_CERT (cliente); PUBLIC_URL, HTTP_HOSTS, HTTP_TLS_CERT,\n  HTTP_TLS_KEY, CLIENT_CA_CERT y PLATFORM_TIMEZONE (servidor/completo).\n",
+    ),
+    (
+        "platform_setup.args.role_invalid",
+        "rol inválido: {value} (use full, server o client)",
     ),
     // main
     ("platform_setup.log.title", "SQL Audit Platform Setup"),
@@ -957,6 +961,295 @@ pub static ES: &[(&str, &str)] = &[
     ("platform_setup.ui.close", "Close"),
     ("platform_setup.ui.next", "Next"),
     ("platform_setup.ui.uninstall", "Uninstall"),
+    // roles / modular install
+    (
+        "platform_setup.role.transition_unsupported",
+        "No se puede cambiar el rol de esta instalación de {current} a {requested}; desinstale primero o use el mismo rol",
+    ),
+    (
+        "platform_setup.validate.server_url_required",
+        "La URL del servidor es obligatoria",
+    ),
+    (
+        "platform_setup.validate.server_url_invalid",
+        "La URL del servidor debe ser una URL http:// o https:// válida",
+    ),
+    (
+        "platform_setup.validate.server_url_remote_http",
+        "HTTP sin cifrar solo se permite para servidores locales (loopback); use https:// para servidores remotos",
+    ),
+    (
+        "platform_setup.validate.public_url_invalid",
+        "PUBLIC_URL debe ser una URL http:// o https:// válida",
+    ),
+    (
+        "platform_setup.validate.public_url_tls_required",
+        "PUBLIC_URL usa https; indique HTTP_TLS_CERT y HTTP_TLS_KEY",
+    ),
+    (
+        "platform_setup.validate.public_url_required_remote",
+        "PUBLIC_URL es obligatoria cuando HTTP_ADDR enlaza una dirección no local",
+    ),
+    (
+        "platform_setup.validate.public_url_https_required",
+        "PUBLIC_URL debe ser https cuando HTTP_ADDR enlaza una dirección no local",
+    ),
+    (
+        "platform_setup.validate.http_bind_tls_required",
+        "HTTP_ADDR {addr} no es local; indique HTTP_TLS_CERT y HTTP_TLS_KEY o enlace 127.0.0.1",
+    ),
+    (
+        "platform_setup.validate.http_hosts_invalid",
+        "Host HTTP inválido: {value}",
+    ),
+    (
+        "platform_setup.validate.ca_cert_unreadable",
+        "No se puede leer el certificado CA: {path}",
+    ),
+    (
+        "platform_setup.validate.tls_pair_required",
+        "El certificado y la clave TLS HTTP deben indicarse juntos",
+    ),
+    (
+        "platform_setup.validate.tls_cert_unreadable",
+        "No se puede leer el certificado TLS: {path}",
+    ),
+    (
+        "platform_setup.validate.tls_key_unreadable",
+        "No se puede leer la clave TLS: {path}",
+    ),
+    (
+        "platform_setup.validate.tls_cert_invalid",
+        "Certificado TLS no válido (use PEM o DER .cer/.crt): {path}",
+    ),
+    (
+        "platform_setup.validate.tls_key_not_pem",
+        "La clave TLS debe estar en formato PEM: {path}",
+    ),
+    (
+        "platform_setup.validate.tls_pkcs12_unsupported",
+        "Paquete PKCS#12 no soportado; exporte el certificado y la clave como PEM",
+    ),
+    (
+        "platform_setup.validate.invalid_timezone",
+        "Zona horaria IANA inválida: {value}",
+    ),
+    (
+        "platform_setup.core.config_install_role",
+        "rol: role={role} SERVER_URL={server_url} CA_CERT={ca_cert} PUBLIC_URL={public_url} HTTP_TLS_CERT={tls_cert} HTTP_TLS_KEY={tls_key} HTTP_HOSTS={http_hosts} CLIENT_CA_CERT={client_ca} PLATFORM_TIMEZONE={timezone}",
+    ),
+    (
+        "platform_setup.core.config_uninstall_role",
+        "rol: {role}",
+    ),
+    (
+        "platform_setup.core.role_recorded",
+        "[OK] rol de instalación {role} registrado en {path}",
+    ),
+    (
+        "platform_setup.core.role_write_failed",
+        "no se pudo guardar el rol de instalación en {path}: {error}",
+    ),
+    (
+        "platform_setup.core.client_config_written",
+        "[OK] configuración del cliente escrita en {path} para {url}",
+    ),
+    (
+        "platform_setup.core.cannot_write_client_config",
+        "no se pudo escribir la configuración del cliente {path}: {error}",
+    ),
+    (
+        "platform_setup.core.client_ca_copied",
+        "[OK] certificado CA copiado {src} -> {dst}",
+    ),
+    (
+        "platform_setup.core.client_ca_removed",
+        "[OK] certificado CA del servidor eliminado {path}",
+    ),
+    (
+        "platform_setup.core.cannot_copy_client_ca",
+        "no se pudo copiar el certificado CA {src} -> {dst}: {error}",
+    ),
+    (
+        "platform_setup.core.copied_server_files",
+        "[OK] controld.exe copiado a {dir}",
+    ),
+    (
+        "platform_setup.core.copied_client_files",
+        "[OK] ejecutables de escritorio y TUI copiados a {dir}",
+    ),
+    (
+        "platform_setup.core.tls_cert_converted",
+        "[OK] certificado TLS DER convertido a PEM en {dst} (origen {src})",
+    ),
+    (
+        "platform_setup.core.cannot_write_tls_cert",
+        "no se pudo escribir el certificado TLS convertido {path}: {error}",
+    ),
+    (
+        "platform_setup.core.firewall_added",
+        "[OK] regla de firewall de Windows creada para el puerto TCP {port} ({name})",
+    ),
+    (
+        "platform_setup.core.firewall_failed",
+        "[WARN] no se pudo crear la regla de firewall para el puerto TCP {port}: {error}",
+    ),
+    (
+        "platform_setup.core.firewall_skipped_platform",
+        "[INFO] regla de firewall omitida en esta plataforma",
+    ),
+    (
+        "platform_setup.core.timezone_applied",
+        "[OK] zona horaria de la plataforma aplicada: {timezone}",
+    ),
+    (
+        "platform_setup.core.timezone_failed",
+        "[WARN] no se pudo aplicar la zona horaria {timezone}: {error}",
+    ),
+    (
+        "platform_setup.core.timezone_token_missing",
+        "[WARN] no se pudo aplicar la zona horaria: falta el token de administrador en {path}",
+    ),
+    (
+        "platform_setup.core.client_config_removed",
+        "[OK] configuración del cliente eliminada {path}",
+    ),
+    (
+        "platform_setup.core.server_leaves_appdata",
+        "[INFO] la desinstalación del servidor no modifica los archivos del perfil de usuario",
+    ),
+    (
+        "platform_setup.core.client_data_untouched",
+        "[INFO] la desinstalación del cliente no modifica el directorio de datos {dir}",
+    ),
+    (
+        "platform_setup.quiet.role",
+        "rol: {role}",
+    ),
+    (
+        "platform_setup.quiet.server_url",
+        "URL del servidor: {url}",
+    ),
+    (
+        "platform_setup.quiet.client_config",
+        "configuración del servidor: {path}",
+    ),
+    (
+        "platform_setup.ui.role",
+        "Rol de instalación",
+    ),
+    (
+        "platform_setup.ui.role_full",
+        "Completo (servidor + cliente de escritorio)",
+    ),
+    (
+        "platform_setup.ui.role_server",
+        "Solo servidor",
+    ),
+    (
+        "platform_setup.ui.role_client",
+        "Solo cliente de escritorio",
+    ),
+    (
+        "platform_setup.ui.server_url",
+        "URL del servidor",
+    ),
+    (
+        "platform_setup.ui.ca_cert",
+        "Certificado CA (opcional)",
+    ),
+    (
+        "platform_setup.ui.http_tls_cert",
+        "Certificado TLS HTTP (opcional)",
+    ),
+    (
+        "platform_setup.ui.http_tls_key",
+        "Clave TLS HTTP (opcional)",
+    ),
+    (
+        "platform_setup.ui.http_tls_hosts",
+        "Hosts permitidos (opcional)",
+    ),
+    (
+        "platform_setup.ui.public_url",
+        "URL pública del portal (opcional)",
+    ),
+    (
+        "platform_setup.ui.http_hosts",
+        "Hosts HTTP permitidos (opcional)",
+    ),
+    (
+        "platform_setup.ui.client_ca_cert",
+        "CA de confianza para clientes (opcional)",
+    ),
+    (
+        "platform_setup.ui.platform_timezone",
+        "Zona horaria (IANA, opcional)",
+    ),
+    (
+        "platform_setup.ui.server_url_hint",
+        "https://servidor:8443 (o http://127.0.0.1:8080 para un servidor local)",
+    ),
+    (
+        "platform_setup.ui.ca_cert_hint",
+        "Archivo PEM opcional que se copia al perfil del usuario como server-ca.pem.",
+    ),
+    (
+        "platform_setup.ui.role_line",
+        "[OK] rol de instalación: {role}",
+    ),
+    (
+        "platform_setup.ui.server_url_line",
+        "[OK] URL del servidor: {url}",
+    ),
+    (
+        "platform_setup.ui.client_config_line",
+        "[OK] configuración del servidor: {path}",
+    ),
+    (
+        "platform_setup.ui.tls_hint",
+        "HTTPS opcional para la consola del servidor; el certificado y la clave van juntos.",
+    ),
+    (
+        "platform_setup.ui.public_url_hint",
+        "URL pública del portal, por ejemplo https://sql-audit.empresa.com:8443. Obligatoria para acceso por red.",
+    ),
+    (
+        "platform_setup.ui.server_url_required",
+        "La URL del servidor es obligatoria",
+    ),
+    (
+        "platform_setup.ui.tls_pair_required",
+        "El certificado y la clave TLS HTTP deben indicarse juntos",
+    ),
+    (
+        "platform_setup.ui.done_installed_client_text",
+        "El cliente de escritorio quedó instalado y configurado para conectarse al servidor.",
+    ),
+    (
+        "platform_setup.ui.done_installed_server_text",
+        "El servidor SQL Audit Platform quedó instalado y el servicio del plano de control está en ejecución.",
+    ),
+    (
+        "platform_setup.ui.done_upgraded_client_text",
+        "Se actualizó una instalación existente del cliente de escritorio.",
+    ),
+    (
+        "platform_setup.ui.done_upgraded_server_text",
+        "Se actualizó una instalación existente; el servicio del plano de control está en ejecución.",
+    ),
+    (
+        "platform_setup.ui.confirm_uninstall_text_server",
+        "Esto elimina el servicio del plano de control, los datos administrados por el instalador y el registro de desinstalación de este servidor.",
+    ),
+    (
+        "platform_setup.ui.confirm_uninstall_text_client",
+        "Esto elimina los accesos directos, el cliente de escritorio, la configuración del servidor y el registro de desinstalación de este cliente.",
+    ),
+    (
+        "platform_setup.ui.client_data_untouched",
+        "El cliente no modifica el directorio de datos.",
+    ),
 ];
 
 pub static EN: &[(&str, &str)] = &[
@@ -994,7 +1287,11 @@ pub static EN: &[(&str, &str)] = &[
     ),
     (
         "platform_setup.args.usage",
-        "Usage: sqlaudit-platform-setup [/quiet | --quiet | -quiet] [/installdir=<dir>] [/datadir=<dir>] [/extract=<dir>] [/uninstall] [/keepdata] [KEY=VALUE ...] [--lang es|en]\n\n  /quiet, /q, /silent   install or uninstall without a window (unattended mode)\n  /installdir=<dir>     installation directory\n  /datadir=<dir>        data directory\n  /extract=<dir>        extract the payload into <dir> and exit\n  /uninstall            uninstall the platform\n  /keepdata             with /uninstall: keep the data directory\n  --help                show this help and exit\n  --lang es|en          interface language (default es)\n  SQLAUDIT_LANG         environment variable; --lang takes priority\n",
+        "Usage: sqlaudit-platform-setup [/quiet | --quiet | -quiet] [/installdir=<dir>] [/datadir=<dir>] [/role=full|server|client | /server | /client] [/extract=<dir>] [/uninstall] [/keepdata] [KEY=VALUE ...] [--lang es|en]\n\n  /quiet, /q, /silent   install or uninstall without a window (unattended mode)\n  /installdir=<dir>     installation directory\n  /datadir=<dir>        data directory\n  /role=full|server|client  installed role (also ROLE=full|server|client)\n  /server, /client      shortcuts for /role=server and /role=client\n  /extract=<dir>        extract the payload into <dir> and exit\n  /uninstall            uninstall the platform\n  /keepdata             with /uninstall: keep the data directory\n  --help                show this help and exit\n  --lang es|en          interface language (default es)\n  SQLAUDIT_LANG         environment variable; --lang takes priority\n\nVariables: HTTP_ADDR, GRPC_ADDR, ADVERTISE_ADDR, INSTALL_DIR, DATA_DIR, LAUNCH,\n  SERVER_URL and CA_CERT (client); PUBLIC_URL, HTTP_HOSTS, HTTP_TLS_CERT,\n  HTTP_TLS_KEY, CLIENT_CA_CERT and PLATFORM_TIMEZONE (server/full).\n",
+    ),
+    (
+        "platform_setup.args.role_invalid",
+        "invalid role: {value} (use full, server or client)",
     ),
     // main
     ("platform_setup.log.title", "SQL Audit Platform Setup"),
@@ -1918,4 +2215,293 @@ pub static EN: &[(&str, &str)] = &[
     ("platform_setup.ui.close", "Close"),
     ("platform_setup.ui.next", "Next"),
     ("platform_setup.ui.uninstall", "Uninstall"),
+    // roles / modular install
+    (
+        "platform_setup.role.transition_unsupported",
+        "Cannot change this installation from {current} to {requested}; uninstall first or keep the same role",
+    ),
+    (
+        "platform_setup.validate.server_url_required",
+        "Server URL is required",
+    ),
+    (
+        "platform_setup.validate.server_url_invalid",
+        "Server URL must be a valid http:// or https:// URL",
+    ),
+    (
+        "platform_setup.validate.server_url_remote_http",
+        "Plain http is only allowed for loopback servers; use https:// for remote hosts",
+    ),
+    (
+        "platform_setup.validate.public_url_invalid",
+        "PUBLIC_URL must be a valid http:// or https:// URL",
+    ),
+    (
+        "platform_setup.validate.public_url_tls_required",
+        "PUBLIC_URL uses https; provide HTTP_TLS_CERT and HTTP_TLS_KEY",
+    ),
+    (
+        "platform_setup.validate.public_url_required_remote",
+        "PUBLIC_URL is required when HTTP_ADDR binds a non-loopback address",
+    ),
+    (
+        "platform_setup.validate.public_url_https_required",
+        "PUBLIC_URL must be https when HTTP_ADDR binds a non-loopback address",
+    ),
+    (
+        "platform_setup.validate.http_bind_tls_required",
+        "HTTP_ADDR {addr} is not loopback; provide HTTP_TLS_CERT and HTTP_TLS_KEY or bind 127.0.0.1",
+    ),
+    (
+        "platform_setup.validate.http_hosts_invalid",
+        "Invalid HTTP host: {value}",
+    ),
+    (
+        "platform_setup.validate.ca_cert_unreadable",
+        "CA certificate is not readable: {path}",
+    ),
+    (
+        "platform_setup.validate.tls_pair_required",
+        "HTTP TLS certificate and key must be provided together",
+    ),
+    (
+        "platform_setup.validate.tls_cert_unreadable",
+        "TLS certificate is not readable: {path}",
+    ),
+    (
+        "platform_setup.validate.tls_key_unreadable",
+        "TLS key is not readable: {path}",
+    ),
+    (
+        "platform_setup.validate.tls_cert_invalid",
+        "Invalid TLS certificate (use PEM or DER .cer/.crt): {path}",
+    ),
+    (
+        "platform_setup.validate.tls_key_not_pem",
+        "TLS key must be PEM: {path}",
+    ),
+    (
+        "platform_setup.validate.tls_pkcs12_unsupported",
+        "PKCS#12 bundles are not supported; export the certificate and key as PEM",
+    ),
+    (
+        "platform_setup.validate.invalid_timezone",
+        "Invalid IANA time zone: {value}",
+    ),
+    (
+        "platform_setup.core.config_install_role",
+        "role: role={role} SERVER_URL={server_url} CA_CERT={ca_cert} PUBLIC_URL={public_url} HTTP_TLS_CERT={tls_cert} HTTP_TLS_KEY={tls_key} HTTP_HOSTS={http_hosts} CLIENT_CA_CERT={client_ca} PLATFORM_TIMEZONE={timezone}",
+    ),
+    (
+        "platform_setup.core.config_uninstall_role",
+        "role: {role}",
+    ),
+    (
+        "platform_setup.core.role_recorded",
+        "[OK] recorded installation role {role} in {path}",
+    ),
+    (
+        "platform_setup.core.role_write_failed",
+        "cannot save installation role in {path}: {error}",
+    ),
+    (
+        "platform_setup.core.client_config_written",
+        "[OK] client configuration written to {path} for {url}",
+    ),
+    (
+        "platform_setup.core.cannot_write_client_config",
+        "cannot write client configuration {path}: {error}",
+    ),
+    (
+        "platform_setup.core.client_ca_copied",
+        "[OK] CA certificate copied {src} -> {dst}",
+    ),
+    (
+        "platform_setup.core.client_ca_removed",
+        "[OK] removed server CA certificate {path}",
+    ),
+    (
+        "platform_setup.core.cannot_copy_client_ca",
+        "cannot copy CA certificate {src} -> {dst}: {error}",
+    ),
+    (
+        "platform_setup.core.copied_server_files",
+        "[OK] copied controld.exe to {dir}",
+    ),
+    (
+        "platform_setup.core.copied_client_files",
+        "[OK] copied desktop and TUI executables to {dir}",
+    ),
+    (
+        "platform_setup.core.tls_cert_converted",
+        "[OK] converted DER TLS certificate to PEM at {dst} (source {src})",
+    ),
+    (
+        "platform_setup.core.cannot_write_tls_cert",
+        "cannot write converted TLS certificate {path}: {error}",
+    ),
+    (
+        "platform_setup.core.firewall_added",
+        "[OK] created Windows Firewall rule for TCP port {port} ({name})",
+    ),
+    (
+        "platform_setup.core.firewall_failed",
+        "[WARN] could not create firewall rule for TCP port {port}: {error}",
+    ),
+    (
+        "platform_setup.core.firewall_skipped_platform",
+        "[INFO] firewall rule skipped on this platform",
+    ),
+    (
+        "platform_setup.core.timezone_applied",
+        "[OK] applied platform time zone: {timezone}",
+    ),
+    (
+        "platform_setup.core.timezone_failed",
+        "[WARN] could not apply time zone {timezone}: {error}",
+    ),
+    (
+        "platform_setup.core.timezone_token_missing",
+        "[WARN] could not apply time zone: admin token missing at {path}",
+    ),
+    (
+        "platform_setup.core.client_config_removed",
+        "[OK] removed client configuration {path}",
+    ),
+    (
+        "platform_setup.core.server_leaves_appdata",
+        "[INFO] server uninstall leaves user profile files untouched",
+    ),
+    (
+        "platform_setup.core.client_data_untouched",
+        "[INFO] desktop client uninstall leaves data directory untouched: {dir}",
+    ),
+    (
+        "platform_setup.quiet.role",
+        "role: {role}",
+    ),
+    (
+        "platform_setup.quiet.server_url",
+        "server URL: {url}",
+    ),
+    (
+        "platform_setup.quiet.client_config",
+        "server config: {path}",
+    ),
+    (
+        "platform_setup.ui.role",
+        "Installation role",
+    ),
+    (
+        "platform_setup.ui.role_full",
+        "Full (server + desktop client)",
+    ),
+    (
+        "platform_setup.ui.role_server",
+        "Server only",
+    ),
+    (
+        "platform_setup.ui.role_client",
+        "Desktop client only",
+    ),
+    (
+        "platform_setup.ui.server_url",
+        "Server URL",
+    ),
+    (
+        "platform_setup.ui.ca_cert",
+        "CA certificate (optional)",
+    ),
+    (
+        "platform_setup.ui.http_tls_cert",
+        "HTTP TLS certificate (optional)",
+    ),
+    (
+        "platform_setup.ui.http_tls_key",
+        "HTTP TLS key (optional)",
+    ),
+    (
+        "platform_setup.ui.http_tls_hosts",
+        "Allowed hosts (optional)",
+    ),
+    (
+        "platform_setup.ui.public_url",
+        "Public portal URL (optional)",
+    ),
+    (
+        "platform_setup.ui.http_hosts",
+        "Allowed HTTP hosts (optional)",
+    ),
+    (
+        "platform_setup.ui.client_ca_cert",
+        "Client trust CA certificate (optional)",
+    ),
+    (
+        "platform_setup.ui.platform_timezone",
+        "Time zone (IANA, optional)",
+    ),
+    (
+        "platform_setup.ui.server_url_hint",
+        "https://server:8443 (or http://127.0.0.1:8080 for a local server)",
+    ),
+    (
+        "platform_setup.ui.ca_cert_hint",
+        "Optional PEM file copied to the user profile as server-ca.pem.",
+    ),
+    (
+        "platform_setup.ui.role_line",
+        "[OK] installation role: {role}",
+    ),
+    (
+        "platform_setup.ui.server_url_line",
+        "[OK] server URL: {url}",
+    ),
+    (
+        "platform_setup.ui.client_config_line",
+        "[OK] server config: {path}",
+    ),
+    (
+        "platform_setup.ui.tls_hint",
+        "Optional HTTPS for the server console; certificate and key go together.",
+    ),
+    (
+        "platform_setup.ui.public_url_hint",
+        "Public portal URL, for example https://sql-audit.example.com:8443. Required for network access.",
+    ),
+    (
+        "platform_setup.ui.server_url_required",
+        "Server URL is required",
+    ),
+    (
+        "platform_setup.ui.tls_pair_required",
+        "HTTP TLS certificate and key are required together",
+    ),
+    (
+        "platform_setup.ui.done_installed_client_text",
+        "The desktop client is installed and configured to connect to the server.",
+    ),
+    (
+        "platform_setup.ui.done_installed_server_text",
+        "The SQL Audit Platform server is installed and the control plane service is running.",
+    ),
+    (
+        "platform_setup.ui.done_upgraded_client_text",
+        "An existing desktop client installation was upgraded.",
+    ),
+    (
+        "platform_setup.ui.done_upgraded_server_text",
+        "An existing installation was upgraded; the control plane service is running.",
+    ),
+    (
+        "platform_setup.ui.confirm_uninstall_text_server",
+        "This removes the control plane service, installer-managed data and the uninstall entry from this server.",
+    ),
+    (
+        "platform_setup.ui.confirm_uninstall_text_client",
+        "This removes shortcuts, the desktop client, the server connection configuration and the uninstall entry from this client.",
+    ),
+    (
+        "platform_setup.ui.client_data_untouched",
+        "The client does not modify the data directory.",
+    ),
 ];

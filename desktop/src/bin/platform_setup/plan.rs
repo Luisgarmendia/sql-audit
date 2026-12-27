@@ -24,6 +24,9 @@ pub const TUI_EXE_NAME: &str = "sqlaudit-tui.exe";
 pub const INSTALLER_EXE_NAME: &str = "sqlaudit-platform-setup.exe";
 pub const ADMIN_TOKEN_NAME: &str = "admin.token";
 pub const API_BASE_FILE: &str = "api-base.txt";
+pub const SERVER_CONF_FILE: &str = "server.conf";
+pub const SERVER_CA_FILE: &str = "server-ca.pem";
+pub const ROLE_FILE_NAME: &str = "install-role.txt";
 pub const AGENT_BIN_DIR: &str = "agent-bin";
 pub const APP_DIR_NAME: &str = "SQL Audit Platform";
 pub const SHORTCUT_NAME: &str = "SQL Audit Platform.lnk";
@@ -36,6 +39,129 @@ pub const SERVICE_STATE_STOP_PENDING: u32 = 3;
 pub fn tui_shortcut_name() -> &'static str {
     i18n::t("platform_plan.tui_shortcut_name")
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InstallRole {
+    #[default]
+    Full,
+    Server,
+    Client,
+}
+
+impl InstallRole {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "full" => Some(Self::Full),
+            "server" => Some(Self::Server),
+            "client" => Some(Self::Client),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Server => "server",
+            Self::Client => "client",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FirewallRule {
+    pub name: String,
+    pub port: u16,
+}
+
+pub fn install_role_path_in(install_dir: &Path) -> PathBuf {
+    install_dir.join(ROLE_FILE_NAME)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UninstallScope {
+    pub service: bool,
+    pub desktop_shortcuts: bool,
+    pub admin_token: bool,
+    pub api_base: bool,
+    pub client_config: bool,
+    pub client_ca: bool,
+    pub data_dir: bool,
+    pub appdata: bool,
+}
+
+/// What uninstall removes for each recorded role.
+pub fn uninstall_scope(role: InstallRole) -> UninstallScope {
+    match role {
+        InstallRole::Full => UninstallScope {
+            service: true,
+            desktop_shortcuts: true,
+            admin_token: true,
+            api_base: true,
+            client_config: true,
+            client_ca: true,
+            data_dir: true,
+            appdata: true,
+        },
+        InstallRole::Server => UninstallScope {
+            service: true,
+            desktop_shortcuts: false,
+            admin_token: false,
+            api_base: false,
+            client_config: false,
+            client_ca: false,
+            data_dir: true,
+            appdata: false,
+        },
+        InstallRole::Client => UninstallScope {
+            service: false,
+            desktop_shortcuts: true,
+            admin_token: false,
+            api_base: true,
+            client_config: true,
+            client_ca: true,
+            data_dir: false,
+            appdata: true,
+        },
+    }
+}
+
+pub fn role_file_contents(role: InstallRole) -> String {
+    format!("{}\n", role.as_str())
+}
+
+pub fn parse_role_file(text: &str) -> Option<InstallRole> {
+    text.lines().next().and_then(InstallRole::parse)
+}
+
+pub fn read_recorded_role(install_dir: &Path) -> Option<InstallRole> {
+    let path = install_role_path_in(install_dir);
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| parse_role_file(&text))
+}
+
+/// Resolves the installed role for an install/upgrade. A legacy installation without
+/// a record counts as Full; changing roles on an existing install is rejected.
+pub fn resolve_install_role(
+    requested: Option<InstallRole>,
+    recorded: Option<InstallRole>,
+    existing_install: bool,
+) -> Result<InstallRole, String> {
+    let recorded_role = recorded.unwrap_or(InstallRole::Full);
+    match requested {
+        None => Ok(recorded_role),
+        Some(role) if !existing_install => Ok(role),
+        Some(role) if role == recorded_role => Ok(role),
+        Some(role) => Err(i18n::t_fmt(
+            "platform_setup.role.transition_unsupported",
+            &[
+                ("current", recorded_role.as_str()),
+                ("requested", role.as_str()),
+            ],
+        )),
+    }
+}
+
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceStatus {
@@ -54,23 +180,43 @@ pub enum ServiceDecision {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallConfig {
+    pub role: InstallRole,
+    pub role_explicit: bool,
     pub http_addr: String,
     pub grpc_addr: String,
     pub install_dir: PathBuf,
     pub data_dir: PathBuf,
     pub advertise_addr: String,
     pub launch: bool,
+    pub server_url: String,
+    pub ca_cert: PathBuf,
+    pub public_url: String,
+    pub http_tls_cert: PathBuf,
+    pub http_tls_key: PathBuf,
+    pub http_tls_hosts: String,
+    pub client_ca_cert: PathBuf,
+    pub platform_timezone: String,
 }
 
 impl Default for InstallConfig {
     fn default() -> Self {
         InstallConfig {
+            role: InstallRole::Full,
+            role_explicit: false,
             http_addr: DEFAULT_HTTP_ADDR.to_string(),
             grpc_addr: DEFAULT_GRPC_ADDR.to_string(),
             install_dir: PathBuf::from(DEFAULT_INSTALL_DIR),
             data_dir: PathBuf::from(DEFAULT_DATA_DIR),
             advertise_addr: String::new(),
             launch: false,
+            server_url: String::new(),
+            ca_cert: PathBuf::new(),
+            public_url: String::new(),
+            http_tls_cert: PathBuf::new(),
+            http_tls_key: PathBuf::new(),
+            http_tls_hosts: String::new(),
+            client_ca_cert: PathBuf::new(),
+            platform_timezone: String::new(),
         }
     }
 }
@@ -86,8 +232,28 @@ impl InstallConfig {
                 "DATA_DIR" => cfg.data_dir = PathBuf::from(value.trim()),
                 "ADVERTISE_ADDR" => cfg.advertise_addr = value.trim().to_string(),
                 "LAUNCH" => cfg.launch = value.trim() == "1",
+                "SERVER_URL" => cfg.server_url = value.trim().to_string(),
+                "CA_CERT" => cfg.ca_cert = PathBuf::from(value.trim()),
+                "PUBLIC_URL" => cfg.public_url = value.trim().to_string(),
+                "HTTP_TLS_CERT" => cfg.http_tls_cert = PathBuf::from(value.trim()),
+                "HTTP_TLS_KEY" => cfg.http_tls_key = PathBuf::from(value.trim()),
+                "HTTP_HOSTS" | "HTTP_TLS_HOSTS" => {
+                    cfg.http_tls_hosts = value.trim().to_string()
+                }
+                "CLIENT_CA_CERT" => cfg.client_ca_cert = PathBuf::from(value.trim()),
+                "PLATFORM_TIMEZONE" => cfg.platform_timezone = value.trim().to_string(),
+                "ROLE" => {
+                    if let Some(role) = InstallRole::parse(value) {
+                        cfg.role = role;
+                        cfg.role_explicit = true;
+                    }
+                }
                 _ => {}
             }
+        }
+        if let Some(role) = args.role {
+            cfg.role = role;
+            cfg.role_explicit = true;
         }
         if let Some(dir) = &args.install_dir {
             cfg.install_dir = dir.clone();
@@ -98,21 +264,92 @@ impl InstallConfig {
         cfg
     }
 
+    pub fn http_tls_enabled(&self) -> bool {
+        !self.http_tls_cert.as_os_str().to_string_lossy().trim().is_empty()
+            && !self.http_tls_key.as_os_str().to_string_lossy().trim().is_empty()
+    }
+
+    pub fn portal_url(&self) -> String {
+        let public = self.public_url.trim();
+        if public.is_empty() {
+            console_url_with_tls(&self.http_addr, self.http_tls_enabled())
+        } else {
+            normalize_server_url(public)
+        }
+    }
+
+    pub fn effective_http_hosts(&self) -> String {
+        effective_http_hosts(&self.public_url, &self.http_tls_hosts)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
-        if self.http_addr.trim().is_empty() {
-            return Err(i18n::t("platform_plan.validate.http_required").to_string());
-        }
-        if self.grpc_addr.trim().is_empty() {
-            return Err(i18n::t("platform_plan.validate.grpc_required").to_string());
-        }
-        if self.install_dir.as_os_str().is_empty()
-            || self.install_dir.to_string_lossy().trim().is_empty()
-        {
-            return Err(i18n::t("platform_plan.validate.install_dir_required").to_string());
-        }
-        if self.data_dir.as_os_str().is_empty() || self.data_dir.to_string_lossy().trim().is_empty()
-        {
-            return Err(i18n::t("platform_plan.validate.data_dir_required").to_string());
+        match self.role {
+            InstallRole::Client => {
+                validate_server_url(&self.server_url)?;
+                if self.install_dir.as_os_str().is_empty()
+                    || self.install_dir.to_string_lossy().trim().is_empty()
+                {
+                    return Err(i18n::t("platform_plan.validate.install_dir_required").to_string());
+                }
+                if !self.ca_cert.as_os_str().to_string_lossy().trim().is_empty() {
+                    validate_ca_cert(&self.ca_cert)?;
+                }
+            }
+            InstallRole::Full | InstallRole::Server => {
+                if self.http_addr.trim().is_empty() {
+                    return Err(i18n::t("platform_plan.validate.http_required").to_string());
+                }
+                if self.grpc_addr.trim().is_empty() {
+                    return Err(i18n::t("platform_plan.validate.grpc_required").to_string());
+                }
+                if self.install_dir.as_os_str().is_empty()
+                    || self.install_dir.to_string_lossy().trim().is_empty()
+                {
+                    return Err(i18n::t("platform_plan.validate.install_dir_required").to_string());
+                }
+                if self.data_dir.as_os_str().is_empty()
+                    || self.data_dir.to_string_lossy().trim().is_empty()
+                {
+                    return Err(i18n::t("platform_plan.validate.data_dir_required").to_string());
+                }
+                validate_http_tls_pair(&self.http_tls_cert, &self.http_tls_key)?;
+                if !self.http_tls_hosts.trim().is_empty() {
+                    validate_http_hosts(&self.http_tls_hosts)?;
+                }
+                if !self.public_url.trim().is_empty() {
+                    validate_public_url(&self.public_url, self.http_tls_enabled())?;
+                }
+                let bind = parse_bind_addr(&self.http_addr);
+                let loopback_bind = bind
+                    .as_ref()
+                    .is_some_and(|(host, _)| is_loopback_host(host));
+                if !loopback_bind {
+                    if !self.http_tls_enabled() {
+                        return Err(i18n::t_fmt(
+                            "platform_setup.validate.http_bind_tls_required",
+                            &[("addr", self.http_addr.trim())],
+                        ));
+                    }
+                    if self.public_url.trim().is_empty() {
+                        return Err(i18n::t(
+                            "platform_setup.validate.public_url_required_remote",
+                        )
+                        .to_string());
+                    }
+                    if !matches!(parse_http_url(self.public_url.trim()), Some((true, _))) {
+                        return Err(i18n::t(
+                            "platform_setup.validate.public_url_https_required",
+                        )
+                        .to_string());
+                    }
+                }
+                if !self.client_ca_cert.as_os_str().to_string_lossy().trim().is_empty() {
+                    validate_ca_cert(&self.client_ca_cert)?;
+                }
+                if !self.platform_timezone.trim().is_empty() {
+                    validate_iana_timezone(&self.platform_timezone)?;
+                }
+            }
         }
         Ok(())
     }
@@ -132,6 +369,7 @@ impl InstallConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UninstallConfig {
+    pub role: InstallRole,
     pub install_dir: PathBuf,
     pub data_dir: PathBuf,
     pub keep_data: bool,
@@ -140,6 +378,7 @@ pub struct UninstallConfig {
 impl UninstallConfig {
     pub fn from_args(args: &Args) -> Self {
         let mut cfg = UninstallConfig {
+            role: InstallRole::Full,
             install_dir: PathBuf::from(DEFAULT_INSTALL_DIR),
             data_dir: PathBuf::from(DEFAULT_DATA_DIR),
             keep_data: args.keep_data,
@@ -168,6 +407,7 @@ impl UninstallConfig {
             let current_exe = std::env::current_exe().ok();
             cfg.install_dir = uninstall_install_dir(None, current_exe.as_deref(), |p| p.is_file());
         }
+        cfg.role = read_recorded_role(&cfg.install_dir).unwrap_or(InstallRole::Full);
         cfg
     }
 
@@ -335,6 +575,412 @@ pub fn taskkill_args() -> Vec<String> {
     ]
 }
 
+pub fn normalize_server_url(raw: &str) -> String {
+    raw.trim().trim_end_matches('/').to_string()
+}
+
+fn parse_http_url(raw: &str) -> Option<(bool, String)> {
+    let url = raw.trim();
+    if url.is_empty()
+        || url
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let lower = url.to_ascii_lowercase();
+    let (https, rest) = if lower.starts_with("https://") {
+        (true, &url[8..])
+    } else if lower.starts_with("http://") {
+        (false, &url[7..])
+    } else {
+        return None;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let host_port = authority;
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let host = &rest[..end];
+        if host.is_empty() {
+            return None;
+        }
+        let after = &rest[end + 1..];
+        if !after.is_empty() {
+            let port = after.strip_prefix(':')?;
+            validate_port(port)?;
+        }
+        host.to_string()
+    } else {
+        if host_port.matches(':').count() > 1 {
+            return None;
+        }
+        match host_port.split_once(':') {
+            Some((host, port)) => {
+                if host.is_empty() {
+                    return None;
+                }
+                validate_port(port)?;
+                host.to_string()
+            }
+            None => {
+                if host_port.is_empty() {
+                    return None;
+                }
+                host_port.to_string()
+            }
+        }
+    };
+    Some((https, host.to_ascii_lowercase()))
+}
+
+fn validate_port(port: &str) -> Option<u16> {
+    if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let port: u16 = port.parse().ok()?;
+    (port > 0).then_some(port)
+}
+
+fn parse_bind_addr(addr: &str) -> Option<(String, Option<u16>)> {
+    let addr = addr.trim();
+    if addr.is_empty() {
+        return None;
+    }
+    if let Some(rest) = addr.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let host = &rest[..end];
+        if host.is_empty() {
+            return None;
+        }
+        let after = &rest[end + 1..];
+        let port = if after.is_empty() {
+            None
+        } else {
+            let port = after.strip_prefix(':')?;
+            Some(validate_port(port)?)
+        };
+        return Some((host.to_ascii_lowercase(), port));
+    }
+    if let Some((host, port)) = addr.rsplit_once(':') {
+        if !host.is_empty() && port.chars().all(|c| c.is_ascii_digit()) && !port.is_empty() {
+            return Some((host.to_ascii_lowercase(), Some(validate_port(port)?)));
+        }
+    }
+    Some((addr.to_ascii_lowercase(), None))
+}
+
+pub fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
+    matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1")
+}
+
+pub fn validate_server_url(raw: &str) -> Result<(), String> {
+    let url = raw.trim();
+    if url.is_empty() {
+        return Err(i18n::t("platform_setup.validate.server_url_required").to_string());
+    }
+    let Some((https, host)) = parse_http_url(url) else {
+        return Err(i18n::t("platform_setup.validate.server_url_invalid").to_string());
+    };
+    if !https && !is_loopback_host(&host) {
+        return Err(
+            i18n::t("platform_setup.validate.server_url_remote_http").to_string(),
+        );
+    }
+    Ok(())
+}
+
+pub fn validate_public_url(raw: &str, tls_enabled: bool) -> Result<(), String> {
+    let url = raw.trim();
+    let Some((https, host)) = parse_http_url(url) else {
+        return Err(i18n::t("platform_setup.validate.public_url_invalid").to_string());
+    };
+    if !https && !is_loopback_host(&host) {
+        return Err(
+            i18n::t("platform_setup.validate.server_url_remote_http").to_string(),
+        );
+    }
+    if https && !tls_enabled {
+        return Err(i18n::t("platform_setup.validate.public_url_tls_required").to_string());
+    }
+    Ok(())
+}
+
+pub fn normalize_http_hosts(raw: &str) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    if raw.trim().is_empty() {
+        return Ok(out);
+    }
+    for part in raw.split(',') {
+        let entry = part.trim();
+        let invalid = || {
+            i18n::t_fmt(
+                "platform_setup.validate.http_hosts_invalid",
+                &[("value", entry)],
+            )
+        };
+        if entry.is_empty()
+            || entry.contains("://")
+            || entry.contains(['/', '\\', '?', '#'])
+            || entry.chars().any(|c| c.is_whitespace() || c.is_control())
+            || entry.contains('@')
+        {
+            return Err(invalid());
+        }
+        let host = if let Some(rest) = entry.strip_prefix('[') {
+            let end = rest.find(']').ok_or_else(invalid)?;
+            let host = &rest[..end];
+            if host.is_empty() {
+                return Err(invalid());
+            }
+            let after = &rest[end + 1..];
+            if !after.is_empty() {
+                let port = after.strip_prefix(':').ok_or_else(invalid)?;
+                validate_port(port).ok_or_else(invalid)?;
+            }
+            host.to_string()
+        } else if entry.matches(':').count() == 1 {
+            let (host, port) = entry.split_once(':').unwrap();
+            if host.is_empty() {
+                return Err(invalid());
+            }
+            validate_port(port).ok_or_else(invalid)?;
+            host.to_string()
+        } else if entry.matches(':').count() > 1 {
+            if entry.parse::<std::net::Ipv6Addr>().is_err() {
+                return Err(invalid());
+            }
+            entry.to_string()
+        } else {
+            entry.to_string()
+        };
+        let host = host.to_ascii_lowercase();
+        if !out.contains(&host) {
+            out.push(host);
+        }
+    }
+    Ok(out)
+}
+
+pub fn validate_http_hosts(raw: &str) -> Result<(), String> {
+    normalize_http_hosts(raw).map(|_| ())
+}
+
+pub fn effective_http_hosts(public_url: &str, raw_hosts: &str) -> String {
+    let mut hosts = normalize_http_hosts(raw_hosts).unwrap_or_else(|_| {
+        raw_hosts
+            .split(',')
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .collect()
+    });
+    if let Some((_, host)) = parse_http_url(public_url) {
+        if !is_loopback_host(&host) && !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    hosts.join(",")
+}
+
+/// Keeps PEM CA bundles as-is and converts a single DER certificate to PEM.
+pub fn ca_bytes_to_pem(bytes: &[u8]) -> Vec<u8> {
+    if contains_bytes(bytes, b"-----BEGIN CERTIFICATE-----") {
+        return bytes.to_vec();
+    }
+    if bytes.first() == Some(&0x30) {
+        return der_cert_to_pem(bytes).into_bytes();
+    }
+    bytes.to_vec()
+}
+
+pub fn validate_ca_cert(path: &Path) -> Result<(), String> {
+    if path.as_os_str().to_string_lossy().trim().is_empty() {
+        return Ok(());
+    }
+    let readable = std::fs::metadata(path).map(|m| m.is_file()).unwrap_or(false)
+        && std::fs::File::open(path).is_ok();
+    if readable {
+        Ok(())
+    } else {
+        Err(i18n::t_fmt(
+            "platform_setup.validate.ca_cert_unreadable",
+            &[("path", &path.display().to_string())],
+        ))
+    }
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+pub fn der_cert_to_pem(der: &[u8]) -> String {
+    let encoded = base64_encode(der);
+    let mut out = String::from("-----BEGIN CERTIFICATE-----\n");
+    for chunk in encoded.as_bytes().chunks(64) {
+        out.push_str(std::str::from_utf8(chunk).unwrap_or(""));
+        out.push('\n');
+    }
+    out.push_str("-----END CERTIFICATE-----\n");
+    out
+}
+
+/// Returns a PEM certificate when the input is DER and needs conversion; already-PEM
+/// input returns `None`. PKCS#12 files are rejected with an actionable message.
+pub fn convert_tls_cert_to_pem(path: &Path) -> Result<Option<String>, String> {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if matches!(ext.as_str(), "p12" | "pfx") {
+        return Err(i18n::t("platform_setup.validate.tls_pkcs12_unsupported").to_string());
+    }
+    let bytes = std::fs::read(path).map_err(|_| {
+        i18n::t_fmt(
+            "platform_setup.validate.tls_cert_unreadable",
+            &[("path", &path.display().to_string())],
+        )
+    })?;
+    if contains_bytes(&bytes, b"-----BEGIN CERTIFICATE-----") {
+        return Ok(None);
+    }
+    if bytes.first() == Some(&0x30) {
+        return Ok(Some(der_cert_to_pem(&bytes)));
+    }
+    Err(i18n::t_fmt(
+        "platform_setup.validate.tls_cert_invalid",
+        &[("path", &path.display().to_string())],
+    ))
+}
+
+pub fn validate_tls_key_file(path: &Path) -> Result<(), String> {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if matches!(ext.as_str(), "p12" | "pfx") {
+        return Err(i18n::t("platform_setup.validate.tls_pkcs12_unsupported").to_string());
+    }
+    let bytes = std::fs::read(path).map_err(|_| {
+        i18n::t_fmt(
+            "platform_setup.validate.tls_key_unreadable",
+            &[("path", &path.display().to_string())],
+        )
+    })?;
+    if contains_bytes(&bytes, b"-----BEGIN ") && contains_bytes(&bytes, b"PRIVATE KEY-----") {
+        Ok(())
+    } else {
+        Err(i18n::t_fmt(
+            "platform_setup.validate.tls_key_not_pem",
+            &[("path", &path.display().to_string())],
+        ))
+    }
+}
+
+pub fn validate_http_tls_pair(cert: &Path, key: &Path) -> Result<(), String> {
+    let cert_set = !cert.as_os_str().to_string_lossy().trim().is_empty();
+    let key_set = !key.as_os_str().to_string_lossy().trim().is_empty();
+    if cert_set != key_set {
+        return Err(i18n::t("platform_setup.validate.tls_pair_required").to_string());
+    }
+    if cert_set {
+        convert_tls_cert_to_pem(cert)?;
+        validate_tls_key_file(key)?;
+    }
+    Ok(())
+}
+
+pub fn validate_iana_timezone(raw: &str) -> Result<(), String> {
+    let name = raw.trim();
+    let valid = !name.is_empty()
+        && name.len() <= 64
+        && name != "Local"
+        && !name.starts_with('/')
+        && !name.ends_with('/')
+        && !name.contains("//")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '+'));
+    if valid {
+        Ok(())
+    } else {
+        Err(i18n::t_fmt(
+            "platform_setup.validate.invalid_timezone",
+            &[("value", name)],
+        ))
+    }
+}
+
+pub fn firewall_rule_name(port: u16, tls: bool) -> String {
+    format!(
+        "SQL Audit Platform portal ({} {port})",
+        if tls { "HTTPS" } else { "HTTP" }
+    )
+}
+
+pub fn firewall_rule_for_bind(http_addr: &str, tls: bool) -> Option<FirewallRule> {
+    let (host, port) = parse_bind_addr(http_addr)?;
+    let port = port?;
+    if is_loopback_host(&host) {
+        return None;
+    }
+    Some(FirewallRule {
+        name: firewall_rule_name(port, tls),
+        port,
+    })
+}
+
+pub fn firewall_add_args(rule: &FirewallRule) -> Vec<String> {
+    vec![
+        "advfirewall".to_string(),
+        "firewall".to_string(),
+        "add".to_string(),
+        "rule".to_string(),
+        format!("name={}", rule.name),
+        "dir=in".to_string(),
+        "action=allow".to_string(),
+        "protocol=TCP".to_string(),
+        format!("localport={}", rule.port),
+        "enable=yes".to_string(),
+    ]
+}
+
+pub fn firewall_delete_args(rule: &FirewallRule) -> Vec<String> {
+    vec![
+        "advfirewall".to_string(),
+        "firewall".to_string(),
+        "delete".to_string(),
+        "rule".to_string(),
+        format!("name={}", rule.name),
+    ]
+}
+
 pub fn install_service_args(cfg: &InstallConfig) -> Vec<String> {
     let mut args = vec![
         "install-service".to_string(),
@@ -353,6 +999,21 @@ pub fn install_service_args(cfg: &InstallConfig) -> Vec<String> {
     if !advertise.is_empty() {
         args.push("--advertise-addr".to_string());
         args.push(advertise.to_string());
+    }
+    let cert = cfg.http_tls_cert.as_os_str().to_string_lossy();
+    if !cert.trim().is_empty() {
+        args.push("--http-tls-cert".to_string());
+        args.push(cfg.http_tls_cert.display().to_string());
+    }
+    let key = cfg.http_tls_key.as_os_str().to_string_lossy();
+    if !key.trim().is_empty() {
+        args.push("--http-tls-key".to_string());
+        args.push(cfg.http_tls_key.display().to_string());
+    }
+    let hosts = cfg.effective_http_hosts();
+    if !hosts.is_empty() {
+        args.push("--http-hosts".to_string());
+        args.push(hosts);
     }
     args
 }
@@ -429,21 +1090,38 @@ pub fn self_delete_command(exe: &Path, dir: &Path) -> String {
     format!("\"ping -n 3 127.0.0.1 >nul & del /f /q \"{exe}\" & rmdir \"{dir}\" 2>nul\"")
 }
 
+#[allow(dead_code)] // kept for callers/tests that only need the plain HTTP mapping
 pub fn console_url(http_addr: &str) -> String {
+    console_url_with_tls(http_addr, false)
+}
+
+pub fn console_url_with_tls(http_addr: &str, tls: bool) -> String {
     let addr = http_addr.trim();
-    if addr.starts_with("http://") || addr.starts_with("https://") {
+    let already_http = addr.starts_with("http://");
+    let already_https = addr.starts_with("https://");
+    if !tls && (already_http || already_https) {
         return addr.to_string();
     }
-    let addr = if let Some(rest) = addr.strip_prefix("0.0.0.0:") {
-        format!("127.0.0.1:{rest}")
-    } else if let Some(rest) = addr.strip_prefix("[::]:") {
-        format!("[::1]:{rest}")
-    } else if addr == "0.0.0.0" {
-        "127.0.0.1".to_string()
+    let without_scheme = if already_http {
+        &addr[7..]
+    } else if already_https {
+        &addr[8..]
     } else {
-        addr.to_string()
+        addr
     };
-    format!("http://{addr}")
+    let mapped = if let Some(rest) = without_scheme.strip_prefix("0.0.0.0:") {
+        format!("127.0.0.1:{rest}")
+    } else if let Some(rest) = without_scheme.strip_prefix("[::]:") {
+        format!("[::1]:{rest}")
+    } else if without_scheme == "0.0.0.0" {
+        "127.0.0.1".to_string()
+    } else if without_scheme == "[::]" {
+        "[::1]".to_string()
+    } else {
+        without_scheme.to_string()
+    };
+    let scheme = if tls || already_https { "https" } else { "http" };
+    format!("{scheme}://{mapped}")
 }
 
 pub fn user_token_dir_in(appdata: &Path) -> PathBuf {
@@ -456,6 +1134,23 @@ pub fn user_token_path_in(appdata: &Path) -> PathBuf {
 
 pub fn user_api_base_path_in(appdata: &Path) -> PathBuf {
     user_token_dir_in(appdata).join(API_BASE_FILE)
+}
+
+pub fn server_conf_path_in(appdata: &Path) -> PathBuf {
+    user_token_dir_in(appdata).join(SERVER_CONF_FILE)
+}
+
+pub fn server_ca_path_in(appdata: &Path) -> PathBuf {
+    user_token_dir_in(appdata).join(SERVER_CA_FILE)
+}
+
+/// Contents of `server.conf`: normalized server URL and optional CA trust filename.
+pub fn server_conf_contents(server_url: &str, with_ca: bool) -> String {
+    let mut out = format!("url={}\n", normalize_server_url(server_url));
+    if with_ca {
+        out.push_str(&format!("ca_cert={SERVER_CA_FILE}\n"));
+    }
+    out
 }
 
 /// Contents of the installer-defined API base file: trimmed URL plus a trailing newline.
@@ -1061,6 +1756,7 @@ mod tests {
             );
             assert_eq!(
                 UninstallConfig {
+                    role: InstallRole::Full,
                     install_dir: PathBuf::new(),
                     data_dir: PathBuf::from(r"C:\D"),
                     keep_data: false,
@@ -1071,6 +1767,7 @@ mod tests {
             );
             assert_eq!(
                 UninstallConfig {
+                    role: InstallRole::Full,
                     install_dir: PathBuf::from(r"C:\I"),
                     data_dir: PathBuf::new(),
                     keep_data: false,
@@ -1080,5 +1777,381 @@ mod tests {
                 "Data directory is required"
             );
         }
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sqlaudit-platform-plan-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn from_args_maps_role_and_portal_and_client_fields() {
+        let mut a = args_with(&[
+            ("SERVER_URL", "https://ctl.example:9443"),
+            ("CA_CERT", r"C:\certs\ca.pem"),
+            ("PUBLIC_URL", "https://portal.example:8443/"),
+            ("HTTP_TLS_CERT", r"C:\certs\http.crt"),
+            ("HTTP_TLS_KEY", r"C:\certs\http.pem"),
+            ("HTTP_HOSTS", "portal.example, extra.example"),
+            ("CLIENT_CA_CERT", r"C:\certs\client-ca.pem"),
+            ("PLATFORM_TIMEZONE", "America/Tegucigalpa"),
+        ]);
+        a.role = Some(InstallRole::Client);
+        let cfg = InstallConfig::from_args(&a);
+        assert_eq!(cfg.role, InstallRole::Client);
+        assert!(cfg.role_explicit);
+        assert_eq!(cfg.server_url, "https://ctl.example:9443");
+        assert_eq!(cfg.ca_cert, PathBuf::from(r"C:\certs\ca.pem"));
+        assert_eq!(cfg.public_url, "https://portal.example:8443/");
+        assert_eq!(cfg.http_tls_cert, PathBuf::from(r"C:\certs\http.crt"));
+        assert_eq!(cfg.http_tls_key, PathBuf::from(r"C:\certs\http.pem"));
+        assert_eq!(cfg.http_tls_hosts, "portal.example, extra.example");
+        assert_eq!(cfg.client_ca_cert, PathBuf::from(r"C:\certs\client-ca.pem"));
+        assert_eq!(cfg.platform_timezone, "America/Tegucigalpa");
+        let alias = args_with(&[("HTTP_TLS_HOSTS", "legacy.example")]);
+        assert_eq!(
+            InstallConfig::from_args(&alias).http_tls_hosts,
+            "legacy.example"
+        );
+    }
+
+    #[test]
+    fn role_parsing_defaults_and_round_trip() {
+        assert_eq!(InstallRole::default(), InstallRole::Full);
+        assert_eq!(InstallRole::parse(" full "), Some(InstallRole::Full));
+        assert_eq!(InstallRole::parse("SERVER"), Some(InstallRole::Server));
+        assert_eq!(InstallRole::parse("client"), Some(InstallRole::Client));
+        assert_eq!(InstallRole::parse("nope"), None);
+        assert_eq!(InstallRole::Full.as_str(), "full");
+        assert_eq!(parse_role_file("server\n"), Some(InstallRole::Server));
+        assert_eq!(parse_role_file("client\n"), Some(InstallRole::Client));
+        assert_eq!(parse_role_file("bogus"), None);
+        assert_eq!(role_file_contents(InstallRole::Client), "client\n");
+        let root = temp_dir("role-file");
+        assert_eq!(read_recorded_role(&root), None);
+        let path = install_role_path_in(&root);
+        std::fs::write(&path, role_file_contents(InstallRole::Server)).unwrap();
+        assert_eq!(read_recorded_role(&root), Some(InstallRole::Server));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn uninstall_scope_branches_by_role() {
+        let full = uninstall_scope(InstallRole::Full);
+        assert!(full.service && full.desktop_shortcuts && full.admin_token && full.api_base);
+        assert!(full.client_config && full.client_ca && full.data_dir && full.appdata);
+        let server = uninstall_scope(InstallRole::Server);
+        assert!(server.service && server.data_dir);
+        assert!(!server.desktop_shortcuts && !server.admin_token && !server.api_base);
+        assert!(!server.client_config && !server.client_ca && !server.appdata);
+        let client = uninstall_scope(InstallRole::Client);
+        assert!(client.desktop_shortcuts && client.api_base && client.appdata);
+        assert!(client.client_config && client.client_ca);
+        assert!(!client.service && !client.admin_token && !client.data_dir);
+    }
+
+    #[test]
+    fn role_resolution_keeps_same_role_and_rejects_transitions() {
+        assert_eq!(
+            resolve_install_role(None, None, false).unwrap(),
+            InstallRole::Full
+        );
+        assert_eq!(
+            resolve_install_role(None, Some(InstallRole::Client), true).unwrap(),
+            InstallRole::Client
+        );
+        assert_eq!(
+            resolve_install_role(Some(InstallRole::Server), None, false).unwrap(),
+            InstallRole::Server
+        );
+        assert_eq!(
+            resolve_install_role(Some(InstallRole::Server), Some(InstallRole::Server), true)
+                .unwrap(),
+            InstallRole::Server
+        );
+        assert_eq!(
+            resolve_install_role(Some(InstallRole::Client), None, true)
+                .map_err(|e| e.contains("full") && e.contains("client")),
+            Err(true)
+        );
+        let err = resolve_install_role(Some(InstallRole::Client), Some(InstallRole::Full), true)
+            .unwrap_err();
+        assert!(err.contains("full") && err.contains("client"), "{err}");
+        let err = resolve_install_role(Some(InstallRole::Server), Some(InstallRole::Client), true)
+            .unwrap_err();
+        assert!(err.contains("client") && err.contains("server"), "{err}");
+    }
+
+    #[test]
+    fn client_validation_allows_loopback_http_and_https_and_rejects_remote_http() {
+        let cfg = InstallConfig {
+            role: InstallRole::Client,
+            http_addr: String::new(),
+            grpc_addr: String::new(),
+            data_dir: PathBuf::new(),
+            server_url: "https://ctl.example:9443".into(),
+            ..InstallConfig::default()
+        };
+        assert_eq!(cfg.validate(), Ok(()));
+        let cfg = InstallConfig {
+            server_url: "http://127.0.0.1:8080".into(),
+            ..cfg.clone()
+        };
+        assert_eq!(cfg.validate(), Ok(()));
+        let cfg = InstallConfig {
+            server_url: "http://localhost:8080".into(),
+            ..cfg.clone()
+        };
+        assert_eq!(cfg.validate(), Ok(()));
+        let cfg = InstallConfig {
+            server_url: "http://[::1]:8080".into(),
+            ..cfg.clone()
+        };
+        assert_eq!(cfg.validate(), Ok(()));
+        let cfg = InstallConfig {
+            server_url: "http://10.0.0.5:8080".into(),
+            ..cfg.clone()
+        };
+        assert!(cfg.validate().is_err());
+        let cfg = InstallConfig {
+            server_url: "ftp://host".into(),
+            ..cfg.clone()
+        };
+        assert!(cfg.validate().is_err());
+        let cfg = InstallConfig {
+            server_url: " ".into(),
+            ..cfg.clone()
+        };
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn client_ca_must_be_a_readable_file_when_provided() {
+        let root = temp_dir("client-ca");
+        let missing = root.join("missing.pem");
+        let cfg = InstallConfig {
+            role: InstallRole::Client,
+            server_url: "https://ctl.example:9443".into(),
+            ca_cert: missing,
+            ..InstallConfig::default()
+        };
+        assert!(cfg.validate().is_err());
+        let ca = root.join("ca.pem");
+        std::fs::write(&ca, b"-----BEGIN CERTIFICATE-----\n").unwrap();
+        let cfg = InstallConfig {
+            ca_cert: ca.clone(),
+            ..cfg
+        };
+        assert_eq!(cfg.validate(), Ok(()));
+        let der_ca = ca_bytes_to_pem(&[0x30, 0x82, 0x01, 0x02]);
+        assert!(String::from_utf8(der_ca)
+            .unwrap()
+            .starts_with("-----BEGIN CERTIFICATE-----"));
+        let pem_ca = b"-----BEGIN CERTIFICATE-----\n";
+        assert_eq!(ca_bytes_to_pem(pem_ca), pem_ca);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tls_args_are_passed_only_when_set_and_public_host_is_added() {
+        let cfg = InstallConfig::default();
+        let args = install_service_args(&cfg);
+        assert!(!args.iter().any(|a| a == "--http-tls-cert"));
+        assert!(!args.iter().any(|a| a == "--http-hosts"));
+
+        let root = temp_dir("tls-args");
+        let cert = root.join("http.crt");
+        let key = root.join("http.key");
+        std::fs::write(&cert, b"-----BEGIN CERTIFICATE-----\n").unwrap();
+        std::fs::write(&key, b"-----BEGIN PRIVATE KEY-----\n").unwrap();
+        let cfg = InstallConfig {
+            http_addr: "0.0.0.0:8443".into(),
+            public_url: "https://portal.example:8443/".into(),
+            http_tls_cert: cert.clone(),
+            http_tls_key: key.clone(),
+            http_tls_hosts: "extra.example".into(),
+            ..InstallConfig::default()
+        };
+        assert_eq!(cfg.validate(), Ok(()));
+        assert_eq!(cfg.portal_url(), "https://portal.example:8443");
+        let args = install_service_args(&cfg);
+        let pos = |flag: &str| args.iter().position(|a| a == flag).unwrap();
+        assert_eq!(args[pos("--http-tls-cert") + 1], cert.display().to_string());
+        assert_eq!(args[pos("--http-tls-key") + 1], key.display().to_string());
+        assert_eq!(args[pos("--http-hosts") + 1], "extra.example,portal.example");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn server_validation_requires_tls_for_non_loopback_and_public_url() {
+        let base = InstallConfig {
+            http_addr: "0.0.0.0:8443".into(),
+            ..InstallConfig::default()
+        };
+        assert!(base.validate().is_err(), "non-loopback plain http refused");
+        let root = temp_dir("server-tls");
+        let cert = root.join("http.crt");
+        let key = root.join("http.key");
+        std::fs::write(&cert, b"-----BEGIN CERTIFICATE-----\n").unwrap();
+        std::fs::write(&key, b"-----BEGIN PRIVATE KEY-----\n").unwrap();
+        let with_tls = InstallConfig {
+            http_tls_cert: cert.clone(),
+            http_tls_key: key.clone(),
+            ..base.clone()
+        };
+        assert!(with_tls.validate().is_err(), "remote needs PUBLIC_URL");
+        let with_public = InstallConfig {
+            public_url: "https://audit.example.com:8443".into(),
+            ..with_tls.clone()
+        };
+        assert_eq!(with_public.validate(), Ok(()));
+        let bad_public = InstallConfig {
+            public_url: "http://audit.example.com:8443".into(),
+            ..with_tls.clone()
+        };
+        assert!(bad_public.validate().is_err());
+        let loopback_public = InstallConfig {
+            public_url: "http://127.0.0.1:8443".into(),
+            ..with_tls.clone()
+        };
+        assert!(loopback_public.validate().is_err());
+        let https_without_tls = InstallConfig {
+            http_addr: "127.0.0.1:8080".into(),
+            public_url: "https://audit.example.com:8443".into(),
+            ..InstallConfig::default()
+        };
+        assert!(https_without_tls.validate().is_err());
+        let one_sided = InstallConfig {
+            http_tls_cert: cert,
+            ..base.clone()
+        };
+        assert!(one_sided.validate().is_err());
+        let bad_hosts = InstallConfig {
+            http_addr: "127.0.0.1:8080".into(),
+            http_tls_hosts: "https://bad.example".into(),
+            ..InstallConfig::default()
+        };
+        assert!(bad_hosts.validate().is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tls_cert_accepts_pem_and_der_and_rejects_pkcs12_and_bad_key() {
+        let root = temp_dir("cert-format");
+        let der = root.join("server.cer");
+        std::fs::write(&der, [0x30, 0x82, 0x01, 0x02, 0x03]).unwrap();
+        let pem = convert_tls_cert_to_pem(&der).unwrap().unwrap();
+        assert!(pem.starts_with("-----BEGIN CERTIFICATE-----\n"));
+        assert!(pem.contains("-----END CERTIFICATE-----\n"));
+        let pem_file = root.join("server.pem");
+        std::fs::write(&pem_file, &pem).unwrap();
+        assert_eq!(convert_tls_cert_to_pem(&pem_file).unwrap(), None);
+        let p12 = root.join("bundle.p12");
+        std::fs::write(&p12, [0x30, 0x82]).unwrap();
+        let err = convert_tls_cert_to_pem(&p12).unwrap_err();
+        assert!(err.contains("PKCS#12"), "{err}");
+        let bad_key = root.join("server.key");
+        std::fs::write(&bad_key, [0x30, 0x82]).unwrap();
+        assert!(validate_tls_key_file(&bad_key).is_err());
+        let key = root.join("good.key");
+        std::fs::write(&key, b"-----BEGIN PRIVATE KEY-----\n").unwrap();
+        assert_eq!(validate_tls_key_file(&key), Ok(()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn client_config_contents_and_paths() {
+        let appdata = Path::new(r"C:\Users\u\AppData\Roaming");
+        assert_eq!(
+            server_conf_path_in(appdata),
+            PathBuf::from(r"C:\Users\u\AppData\Roaming\SQL Audit Platform\server.conf")
+        );
+        assert_eq!(
+            server_ca_path_in(appdata),
+            PathBuf::from(r"C:\Users\u\AppData\Roaming\SQL Audit Platform\server-ca.pem")
+        );
+        assert_eq!(
+            server_conf_contents("https://ctl.example:9443/", false),
+            "url=https://ctl.example:9443\n"
+        );
+        assert_eq!(
+            server_conf_contents(" https://ctl.example:9443 ", true),
+            "url=https://ctl.example:9443\nca_cert=server-ca.pem\n"
+        );
+    }
+
+    #[test]
+    fn firewall_model_opens_non_loopback_ports_only() {
+        assert_eq!(firewall_rule_for_bind("127.0.0.1:8080", false), None);
+        assert_eq!(firewall_rule_for_bind("localhost:8080", false), None);
+        assert_eq!(firewall_rule_for_bind("[::1]:8443", true), None);
+        let rule = firewall_rule_for_bind("0.0.0.0:8443", true).unwrap();
+        assert_eq!(rule.port, 8443);
+        assert!(rule.name.contains("HTTPS") && rule.name.contains("8443"), "{}", rule.name);
+        let args = firewall_add_args(&rule);
+        assert!(args.contains(&"advfirewall".to_string()));
+        assert!(args.contains(&"add".to_string()));
+        assert!(args.contains(&"protocol=TCP".to_string()));
+        assert!(args.contains(&"localport=8443".to_string()));
+        let del = firewall_delete_args(&rule);
+        assert!(del.contains(&"delete".to_string()));
+        assert!(del.contains(&format!("name={}", rule.name)));
+        let rule = firewall_rule_for_bind("[::]:8080", false).unwrap();
+        assert_eq!(rule.port, 8080);
+        assert!(rule.name.contains("HTTP"));
+    }
+
+    #[test]
+    fn timezone_names_are_parsed_and_invalid_names_rejected() {
+        for ok in ["UTC", "America/Tegucigalpa", "Europe/Madrid", "Etc/GMT+5"] {
+            assert_eq!(validate_iana_timezone(ok), Ok(()), "{ok}");
+        }
+        for bad in ["", "Local", "America//Bogota", "/UTC", "not a zone", "A/B;C"] {
+            assert!(validate_iana_timezone(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn console_url_with_tls_maps_wildcard_hosts() {
+        assert_eq!(
+            console_url_with_tls("0.0.0.0:8443", true),
+            "https://127.0.0.1:8443"
+        );
+        assert_eq!(
+            console_url_with_tls("[::]:8443", true),
+            "https://[::1]:8443"
+        );
+        assert_eq!(
+            console_url_with_tls("http://127.0.0.1:8080", true),
+            "https://127.0.0.1:8080"
+        );
+    }
+
+    #[test]
+    fn http_hosts_are_normalized_and_validated() {
+        assert_eq!(
+            normalize_http_hosts("CTL.Example, 10.0.0.5, ctl.example").unwrap(),
+            vec!["ctl.example".to_string(), "10.0.0.5".to_string()]
+        );
+        assert!(normalize_http_hosts("https://bad").is_err());
+        assert!(normalize_http_hosts("host/path").is_err());
+        assert!(normalize_http_hosts("host:99999").is_err());
+        assert!(normalize_http_hosts("bad host").is_err());
+        assert_eq!(
+            effective_http_hosts("https://portal.example:8443", "extra.example"),
+            "extra.example,portal.example"
+        );
+        assert_eq!(
+            effective_http_hosts("http://127.0.0.1:8080", ""),
+            ""
+        );
     }
 }
