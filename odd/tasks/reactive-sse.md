@@ -31,3 +31,5 @@
 
 ## Log
 - L1 User request S1; contract S2-S6 and tasks T1-T4. Supersedes odd/backlog/reactive-push.md for implementation details.
+
+- L2 v0.1.72 published: commits 3a7c46e (web SSE), 5718f5f (desktop SSE), 215d2f2 + 3de4b57 (backend SSE + bundle), 8333bb9/e895d6b/421b061 (notes/bump/docs); CI green on 421b061; tag v0.1.72; Release success 16m34s; gh release v0.1.72 9 assets verified.
