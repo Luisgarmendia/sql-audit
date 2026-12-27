@@ -5,6 +5,7 @@
 mod args;
 mod core;
 mod elevate;
+mod filepicker;
 #[path = "../common/handoff.rs"]
 mod handoff;
 #[path = "../common/log.rs"]
@@ -16,6 +17,7 @@ mod payload;
 mod plan;
 mod quiet;
 mod sys;
+mod timezones;
 #[path = "../../titlebar.rs"]
 mod titlebar;
 mod ui;

@@ -518,7 +518,7 @@ mod tests {
             "HTTP_TLS_CERT=C:\\certs\\http.crt",
             "HTTP_TLS_KEY=C:\\certs\\http.pem",
             "HTTP_TLS_HOSTS=ctl.example,10.0.0.5",
-            "PUBLIC_URL=https://portal.example:8443",
+            "PUBLIC_URL=https://portal.example",
             "HTTP_HOSTS=portal.example",
             "CLIENT_CA_CERT=C:\\certs\\client-ca.pem",
             "PLATFORM_TIMEZONE=America/Tegucigalpa",

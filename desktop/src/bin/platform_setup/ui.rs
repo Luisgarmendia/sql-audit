@@ -5,8 +5,9 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use gpui::{
-    div, prelude::*, px, rgb, size, App, Bounds, Context, Div, FocusHandle, FontWeight,
-    KeyDownEvent, MouseButton, Render, Window, WindowBounds, WindowDecorations, WindowOptions,
+    anchored, deferred, div, point, prelude::*, px, rgb, size, AnchoredPositionMode, AnyView, App,
+    Bounds, Context, Div, FocusHandle, FontWeight, IntoElement, KeyDownEvent, MouseButton, Render,
+    ScrollHandle, SharedString, Window, WindowBounds, WindowDecorations, WindowOptions,
 };
 use gpui_platform::application;
 
@@ -14,8 +15,10 @@ use sql_audit_desktop::i18n;
 
 use crate::args::Args;
 use crate::core::{self, InstallOutcome, Session};
+use crate::filepicker;
 use crate::log;
 use crate::plan::{self, InstallConfig, InstallRole, UninstallConfig};
+use crate::timezones::{self, TimezoneChoice, TimezoneSelector};
 use crate::titlebar;
 
 const BG: u32 = 0x050708;
@@ -134,7 +137,7 @@ enum Step {
     Fatal,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Item {
     RoleFull,
     RoleServer,
@@ -177,7 +180,7 @@ struct Form {
 
 impl Form {
     fn from_config(cfg: &InstallConfig) -> Form {
-        Form {
+        let mut form = Form {
             role: cfg.role,
             role_explicit: cfg.role_explicit,
             http_addr: cfg.http_addr.clone(),
@@ -194,7 +197,20 @@ impl Form {
             http_tls_hosts: cfg.http_tls_hosts.clone(),
             client_ca_cert: cfg.client_ca_cert.display().to_string(),
             platform_timezone: cfg.platform_timezone.clone(),
-        }
+        };
+        form.sync_https_bind();
+        form
+    }
+
+    /// Moves the untouched default HTTP bind to the default HTTPS bind when
+    /// an HTTPS public URL or a TLS path is set; custom binds are kept.
+    fn sync_https_bind(&mut self) {
+        let requested = plan::https_requested(
+            &self.public_url,
+            &self.http_tls_cert,
+            &self.http_tls_key,
+        );
+        self.http_addr = plan::auto_https_bind(&self.http_addr, requested);
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -269,7 +285,6 @@ impl Form {
             Item::TlsKey => Some(&mut self.http_tls_key),
             Item::TlsHosts => Some(&mut self.http_tls_hosts),
             Item::ClientCaCert => Some(&mut self.client_ca_cert),
-            Item::Timezone => Some(&mut self.platform_timezone),
             _ => None,
         }
     }
@@ -340,6 +355,8 @@ struct Wizard {
     uninstall_data_dir: PathBuf,
     delete_data: bool,
     focus: Item,
+    timezone_selector: TimezoneSelector,
+    timezone_scroll: ScrollHandle,
     error: Option<String>,
     lines: Vec<String>,
     running: bool,
@@ -390,6 +407,8 @@ impl Wizard {
                     uninstall_data_dir: PathBuf::new(),
                     delete_data: false,
                     focus: Item::Http,
+                    timezone_selector: TimezoneSelector::new(),
+                    timezone_scroll: ScrollHandle::new(),
                     error,
                     lines: Vec::new(),
                     running: false,
@@ -418,6 +437,8 @@ impl Wizard {
                     uninstall_data_dir: data_dir,
                     delete_data: false,
                     focus: Item::DeleteData,
+                    timezone_selector: TimezoneSelector::new(),
+                    timezone_scroll: ScrollHandle::new(),
                     error: None,
                     lines: Vec::new(),
                     running: false,
@@ -450,6 +471,9 @@ impl Wizard {
     fn next(&mut self, cx: &mut Context<Self>) {
         if !self.can_next() {
             return;
+        }
+        if self.step == Step::Config {
+            self.timezone_selector.close();
         }
         match self.step {
             Step::Welcome => {
@@ -503,6 +527,7 @@ impl Wizard {
         if !self.can_back() || self.running {
             return;
         }
+        self.timezone_selector.close();
         self.step = match self.step {
             Step::Config => Step::Welcome,
             Step::Install => Step::Config,
@@ -727,11 +752,40 @@ impl Wizard {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
+                    this.close_timezone();
                     this.focus = item;
                     set(this);
                     cx.notify();
                 }),
             )
+    }
+
+    fn close_timezone(&mut self) {
+        if self.timezone_selector.is_open() {
+            self.timezone_selector.close();
+        }
+    }
+
+    fn sync_https_after_edit(&mut self) {
+        if matches!(self.focus, Item::PublicUrl | Item::TlsCert | Item::TlsKey) {
+            self.form.sync_https_bind();
+        }
+    }
+
+    fn browse_file(&mut self, item: Item, cx: &mut Context<Self>) {
+        let title = i18n::t("platform_setup.ui.browse_dialog_title").to_string();
+        let current = self.form.text(item);
+        match filepicker::apply_pick(&current, filepicker::pick_file(&title)) {
+            Ok(path) => {
+                if let Some(field) = self.form.text_mut(item) {
+                    *field = path;
+                }
+                self.form.sync_https_bind();
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
+        }
+        cx.notify();
     }
 
     fn choice(&self, label: String, on: bool, focused: bool) -> Div {
@@ -743,6 +797,102 @@ impl Wizard {
             .bg(rgb(if on { SEL_BG } else { BG }))
             .text_color(rgb(if on { TEXT } else { MUTED }))
             .child(label)
+    }
+
+    fn open_timezone(&mut self, cx: &mut Context<Self>) {
+        if !self.timezone_selector.is_open() {
+            self.timezone_selector.open(&self.form.platform_timezone);
+            let highlight = self.timezone_selector.highlight();
+            self.timezone_scroll.scroll_to_item(highlight);
+        }
+        cx.notify();
+    }
+
+    fn toggle_timezone(&mut self, cx: &mut Context<Self>) {
+        if self.timezone_selector.is_open() {
+            self.timezone_selector.close();
+        } else {
+            self.timezone_selector.open(&self.form.platform_timezone);
+            let highlight = self.timezone_selector.highlight();
+            self.timezone_scroll.scroll_to_item(highlight);
+        }
+        cx.notify();
+    }
+
+    fn select_timezone_choice(&mut self, choice: TimezoneChoice, cx: &mut Context<Self>) {
+        timezones::apply_choice(&mut self.form.platform_timezone, choice);
+        self.timezone_selector.close();
+        self.error = None;
+        cx.notify();
+    }
+
+    fn select_timezone_highlight(&mut self, cx: &mut Context<Self>) {
+        if let Some(choice) = self.timezone_selector.select_highlight() {
+            timezones::apply_choice(&mut self.form.platform_timezone, choice);
+            self.error = None;
+        }
+        cx.notify();
+    }
+
+    fn timezone_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let key = event.keystroke.key.as_str();
+        let mods = &event.keystroke.modifiers;
+        let primary = mods.control || mods.platform;
+        if primary || mods.alt {
+            return true;
+        }
+        let reveal = |w: &mut Wizard| {
+            let highlight = w.timezone_selector.highlight();
+            w.timezone_scroll.scroll_to_item(highlight);
+        };
+        match key {
+            "escape" => {
+                self.timezone_selector.close();
+                cx.notify();
+            }
+            "enter" => {
+                if !event.is_held {
+                    self.select_timezone_highlight(cx);
+                }
+            }
+            "tab" => {
+                self.timezone_selector.close();
+                let items = self.form.items();
+                let pos = items.iter().position(|i| *i == self.focus).unwrap_or(0);
+                self.focus = if mods.shift {
+                    items[(pos + items.len() - 1) % items.len()]
+                } else {
+                    items[(pos + 1) % items.len()]
+                };
+                self.error = None;
+                cx.notify();
+            }
+            "down" | "up" => {
+                let delta = if key == "down" { 1 } else { -1 };
+                self.timezone_selector.move_highlight(delta);
+                reveal(self);
+                cx.notify();
+            }
+            "backspace" => {
+                self.timezone_selector.backspace();
+                reveal(self);
+                cx.notify();
+            }
+            "space" => {
+                self.timezone_selector.push_char(' ');
+                reveal(self);
+                cx.notify();
+            }
+            _ => match event.keystroke.key_char.as_deref() {
+                Some(text) if !text.chars().any(char::is_control) => {
+                    self.timezone_selector.push_str(text);
+                    reveal(self);
+                    cx.notify();
+                }
+                _ => return false,
+            },
+        }
+        true
     }
 
     fn activate_toggle(&mut self) {
@@ -767,13 +917,25 @@ impl Wizard {
     fn on_key_down(&mut self, event: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let mods = &event.keystroke.modifiers;
+        if self.step == Step::Config
+            && self.timezone_selector.is_open()
+            && self.timezone_key(event, cx)
+        {
+            return;
+        }
         match key {
             "escape" if self.confirm_close => {
                 self.confirm_close = false;
                 return cx.notify();
             }
             "escape" => return self.cancel(cx),
-            "enter" if !event.is_held => return self.next(cx),
+            "enter" if !event.is_held => {
+                if self.step == Step::Config && self.focus == Item::Timezone {
+                    self.open_timezone(cx);
+                    return;
+                }
+                return self.next(cx);
+            }
             _ => {}
         }
         match self.step {
@@ -787,6 +949,7 @@ impl Wizard {
                         if let Some(field) = self.form.text_mut(self.focus) {
                             field.push_str(&line);
                         }
+                        self.sync_https_after_edit();
                     }
                     cx.notify();
                     return;
@@ -804,6 +967,10 @@ impl Wizard {
                         if let Some(f) = self.form.text_mut(self.focus) {
                             f.pop();
                         }
+                        self.sync_https_after_edit();
+                    }
+                    "space" if self.focus == Item::Timezone => {
+                        self.open_timezone(cx);
                     }
                     "space" if self.form.text_mut(self.focus).is_none() => {
                         self.activate_toggle();
@@ -813,8 +980,13 @@ impl Wizard {
                             if let Some(f) = self.form.text_mut(self.focus) {
                                 f.push_str(t);
                             } else if t == " " {
-                                self.activate_toggle();
+                                if self.focus == Item::Timezone {
+                                    self.open_timezone(cx);
+                                } else {
+                                    self.activate_toggle();
+                                }
                             }
+                            self.sync_https_after_edit();
                         }
                         _ => return,
                     },
@@ -865,12 +1037,12 @@ impl Wizard {
     fn text_field(&self, label: &'static str, item: Item, cx: &mut Context<Self>) -> Div {
         let focused = self.focus == item;
         let value = self.form.text(item);
-        div()
+        let mut row = div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(8.0))
-            .child(div().w(px(130.0)).text_color(rgb(MUTED)).child(label))
+            .child(self.field_label(label, item))
             .child(
                 div()
                     .flex_1()
@@ -884,11 +1056,230 @@ impl Wizard {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
+                            this.close_timezone();
                             this.focus = item;
                             cx.notify();
                         }),
                     ),
+            );
+        if is_file_item(item) {
+            row = row.child(self.browse_button(item, cx));
+        }
+        row
+    }
+
+    fn field_label(&self, label: &'static str, item: Item) -> Div {
+        let mut cell = div()
+            .w(px(130.0))
+            .flex()
+            .flex_none()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .text_color(rgb(MUTED))
+            .child(div().flex_1().min_w_0().child(label));
+        if let Some(key) = info_key(item) {
+            cell = cell.child(
+                div()
+                    .id(SharedString::from(format!("info-{item:?}")))
+                    .flex_none()
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_1()
+                    .border_color(rgb(LINE2))
+                    .rounded_sm()
+                    .text_size(px(9.0))
+                    .text_color(rgb(FAINT))
+                    .cursor_pointer()
+                    .tooltip(info_tooltip(i18n::t(key).to_string()))
+                    .child("i"),
+            );
+        }
+        cell
+    }
+
+    fn browse_button(&self, item: Item, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex_none()
+            .px(px(10.0))
+            .py(px(3.0))
+            .border_1()
+            .border_color(rgb(LINE2))
+            .text_color(rgb(TEXT))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(BG3)))
+            .child(i18n::t("platform_setup.ui.browse"))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.close_timezone();
+                    this.focus = item;
+                    this.browse_file(item, cx);
+                }),
             )
+    }
+
+    fn timezone_field(&self, cx: &mut Context<Self>) -> Div {
+        let focused = self.focus == Item::Timezone;
+        let open = self.timezone_selector.is_open();
+        let current = self.form.platform_timezone.trim().to_string();
+        let display = if current.is_empty() {
+            i18n::t("platform_setup.ui.timezone_keep_current").to_string()
+        } else {
+            current.clone()
+        };
+        let control = div()
+            .id("platform-timezone-control")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .w_full()
+            .px(px(8.0))
+            .py(px(3.0))
+            .border_1()
+            .border_color(rgb(if open || focused { ACCENT } else { LINE2 }))
+            .bg(rgb(if open || focused { SEL_BG } else { BG }))
+            .text_color(rgb(if current.is_empty() && !open { MUTED } else { TEXT }))
+            .cursor_pointer()
+            .child(div().flex_1().min_w_0().truncate().child(display))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(rgb(if open { ACCENT } else { FAINT }))
+                    .child("▾"),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.focus = Item::Timezone;
+                    this.toggle_timezone(cx);
+                }),
+            );
+        let mut wrapper = div().relative().flex_1().min_w_0().child(control);
+        if open {
+            wrapper = wrapper.child(deferred(
+                anchored()
+                    .position_mode(AnchoredPositionMode::Local)
+                    .position(point(px(0.0), px(26.0)))
+                    .snap_to_window_with_margin(px(4.0))
+                    .child(self.timezone_panel(cx)),
+            ));
+        }
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(self.field_label(i18n::t("platform_setup.ui.platform_timezone"), Item::Timezone))
+            .child(wrapper)
+    }
+
+    fn timezone_panel(&self, cx: &mut Context<Self>) -> Div {
+        let query = self.timezone_selector.query().to_string();
+        let search = if query.is_empty() {
+            i18n::t("platform_setup.ui.timezone_filter_placeholder").to_string()
+        } else {
+            format!("{query}▏")
+        };
+        let current = self.form.platform_timezone.trim().to_string();
+        let highlight = self.timezone_selector.highlight();
+        let choices = self.timezone_selector.choices();
+        let mut list = div()
+            .id("timezone-options")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .max_h(px(220.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.timezone_scroll);
+        if choices.is_empty() {
+            list = list.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .text_color(rgb(MUTED))
+                    .child(i18n::t("platform_setup.ui.timezone_no_matches").to_string()),
+            );
+        }
+        for (index, choice) in choices.into_iter().enumerate() {
+            let selected = match &choice {
+                TimezoneChoice::KeepCurrent => current.is_empty(),
+                TimezoneChoice::Zone(zone) => current == *zone,
+            };
+            let label = match &choice {
+                TimezoneChoice::KeepCurrent => {
+                    i18n::t("platform_setup.ui.timezone_keep_current").to_string()
+                }
+                TimezoneChoice::Zone(zone) => (*zone).to_string(),
+            };
+            let choice_for_click = choice;
+            let mut row = div()
+                .id(SharedString::from(format!("timezone-option-{index}")))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .px(px(8.0))
+                .py(px(4.0))
+                .cursor_pointer()
+                .text_color(rgb(if selected { TEXT } else { MUTED }))
+                .child(div().flex_1().min_w_0().truncate().child(label));
+            if selected {
+                row = row.child(
+                    div()
+                        .flex_none()
+                        .text_color(rgb(ACCENT))
+                        .child("✓"),
+                );
+            }
+            row = if index == highlight {
+                row.bg(rgb(SEL_BG))
+                    .border_l_2()
+                    .border_color(rgb(ACCENT))
+            } else if selected {
+                row.bg(rgb(BG3))
+            } else {
+                row.hover(|style| style.bg(rgb(BG3)))
+            };
+            list = list.child(row.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.focus = Item::Timezone;
+                    this.select_timezone_choice(choice_for_click.clone(), cx);
+                }),
+            ));
+        }
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .w(px(340.0))
+            .max_h(px(260.0))
+            .border_1()
+            .border_color(rgb(LINE2))
+            .bg(rgb(BG2))
+            .occlude();
+        panel = panel.child(
+            div()
+                .flex_none()
+                .px(px(8.0))
+                .py(px(4.0))
+                .border_b_1()
+                .border_color(rgb(LINE))
+                .bg(rgb(BG3))
+                .text_color(rgb(if query.is_empty() { FAINT } else { TEXT }))
+                .child(search),
+        );
+        panel.child(list)
     }
 
     fn row(&self, label: &'static str, content: Div) -> Div {
@@ -1072,11 +1463,12 @@ impl Wizard {
                         Item::ClientCaCert,
                         cx,
                     ))
-                    .child(self.text_field(
-                        i18n::t("platform_setup.ui.platform_timezone"),
-                        Item::Timezone,
-                        cx,
-                    ));
+                    .child(self.timezone_field(cx))
+                    .child(
+                        div()
+                            .text_color(rgb(FAINT))
+                            .child(i18n::t("platform_setup.ui.platform_timezone_hint")),
+                    );
                 if f.role == InstallRole::Full {
                     col = col.child(self.row(
                         i18n::t("platform_setup.ui.console"),
@@ -1332,6 +1724,57 @@ impl Wizard {
         };
         col = col.child(kv(i18n::t("platform_setup.ui.data_dir"), data_value));
         col.child(self.log_row(cx))
+    }
+}
+
+struct InfoTip(SharedString);
+
+impl Render for InfoTip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(420.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .bg(rgb(BG3))
+            .border_1()
+            .border_color(rgb(LINE2))
+            .text_color(rgb(TEXT))
+            .font_family(MONO)
+            .text_size(px(11.0))
+            .child(self.0.clone())
+    }
+}
+
+fn info_tooltip(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |_, cx| {
+        let text = SharedString::from(text.clone());
+        cx.new(|_| InfoTip(text)).into()
+    }
+}
+
+fn is_file_item(item: Item) -> bool {
+    matches!(
+        item,
+        Item::CaCert | Item::TlsCert | Item::TlsKey | Item::ClientCaCert
+    )
+}
+
+fn info_key(item: Item) -> Option<&'static str> {
+    match item {
+        Item::ServerUrl => Some("platform_setup.ui.server_url_info"),
+        Item::CaCert => Some("platform_setup.ui.ca_cert_info"),
+        Item::Http => Some("platform_setup.ui.http_address_info"),
+        Item::Grpc => Some("platform_setup.ui.grpc_address_info"),
+        Item::InstallDir => Some("platform_setup.ui.install_dir_info"),
+        Item::DataDir => Some("platform_setup.ui.data_dir_info"),
+        Item::Advertise => Some("platform_setup.ui.advertise_info"),
+        Item::PublicUrl => Some("platform_setup.ui.public_url_info"),
+        Item::TlsCert => Some("platform_setup.ui.tls_cert_info"),
+        Item::TlsKey => Some("platform_setup.ui.tls_key_info"),
+        Item::TlsHosts => Some("platform_setup.ui.tls_hosts_info"),
+        Item::ClientCaCert => Some("platform_setup.ui.client_ca_cert_info"),
+        Item::Timezone => Some("platform_setup.ui.timezone_info"),
+        _ => None,
     }
 }
 
@@ -1619,6 +2062,110 @@ mod tests {
         let mut form = Form::from_config(&InstallConfig::default());
         form.http_tls_cert = "http.crt".into();
         assert!(form.validate().is_err());
+    }
+
+    #[test]
+    fn form_timezone_is_selected_not_typed_and_validates_empty_or_zone() {
+        let _locale = crate::test_locale(Lang::En);
+        let mut form = Form::from_config(&InstallConfig::default());
+        assert!(
+            form.text_mut(Item::Timezone).is_none(),
+            "timezone must not be free-text editable"
+        );
+        assert_eq!(form.text(Item::Timezone), "");
+        assert_eq!(form.validate(), Ok(()));
+        assert_eq!(form.apply().platform_timezone, "");
+        form.platform_timezone = "America/Tegucigalpa".into();
+        assert_eq!(form.validate(), Ok(()));
+        assert_eq!(form.apply().platform_timezone, "America/Tegucigalpa");
+        form.platform_timezone = "Not A Zone".into();
+        assert!(form.validate().is_err());
+    }
+
+    #[test]
+    fn form_auto_switches_default_http_bind_to_443_without_overwriting_custom() {
+        let mut form = Form::from_config(&InstallConfig::default());
+        assert_eq!(form.http_addr, "127.0.0.1:8080");
+        form.public_url = "https://audit.example.com".into();
+        form.sync_https_bind();
+        assert_eq!(form.http_addr, "0.0.0.0:443");
+
+        let mut custom = Form::from_config(&InstallConfig::default());
+        custom.http_addr = "127.0.0.1:9090".into();
+        custom.http_tls_cert = "cert.pem".into();
+        custom.sync_https_bind();
+        assert_eq!(custom.http_addr, "127.0.0.1:9090");
+
+        let mut custom_port = Form::from_config(&InstallConfig::default());
+        custom_port.http_addr = "0.0.0.0:8443".into();
+        custom_port.http_tls_cert = "cert.pem".into();
+        custom_port.sync_https_bind();
+        assert_eq!(custom_port.http_addr, "0.0.0.0:8443");
+
+        let cfg = InstallConfig {
+            public_url: "https://audit.example.com".into(),
+            ..Default::default()
+        };
+        assert_eq!(Form::from_config(&cfg).http_addr, "0.0.0.0:443");
+        let cfg = InstallConfig {
+            http_addr: "0.0.0.0:8443".into(),
+            public_url: "https://audit.example.com".into(),
+            ..Default::default()
+        };
+        assert_eq!(Form::from_config(&cfg).http_addr, "0.0.0.0:8443");
+    }
+
+    #[test]
+    fn file_fields_offer_browse_and_editable_fields_have_info_help() {
+        let _locale = crate::test_locale(Lang::En);
+        let mut form = Form::from_config(&InstallConfig::default());
+        for item in [Item::CaCert, Item::TlsCert, Item::TlsKey, Item::ClientCaCert] {
+            assert!(is_file_item(item), "{item:?} must offer Browse");
+            assert!(form.text_mut(item).is_some(), "{item:?} stays typeable");
+        }
+        form.text_mut(Item::TlsCert)
+            .unwrap()
+            .push_str("C:\\certs\\http.crt");
+        assert_eq!(form.http_tls_cert, "C:\\certs\\http.crt");
+        for item in [
+            Item::ServerUrl,
+            Item::Http,
+            Item::Grpc,
+            Item::InstallDir,
+            Item::DataDir,
+            Item::Advertise,
+            Item::PublicUrl,
+            Item::TlsHosts,
+            Item::Timezone,
+            Item::RoleFull,
+        ] {
+            assert!(!is_file_item(item), "{item:?} is not a file field");
+        }
+        let info_items = [
+            Item::ServerUrl,
+            Item::CaCert,
+            Item::Http,
+            Item::Grpc,
+            Item::InstallDir,
+            Item::DataDir,
+            Item::Advertise,
+            Item::PublicUrl,
+            Item::TlsCert,
+            Item::TlsKey,
+            Item::TlsHosts,
+            Item::ClientCaCert,
+            Item::Timezone,
+        ];
+        for item in info_items {
+            let key = info_key(item).expect("editable field has info key");
+            assert!(!i18n::t(key).trim().is_empty(), "{key} EN empty");
+        }
+        crate::apply_language(Lang::Es);
+        for item in info_items {
+            let key = info_key(item).expect("editable field has info key");
+            assert!(!i18n::t(key).trim().is_empty(), "{key} ES empty");
+        }
+        assert!(info_key(Item::RoleFull).is_none());
     }
 
     #[test]

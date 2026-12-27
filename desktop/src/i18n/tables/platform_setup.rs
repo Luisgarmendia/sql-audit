@@ -1184,11 +1184,92 @@ pub static ES: &[(&str, &str)] = &[
     ),
     (
         "platform_setup.ui.platform_timezone",
-        "Zona horaria (IANA, opcional)",
+        "Zona horaria",
+    ),
+    (
+        "platform_setup.ui.platform_timezone_hint",
+        "Elija una zona de la lista; «Mantener la actual» conserva la configuración existente.",
+    ),
+    (
+        "platform_setup.ui.timezone_keep_current",
+        "Mantener la actual",
+    ),
+    (
+        "platform_setup.ui.timezone_filter_placeholder",
+        "Filtrar zonas horarias…",
+    ),
+    (
+        "platform_setup.ui.timezone_no_matches",
+        "Sin coincidencias",
+    ),
+    ("platform_setup.ui.browse", "Examinar…"),
+    (
+        "platform_setup.ui.browse_dialog_title",
+        "Seleccionar archivo",
+    ),
+    (
+        "platform_setup.ui.browse_failed",
+        "No se pudo abrir el selector de archivos: {error}",
+    ),
+    (
+        "platform_setup.ui.browse_unavailable",
+        "El selector de archivos solo está disponible en Windows",
+    ),
+    (
+        "platform_setup.ui.server_url_info",
+        "URL del servidor de SQL Audit, por ejemplo https://servidor (puerto 443 implícito) o http://127.0.0.1:8080 para un servidor local.",
+    ),
+    (
+        "platform_setup.ui.ca_cert_info",
+        "Archivo PEM de la CA del servidor que se copia al perfil del usuario como server-ca.pem; déjelo vacío si el servidor usa una CA pública.",
+    ),
+    (
+        "platform_setup.ui.http_address_info",
+        "Dirección y puerto donde la consola escucha HTTP/HTTPS, por ejemplo 127.0.0.1:8080 o 0.0.0.0:443.",
+    ),
+    (
+        "platform_setup.ui.grpc_address_info",
+        "Dirección y puerto del servicio gRPC para agentes, por ejemplo 0.0.0.0:9443.",
+    ),
+    (
+        "platform_setup.ui.install_dir_info",
+        "Carpeta donde se instalan los binarios de la plataforma.",
+    ),
+    (
+        "platform_setup.ui.data_dir_info",
+        "Carpeta de datos de la plataforma: base de datos, CA, certificados y claves.",
+    ),
+    (
+        "platform_setup.ui.advertise_info",
+        "Dirección que los agentes usan para conectarse al control plane; si queda vacía se deriva de la dirección gRPC.",
+    ),
+    (
+        "platform_setup.ui.public_url_info",
+        "URL externa completa del portal, por ejemplo https://sql-audit.empresa.com (puerto 443 implícito). Obligatoria para acceso por red.",
+    ),
+    (
+        "platform_setup.ui.tls_cert_info",
+        "Certificado TLS del servidor en PEM (cadena completa) o DER .cer/.crt; debe ir junto con la clave.",
+    ),
+    (
+        "platform_setup.ui.tls_key_info",
+        "Clave privada TLS del servidor en formato PEM.",
+    ),
+    (
+        "platform_setup.ui.tls_hosts_info",
+        "Nombres de host o IPs permitidos en el certificado HTTP/HTTPS, separados por comas (opcional).",
+    ),
+    (
+        "platform_setup.ui.client_ca_cert_info",
+        "Bundle PEM de CA de confianza para que los clientes verifiquen el servidor (opcional con CA pública).",
+    ),
+    (
+        "platform_setup.ui.timezone_info",
+        "Zona horaria IANA de la plataforma; seleccione una de la lista o «Mantener la actual» para no cambiar la configuración existente.",
     ),
     (
         "platform_setup.ui.server_url_hint",
-        "https://servidor:8443 (o http://127.0.0.1:8080 para un servidor local)",
+        "https://servidor (puerto 443 implícito) o http://127.0.0.1:8080 para un servidor local",
     ),
     (
         "platform_setup.ui.ca_cert_hint",
@@ -1212,7 +1293,7 @@ pub static ES: &[(&str, &str)] = &[
     ),
     (
         "platform_setup.ui.public_url_hint",
-        "URL pública del portal, por ejemplo https://sql-audit.empresa.com:8443. Obligatoria para acceso por red.",
+        "URL pública del portal, por ejemplo https://sql-audit.empresa.com (puerto 443 implícito). Obligatoria para acceso por red.",
     ),
     (
         "platform_setup.ui.server_url_required",
@@ -2438,11 +2519,92 @@ pub static EN: &[(&str, &str)] = &[
     ),
     (
         "platform_setup.ui.platform_timezone",
-        "Time zone (IANA, optional)",
+        "Platform time zone",
+    ),
+    (
+        "platform_setup.ui.platform_timezone_hint",
+        "Pick a zone from the list; \"Keep current\" preserves the existing setting.",
+    ),
+    (
+        "platform_setup.ui.timezone_keep_current",
+        "Keep current",
+    ),
+    (
+        "platform_setup.ui.timezone_filter_placeholder",
+        "Filter time zones…",
+    ),
+    (
+        "platform_setup.ui.timezone_no_matches",
+        "No matches",
+    ),
+    ("platform_setup.ui.browse", "Browse…"),
+    (
+        "platform_setup.ui.browse_dialog_title",
+        "Select file",
+    ),
+    (
+        "platform_setup.ui.browse_failed",
+        "Could not open the file picker: {error}",
+    ),
+    (
+        "platform_setup.ui.browse_unavailable",
+        "File picker is only available on Windows",
+    ),
+    (
+        "platform_setup.ui.server_url_info",
+        "SQL Audit server URL, for example https://server (port 443 implied) or http://127.0.0.1:8080 for a local server.",
+    ),
+    (
+        "platform_setup.ui.ca_cert_info",
+        "PEM file of the server CA copied to the user profile as server-ca.pem; leave empty when the server uses a public CA.",
+    ),
+    (
+        "platform_setup.ui.http_address_info",
+        "Address and port the console listens on for HTTP/HTTPS, for example 127.0.0.1:8080 or 0.0.0.0:443.",
+    ),
+    (
+        "platform_setup.ui.grpc_address_info",
+        "Address and port of the gRPC service for agents, for example 0.0.0.0:9443.",
+    ),
+    (
+        "platform_setup.ui.install_dir_info",
+        "Folder where the platform binaries are installed.",
+    ),
+    (
+        "platform_setup.ui.data_dir_info",
+        "Platform data folder: database, CA, certificates and keys.",
+    ),
+    (
+        "platform_setup.ui.advertise_info",
+        "Address agents use to reach the control plane; when empty it is derived from the gRPC address.",
+    ),
+    (
+        "platform_setup.ui.public_url_info",
+        "Full external URL of the portal, for example https://sql-audit.example.com (port 443 implied). Required for network access.",
+    ),
+    (
+        "platform_setup.ui.tls_cert_info",
+        "Server TLS certificate as PEM (full chain) or DER .cer/.crt; must be provided with the key.",
+    ),
+    (
+        "platform_setup.ui.tls_key_info",
+        "Server TLS private key in PEM format.",
+    ),
+    (
+        "platform_setup.ui.tls_hosts_info",
+        "Allowed Host names or IPs for the HTTP/HTTPS certificate, comma-separated (optional).",
+    ),
+    (
+        "platform_setup.ui.client_ca_cert_info",
+        "PEM trust CA bundle clients use to verify the server (optional with a public CA).",
+    ),
+    (
+        "platform_setup.ui.timezone_info",
+        "Platform IANA time zone; pick one from the list or \"Keep current\" to preserve the existing setting.",
     ),
     (
         "platform_setup.ui.server_url_hint",
-        "https://server:8443 (or http://127.0.0.1:8080 for a local server)",
+        "https://server (port 443 implied) or http://127.0.0.1:8080 for a local server",
     ),
     (
         "platform_setup.ui.ca_cert_hint",
@@ -2466,7 +2628,7 @@ pub static EN: &[(&str, &str)] = &[
     ),
     (
         "platform_setup.ui.public_url_hint",
-        "Public portal URL, for example https://sql-audit.example.com:8443. Required for network access.",
+        "Public portal URL, for example https://sql-audit.example.com (port 443 implied). Required for network access.",
     ),
     (
         "platform_setup.ui.server_url_required",

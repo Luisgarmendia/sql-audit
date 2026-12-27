@@ -13,6 +13,7 @@ pub const LEGACY_INSTALL_DIR: &str = r"C:\Program Files\SQL Audit Platform";
 pub const LEGACY_DATA_DIR: &str = r"C:\ProgramData\SQL Audit Platform";
 pub const DB_FILE_NAME: &str = "sqlaudit.db";
 pub const DEFAULT_HTTP_ADDR: &str = "127.0.0.1:8080";
+pub const DEFAULT_HTTPS_ADDR: &str = "0.0.0.0:443";
 pub const DEFAULT_GRPC_ADDR: &str = "0.0.0.0:9443";
 pub const DISPLAY_NAME: &str = "SQL Audit Platform";
 pub const PUBLISHER: &str = "SQL Audit";
@@ -916,6 +917,23 @@ pub fn validate_http_tls_pair(cert: &Path, key: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// True when the wizard fields ask for HTTPS (an https PUBLIC_URL or any TLS path).
+pub fn https_requested(public_url: &str, tls_cert: &str, tls_key: &str) -> bool {
+    public_url.trim().to_ascii_lowercase().starts_with("https://")
+        || !tls_cert.trim().is_empty()
+        || !tls_key.trim().is_empty()
+}
+
+/// Switches the untouched default HTTP bind to the default HTTPS bind (0.0.0.0:443).
+/// A user-edited custom bind is never overwritten.
+pub fn auto_https_bind(http_addr: &str, https_requested: bool) -> String {
+    if https_requested && http_addr.trim() == DEFAULT_HTTP_ADDR {
+        DEFAULT_HTTPS_ADDR.to_string()
+    } else {
+        http_addr.to_string()
+    }
+}
+
 pub fn validate_iana_timezone(raw: &str) -> Result<(), String> {
     let name = raw.trim();
     let valid = !name.is_empty()
@@ -1797,7 +1815,7 @@ mod tests {
         let mut a = args_with(&[
             ("SERVER_URL", "https://ctl.example:9443"),
             ("CA_CERT", r"C:\certs\ca.pem"),
-            ("PUBLIC_URL", "https://portal.example:8443/"),
+            ("PUBLIC_URL", "https://portal.example/"),
             ("HTTP_TLS_CERT", r"C:\certs\http.crt"),
             ("HTTP_TLS_KEY", r"C:\certs\http.pem"),
             ("HTTP_HOSTS", "portal.example, extra.example"),
@@ -1810,7 +1828,7 @@ mod tests {
         assert!(cfg.role_explicit);
         assert_eq!(cfg.server_url, "https://ctl.example:9443");
         assert_eq!(cfg.ca_cert, PathBuf::from(r"C:\certs\ca.pem"));
-        assert_eq!(cfg.public_url, "https://portal.example:8443/");
+        assert_eq!(cfg.public_url, "https://portal.example/");
         assert_eq!(cfg.http_tls_cert, PathBuf::from(r"C:\certs\http.crt"));
         assert_eq!(cfg.http_tls_key, PathBuf::from(r"C:\certs\http.pem"));
         assert_eq!(cfg.http_tls_hosts, "portal.example, extra.example");
@@ -1973,15 +1991,15 @@ mod tests {
         std::fs::write(&cert, b"-----BEGIN CERTIFICATE-----\n").unwrap();
         std::fs::write(&key, b"-----BEGIN PRIVATE KEY-----\n").unwrap();
         let cfg = InstallConfig {
-            http_addr: "0.0.0.0:8443".into(),
-            public_url: "https://portal.example:8443/".into(),
+            http_addr: "0.0.0.0:443".into(),
+            public_url: "https://portal.example/".into(),
             http_tls_cert: cert.clone(),
             http_tls_key: key.clone(),
             http_tls_hosts: "extra.example".into(),
             ..InstallConfig::default()
         };
         assert_eq!(cfg.validate(), Ok(()));
-        assert_eq!(cfg.portal_url(), "https://portal.example:8443");
+        assert_eq!(cfg.portal_url(), "https://portal.example");
         let args = install_service_args(&cfg);
         let pos = |flag: &str| args.iter().position(|a| a == flag).unwrap();
         assert_eq!(args[pos("--http-tls-cert") + 1], cert.display().to_string());
@@ -1993,7 +2011,7 @@ mod tests {
     #[test]
     fn server_validation_requires_tls_for_non_loopback_and_public_url() {
         let base = InstallConfig {
-            http_addr: "0.0.0.0:8443".into(),
+            http_addr: "0.0.0.0:443".into(),
             ..InstallConfig::default()
         };
         assert!(base.validate().is_err(), "non-loopback plain http refused");
@@ -2009,23 +2027,23 @@ mod tests {
         };
         assert!(with_tls.validate().is_err(), "remote needs PUBLIC_URL");
         let with_public = InstallConfig {
-            public_url: "https://audit.example.com:8443".into(),
+            public_url: "https://audit.example.com".into(),
             ..with_tls.clone()
         };
         assert_eq!(with_public.validate(), Ok(()));
         let bad_public = InstallConfig {
-            public_url: "http://audit.example.com:8443".into(),
+            public_url: "http://audit.example.com".into(),
             ..with_tls.clone()
         };
         assert!(bad_public.validate().is_err());
         let loopback_public = InstallConfig {
-            public_url: "http://127.0.0.1:8443".into(),
+            public_url: "http://127.0.0.1:8080".into(),
             ..with_tls.clone()
         };
         assert!(loopback_public.validate().is_err());
         let https_without_tls = InstallConfig {
             http_addr: "127.0.0.1:8080".into(),
-            public_url: "https://audit.example.com:8443".into(),
+            public_url: "https://audit.example.com".into(),
             ..InstallConfig::default()
         };
         assert!(https_without_tls.validate().is_err());
@@ -2092,21 +2110,39 @@ mod tests {
     fn firewall_model_opens_non_loopback_ports_only() {
         assert_eq!(firewall_rule_for_bind("127.0.0.1:8080", false), None);
         assert_eq!(firewall_rule_for_bind("localhost:8080", false), None);
-        assert_eq!(firewall_rule_for_bind("[::1]:8443", true), None);
-        let rule = firewall_rule_for_bind("0.0.0.0:8443", true).unwrap();
-        assert_eq!(rule.port, 8443);
-        assert!(rule.name.contains("HTTPS") && rule.name.contains("8443"), "{}", rule.name);
+        assert_eq!(firewall_rule_for_bind("[::1]:443", true), None);
+        let rule = firewall_rule_for_bind("0.0.0.0:443", true).unwrap();
+        assert_eq!(rule.port, 443);
+        assert!(rule.name.contains("HTTPS") && rule.name.contains("443"), "{}", rule.name);
         let args = firewall_add_args(&rule);
         assert!(args.contains(&"advfirewall".to_string()));
         assert!(args.contains(&"add".to_string()));
         assert!(args.contains(&"protocol=TCP".to_string()));
-        assert!(args.contains(&"localport=8443".to_string()));
+        assert!(args.contains(&"localport=443".to_string()));
         let del = firewall_delete_args(&rule);
         assert!(del.contains(&"delete".to_string()));
         assert!(del.contains(&format!("name={}", rule.name)));
+        let custom = firewall_rule_for_bind("0.0.0.0:8443", true).unwrap();
+        assert_eq!(custom.port, 8443);
+        assert!(custom.name.contains("8443"));
         let rule = firewall_rule_for_bind("[::]:8080", false).unwrap();
         assert_eq!(rule.port, 8080);
         assert!(rule.name.contains("HTTP"));
+    }
+
+    #[test]
+    fn https_auto_bind_uses_443_only_for_auto_http_addr() {
+        assert_eq!(DEFAULT_HTTPS_ADDR, "0.0.0.0:443");
+        assert_eq!(auto_https_bind(DEFAULT_HTTP_ADDR, true), "0.0.0.0:443");
+        assert_eq!(auto_https_bind(DEFAULT_HTTP_ADDR, false), DEFAULT_HTTP_ADDR);
+        assert_eq!(auto_https_bind("0.0.0.0:8443", true), "0.0.0.0:8443");
+        assert_eq!(auto_https_bind("127.0.0.1:9090", true), "127.0.0.1:9090");
+        assert_eq!(auto_https_bind("0.0.0.0:443", true), "0.0.0.0:443");
+        assert!(https_requested("https://portal.example", "", ""));
+        assert!(https_requested("", "cert.pem", ""));
+        assert!(https_requested("", "", "key.pem"));
+        assert!(!https_requested("http://127.0.0.1:8080", "", ""));
+        assert!(!https_requested("", "", ""));
     }
 
     #[test]
@@ -2122,12 +2158,16 @@ mod tests {
     #[test]
     fn console_url_with_tls_maps_wildcard_hosts() {
         assert_eq!(
-            console_url_with_tls("0.0.0.0:8443", true),
-            "https://127.0.0.1:8443"
+            console_url_with_tls("0.0.0.0:443", true),
+            "https://127.0.0.1:443"
         );
         assert_eq!(
-            console_url_with_tls("[::]:8443", true),
-            "https://[::1]:8443"
+            console_url_with_tls("[::]:443", true),
+            "https://[::1]:443"
+        );
+        assert_eq!(
+            console_url_with_tls("0.0.0.0:8443", true),
+            "https://127.0.0.1:8443"
         );
         assert_eq!(
             console_url_with_tls("http://127.0.0.1:8080", true),
@@ -2146,7 +2186,7 @@ mod tests {
         assert!(normalize_http_hosts("host:99999").is_err());
         assert!(normalize_http_hosts("bad host").is_err());
         assert_eq!(
-            effective_http_hosts("https://portal.example:8443", "extra.example"),
+            effective_http_hosts("https://portal.example", "extra.example"),
             "extra.example,portal.example"
         );
         assert_eq!(
