@@ -3,6 +3,65 @@
 Cambios que notan quienes usan el producto, versión por versión. Cada versión
 agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
+## [0.1.72] - 2026-12-27
+
+### Antes de actualizar
+
+- Haga una copia de seguridad antes de actualizar.
+- Actualice el servidor y las dos consolas (web y escritorio) juntos: las consolas
+  nuevas usan el canal en tiempo real y el servidor nuevo publica los avisos que
+  consumen; la actualización no requiere migración de la base de datos.
+- El canal en tiempo real usa la misma conexión HTTPS o de loopback que el resto del
+  API, con los tokens y sesiones existentes sin cambios.
+- Si publica el API detrás de un proxy inverso, desactive el almacenamiento en búfer
+  de respuestas para que los eventos lleguen al instante; el servidor envía
+  `X-Accel-Buffering: no` y un latido cada 20 segundos.
+
+### Novedades
+
+- El servidor expone un canal en tiempo real `GET /api/stream` (SSE) con eventos de
+  auditoría, incidentes, estado de agentes, copias de seguridad, informes, archivo,
+  integridad, ajustes y seguridad: `audit.events`, `incident.opened`,
+  `incident.updated`, `incident.acknowledged`, `incident.closed`, `agent.status`,
+  `backup.started`, `backup.finished`, `backup.failed`, `report.generated`,
+  `archive.updated`, `integrity.seal_created`, `integrity.seal_failed`,
+  `settings.changed` y `security.changed`.
+- Las consolas web y de escritorio muestran un indicador de estado en vivo y avisos
+  emergentes para incidentes, copias de seguridad, agentes fuera de línea,
+  integridad, archivo e informes, y actualizan las vistas afectadas sin esperar al
+  siguiente sondeo.
+- El motor de reglas se despierta al llegar eventos nuevos (con una breve
+  agrupación), de modo que las alarmas se evalúan antes que en el periodo de
+  evaluación programado.
+
+### Mejoras
+
+- Con el canal en vivo conectado, el sondeo periódico baja a un respaldo cada 60
+  segundos (y cada 15 segundos si el canal se desconecta).
+- Las consolas reconectan automáticamente con espera creciente y variación
+  aleatoria, reanudan desde el último evento recibido y hacen una actualización
+  completa cuando el servidor pide resincronizar.
+- Los cambios de auditoría se agrupan en el servidor (cada ~500 ms) para evitar
+  ráfagas de eventos; el búfer circular guarda los últimos 512 eventos para
+  reanudación, cada suscriptor tiene una cola acotada de 64, se admiten hasta 64
+  suscriptores y un cliente lento recibe una resincronización sin bloquear al
+  servidor.
+- Se añaden datos aditivos a los eventos: estado `running` al iniciar copias,
+  `count` en los sellos de integridad y el estado o pedido del agente
+  (`order_state`, `order_id`) o el motivo (`reason`) cuando corresponde.
+- Los avisos emergentes están en español e inglés y se pueden descartar o usar para
+  ir a la vista relacionada.
+
+### Correcciones
+
+- Las vistas quedaban desactualizadas tras incidentes, copias de seguridad, cambios
+  de ajustes o llegada de eventos hasta el siguiente sondeo periódico; ahora se
+  refrescan al recibir el aviso correspondiente.
+- Las alarmas podían tardar hasta el siguiente ciclo de evaluación en dispararse
+  tras la llegada de eventos; ahora la evaluación se adelanta al recibir datos.
+- El refresco genérico del cliente se sustituye por actualizaciones dirigidas por
+  eventos y una actualización completa al resincronizar.
+
 ## [0.1.71] - 2026-12-27
 
 ### Antes de actualizar
