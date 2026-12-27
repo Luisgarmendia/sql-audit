@@ -84,16 +84,17 @@ Download the latest release from [GitHub Releases](https://github.com/Luisgarmen
 
 | Platform | Release artifact | What it is |
 |---|---|---|
-| Windows | `sqlaudit-platform-setup-<version>.exe` | Host installer: installs `controld` as a Windows service and bundles the native desktop console, the `sqlaudit-tui` terminal panel, the agent binary and the agent setup stub. Also includes `.sha256` and `.manifest.json`. |
+| Windows | `sqlaudit-platform-setup-<version>.exe` | Modular platform installer with roles **Full** (default), **Server** and **Client** (wizard or `/role=full\|server\|client`). Full installs `controld` as a Windows service plus the agent factory, desktop console, `sqlaudit-tui`, shortcuts and a ready local client configuration; Server installs only the service and agent factory for a headless host; Client installs only the desktop console and TUI for a remote workstation (`SERVER_URL`, optional `CA_CERT`, no service, data directory or admin token requirement). Full and Server choose a portal publication mode: **Local** (loopback HTTP), **Direct** (`controld` HTTPS, 443 default) or **IIS** reverse proxy HTTPS. Also includes `.sha256` and `.manifest.json`. |
 | Linux amd64 | `sqlaudit-controld-<version>-linux-amd64.tar.gz` | Static `controld` daemon with the web console embedded. From the extracted directory, install it as a hardened systemd service with `sudo ./controld install-service`. |
 | Linux amd64 | `sqlaudit-agent-<version>-linux-amd64.tar.gz` | Static `agent-bin` for database servers. From the extracted directory (next to its generated config bundle), install it as a hardened systemd service with `sudo ./agent-bin install --config ./agent.conf`. |
 
 The release also publishes `latest.json` and `latest.json.sig`, the signed update descriptor used by the control plane.
 
-After installation, read the [deployment guide](docs/operations/deploy-and-rollback.md) to register a SQL Server instance, generate its agent bundle or installer, and apply the generated audit scripts.
+After installation, read the [deployment guide](docs/operations/deploy-and-rollback.md) to register a SQL Server instance, generate its agent bundle or installer, and apply the generated audit scripts. For a Windows control-plane server with remote operator workstations, Direct HTTPS or IIS publishing, follow the [remote deployment runbook](docs/operations/remote-deployment.md).
 
 - [Local setup](docs/operations/local-setup.md) — from a fresh clone to a running control plane, web UI, desktop console and agent on one machine.
 - [Deploy and rollback](docs/operations/deploy-and-rollback.md) — installer, service lifecycle, agent provisioning, upgrade and rollback.
+- [Remote deployment](docs/operations/remote-deployment.md) — installer roles, portal publication modes (Local/Direct/IIS), portal TLS renewal and remote client configuration.
 - [`controld` on Linux](docs/operations/controld-on-linux.md) and [agent on Linux](docs/operations/agent-on-linux.md) — systemd install, HTTPS, firewalling and service hardening.
 
 Local development quick start: follow [Local setup](docs/operations/local-setup.md) (`make web-install`, `make build`, `make test`, then run `controld`), or jump to [Build and development](#build-and-development) below.
@@ -140,6 +141,10 @@ Local development quick start: follow [Local setup](docs/operations/local-setup.
 - **Management reports**: per-principal, per-instance, prepared risk and trend reports compared with the previous period; saved decisions (`revisado`, `justificado`, `requiere_accion`); CSV and PDF export; daily/weekly **scheduled reports** that notify channels and keep the latest run files.
 - **Timeline**: chronological view of one principal and/or client IP across instances and instances/databases, grouped by platform-zone day.
 
+### Real-time updates
+
+- The control plane exposes `GET /api/stream` (Server-Sent Events) over the same HTTP listener, bearer authentication and route policy (any admin or viewer). Web and desktop consoles show live/reconnecting status and dismissible toasts, and refresh affected views on `audit.events`, incidents, agent status, backups, reports, archive, integrity, settings and security events. Reconnect resumes from the last event id with a full refresh on resync, and fallback polling runs every 60 s while live (every 15 s when disconnected). New ingest events also wake the alarm evaluator for earlier alarm evaluation. See [Reactive real-time updates](docs/features/realtime/README.md).
+
 ### Backups and retention
 
 - Retention deletes events older than the configured window (default 90 days; `0` keeps events indefinitely) and keeps the SQLite database in WAL mode.
@@ -151,11 +156,19 @@ Local development quick start: follow [Local setup](docs/operations/local-setup.
 
 - Two roles (`admin`, `viewer`) with a per-route policy table.
 - **AD/LDAP directory login** with role mapping, optional **TOTP MFA** (authenticator `otpauth://` enrollment, single-use recovery codes, admin reset with `controld mfa-reset`) and login throttling. No external SSO/IdP service is required.
-- A permanent **break-glass admin token**, **scoped API tokens** (`read`/`admin`, optional expiry, rotation and revocation), and directory **sessions** that admins can list and revoke.
+- A permanent **break-glass admin token**, **scoped API tokens** (`read`/`admin`, optional expiry, rotation and revocation), and directory **sessions** that admins can list and revoke. The desktop console reads local `admin.token` files only when the resolved API base is loopback; remote hosts require an explicit token (`--token`, `SQLAUDIT_TOKEN`, `--token-file` or `SQLAUDIT_TOKEN_FILE`) or directory login.
 - An **admin action audit trail** records admin-role mutations (actor, method, path and final status; no query strings, bodies or secrets).
 - Secrets stored by the control plane — SQL passwords, CA key, SMTP/LDAP passwords, TOTP secrets, channel URLs and the archive signing key — are sealed with AES-256-GCM under the master key. On Windows the master key can be protected with DPAPI; elsewhere it is a `0600` file (or supplied through `CONTROLD_MASTER_KEY`).
 - Security notes for evaluators: the SQLite database file is not encrypted as a whole (protect the data directory with OS permissions and use host disk encryption), MFA is optional and applies to directory logins only, and the break-glass admin token and API tokens cannot use MFA by design. See [Data classification](docs/security/data-classification.md) and the [Threat model](docs/security/threat-model.md).
+- Outbound target policy: administrator-configured **LDAP/AD directories and SMTP relays** may use loopback or private networks (RFC1918/IPv6 ULA), while link-local (including cloud metadata), multicast and unspecified addresses stay blocked; **webhooks, Slack, Teams and notification channels** keep the strict policy that also refuses loopback and private addresses, re-checked at save, DNS dial and every redirect.
 - No product telemetry. The control plane checks GitHub Releases at startup and hourly for the signed update descriptor (`latest.json`) and downloads the installer from GitHub only when an admin applies an update; other outbound connections go only to the SMTP, LDAP and notification/webhook endpoints you configure. Agents connect to SQL Server and to the control plane.
+
+### Deployment, installer roles and portal TLS
+
+- **Installer roles**: one Windows installer serves **Full** (service, agent factory, desktop console, TUI, shortcuts and local client configuration), **Server** (service and agent factory only; the admin token stays in the data directory) and **Client** (desktop console and TUI only for operator workstations, configured with `SERVER_URL` and optional `CA_CERT`, with no service, data directory or local admin token), selected in the wizard or with `/role=full|server|client`. The role is recorded and preserved on upgrade; changing role requires uninstalling first.
+- **Portal publication modes**: Full and Server choose **Local** (loopback HTTP only), **Direct** (`controld` terminates HTTPS with a PEM certificate chain and key; 443 default) or **IIS** (IIS terminates HTTPS and reverse-proxies to loopback `controld`). IIS mode requires IIS, URL Rewrite and ARR plus a valid certificate with private key in `LocalMachine\My` or an existing HTTPS binding; preflight runs before any changes, the certificate stays managed by IIS/Windows, and the installer creates the dedicated site, app pool, HTTPS/SNI binding, rewrite rule, ARR settings and firewall rule; on failure or uninstall it reverts or removes only those installer-owned IIS objects. Direct mode stores the certificate and key as managed data-directory files (`portal-tls.crt`/`portal-tls.key`).
+- **Installer wizard helpers**: time zone dropdown (419 IANA zones plus keep current), **Browse…** file pickers for certificate, key and CA fields (typed paths still accepted), per-field **i** info tooltips, optional best-effort platform time zone applied after start, and Windows Firewall opening for the portal port when elevated (best effort).
+- **Portal TLS renewal**: in Direct mode `controld` hot-reloads the configured certificate/key pair (15 s poll plus throttled handshake check) without restarting, so external ACME tools can write the managed files. Admins can inspect and replace the served pair in the web console **Settings › General › Certificado TLS** or desktop **Settings › Servidor › Certificado del portal**, or through `GET`/`PUT /api/settings/tls` (admin only, 256 KiB JSON limit); replacement is validated (certificate, key, match, validity, host) and atomic with rollback. In IIS mode `/api/settings/tls` reports `managed:false`; renew in IIS/Windows. See [Remote deployment](docs/operations/remote-deployment.md#renew-the-portal-tls-certificate-direct-mode).
 
 ### Platforms and consoles
 
@@ -195,10 +208,10 @@ The technical documentation lives in [docs/README.md](docs/README.md) (English).
 | Area | Start here |
 |---|---|
 | Run it locally | [Local setup](docs/operations/local-setup.md) |
-| Deploy, upgrade, roll back | [Deploy and rollback](docs/operations/deploy-and-rollback.md) |
+| Deploy, upgrade, roll back | [Deploy and rollback](docs/operations/deploy-and-rollback.md), [Remote deployment](docs/operations/remote-deployment.md) |
 | Linux control plane / agents | [`controld` on Linux](docs/operations/controld-on-linux.md), [agent on Linux](docs/operations/agent-on-linux.md), [SQL Server on Linux](docs/operations/sql-server-on-linux.md) |
 | HTTP and gRPC API | [HTTP API](docs/api/http.md), [gRPC audit API](docs/api/grpc-audit.md) |
-| Features | [Audit ingestion](docs/features/audit-ingestion/README.md), [Audit log](docs/features/audit-log/README.md), [Noise exclusions](docs/features/noise-exclusions/README.md), [Alarms](docs/features/alarms/README.md), [Alert catalog](docs/features/alert-catalog/README.md), [Notification channels](docs/features/notification-channels/README.md), [Agent audit health](docs/features/agents/README.md), [Reports](docs/features/reports/README.md), [Dashboard and attention](docs/features/dashboard-attention/README.md), [Instances and certificates](docs/features/instances-and-certificates/README.md), [Access control](docs/features/access-control/README.md), [Inventory tracking](docs/features/inventory-tracking/README.md), [Storage and retention](docs/features/storage-and-retention/README.md) |
+| Features | [Audit ingestion](docs/features/audit-ingestion/README.md), [Audit log](docs/features/audit-log/README.md), [Noise exclusions](docs/features/noise-exclusions/README.md), [Alarms](docs/features/alarms/README.md), [Alert catalog](docs/features/alert-catalog/README.md), [Notification channels](docs/features/notification-channels/README.md), [Agent audit health](docs/features/agents/README.md), [Reports](docs/features/reports/README.md), [Dashboard and attention](docs/features/dashboard-attention/README.md), [Real-time updates](docs/features/realtime/README.md), [Instances and certificates](docs/features/instances-and-certificates/README.md), [Access control](docs/features/access-control/README.md), [Inventory tracking](docs/features/inventory-tracking/README.md), [Storage and retention](docs/features/storage-and-retention/README.md) |
 | Operations | [Configuration](docs/operations/config.md), [Errors](docs/operations/errors.md), [TUI panel](docs/operations/tui-panel.md), [Agent console](docs/operations/agent-console.md), [Release procedure](docs/operations/release.md), [Archive runbook](docs/operations/runbooks/archive.md), [Revoke an agent](docs/operations/runbooks/revoke-an-agent.md), [Reinstall or upgrade an agent](docs/operations/runbooks/reinstall-an-agent.md) |
 
 ## Build and development
@@ -274,7 +287,7 @@ Or use `make desktop-build` / `make desktop-run`. Keys: `1`-`9` switch to the fi
 
 ### Build the host installer
 
-The host installer is a single `sqlaudit-platform-setup-<version>.exe`: the platform setup stub with a deterministic ZIP payload appended, followed by a 16-byte trailer (payload length as u64 little-endian + `SQLAUPT1`). The version comes from `VERSION` in the `Makefile` (`VERSION ?= 0.1.69`).
+The host installer is a single `sqlaudit-platform-setup-<version>.exe`: the platform setup stub with a deterministic ZIP payload appended, followed by a 16-byte trailer (payload length as u64 little-endian + `SQLAUPT1`). The same executable serves the Full, Server and Client roles and the Local/Direct/IIS portal modes described in [Remote deployment](docs/operations/remote-deployment.md); wizard and `/quiet` options are listed in [Deploy and rollback](docs/operations/deploy-and-rollback.md). The version comes from `VERSION` in the `Makefile` (`VERSION ?= 0.1.77`).
 
 ```sh
 make host-installer
@@ -286,7 +299,7 @@ This builds `controld.exe`, the desktop console, the TUI panel, the platform set
 - `dist/sqlaudit-platform-setup-<version>.exe.sha256` — `sha256sum`-compatible checksum
 - `dist/sqlaudit-platform-setup-<version>.manifest.json` — name, version, payload entry hashes and installer SHA-256
 
-The payload ZIP contains `controld.exe`, `sql-audit-desktop.exe`, `sqlaudit-tui.exe`, `agent-bin/agent-bin.exe` and `agent-bin/sqlaudit-agent-setup.exe`. `sqlaudit-tui.exe` is the keyboard-only terminal triage panel for the console API ([docs/operations/tui-panel.md](docs/operations/tui-panel.md)). It is installed in the install directory next to `sql-audit-desktop.exe`, so a running `sqlaudit-tui.exe` can block uninstall of that directory: close it first. `packhost` can also be run directly from `control-plane/`:
+The payload ZIP contains `controld.exe`, `sql-audit-desktop.exe`, `sqlaudit-tui.exe`, `agent-bin/agent-bin.exe` and `agent-bin/sqlaudit-agent-setup.exe`; each role installs its subset (Full all host components, Server service and agent factory, Client desktop and TUI only). `sqlaudit-tui.exe` is the keyboard-only terminal triage panel for the console API ([docs/operations/tui-panel.md](docs/operations/tui-panel.md)). It is installed in the install directory next to `sql-audit-desktop.exe`, so a running `sqlaudit-tui.exe` can block uninstall of that directory: close it first. `packhost` can also be run directly from `control-plane/`:
 
 ```sh
 cd control-plane
@@ -298,7 +311,7 @@ go run ./cmd/packhost -setup <stub.exe> -out <out.exe> [-version <v>] \
 To verify a built installer without installing anything, extract its payload (the `SQLAUDIT_SETUP_NO_ELEVATE` variable also skips the elevation relaunch):
 
 ```sh
-SQLAUDIT_SETUP_NO_ELEVATE=1 ./dist/sqlaudit-platform-setup-0.1.69.exe /extract=<dir>
+SQLAUDIT_SETUP_NO_ELEVATE=1 ./dist/sqlaudit-platform-setup-0.1.77.exe /extract=<dir>
 ```
 
 See [docs/engineering-standards.md](docs/engineering-standards.md) and [docs/architecture.md](docs/architecture.md), and the [release procedure](docs/operations/release.md) for tags, artifacts and signing.

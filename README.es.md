@@ -84,16 +84,17 @@ Descargue la última versión desde [GitHub Releases](https://github.com/Luisgar
 
 | Plataforma | Artefacto de la versión | Qué es |
 |---|---|---|
-| Windows | `sqlaudit-platform-setup-<version>.exe` | Instalador del host: instala `controld` como servicio de Windows e incluye la consola de escritorio nativa, el panel de terminal `sqlaudit-tui`, el binario del agente y el instalador del agente. Incluye `.sha256` y `.manifest.json`. |
+| Windows | `sqlaudit-platform-setup-<version>.exe` | Instalador modular de la plataforma con roles **Completo** (predeterminado), **Servidor** y **Cliente** (asistente o `/role=full\|server\|client`). Completo instala `controld` como servicio de Windows junto con la fábrica de agentes, la consola de escritorio, `sqlaudit-tui`, accesos directos y una configuración local de cliente lista; Servidor instala solo el servicio y la fábrica de agentes para un host sin consolas; Cliente instala solo la consola de escritorio y la TUI para una estación remota (`SERVER_URL`, `CA_CERT` opcional; sin servicio, directorio de datos ni requisito de token de administrador). Completo y Servidor eligen un modo de publicación del portal: **Solo local** (HTTP en loopback), **Directo** (`controld` con HTTPS, 443 por defecto) o **IIS** como proxy inverso HTTPS. Incluye `.sha256` y `.manifest.json`. |
 | Linux amd64 | `sqlaudit-controld-<version>-linux-amd64.tar.gz` | Demonio `controld` estático con la consola web embebida. Desde el directorio extraído, se instala como servicio systemd reforzado con `sudo ./controld install-service`. |
 | Linux amd64 | `sqlaudit-agent-<version>-linux-amd64.tar.gz` | `agent-bin` estático para los servidores de base de datos. Desde el directorio extraído (junto a su paquete de configuración generado), se instala como servicio systemd reforzado con `sudo ./agent-bin install --config ./agent.conf`. |
 
 La versión también publica `latest.json` y `latest.json.sig`, el descriptor de actualización firmado que usa el plano de control.
 
-Después de instalar, consulte la [guía de despliegue](docs/operations/deploy-and-rollback.md) para registrar una instancia de SQL Server, generar el paquete o instalador de su agente y aplicar los scripts de auditoría generados.
+Después de instalar, consulte la [guía de despliegue](docs/operations/deploy-and-rollback.md) para registrar una instancia de SQL Server, generar el paquete o instalador de su agente y aplicar los scripts de auditoría generados. Para un servidor Windows del plano de control con estaciones de trabajo remotas, HTTPS directo o publicación por IIS, siga el [runbook de despliegue remoto](docs/operations/remote-deployment.md).
 
 - [Configuración local](docs/operations/local-setup.md) — desde un clon nuevo hasta un plano de control, consola web, consola de escritorio y agente funcionando en una sola máquina.
 - [Desplegar y revertir](docs/operations/deploy-and-rollback.md) — instalador, ciclo de vida de los servicios, aprovisionamiento de agentes, actualización y reversión.
+- [Despliegue remoto](docs/operations/remote-deployment.md) — roles del instalador, modos de publicación del portal (Solo local/Directo/IIS), renovación del certificado TLS del portal y configuración de clientes remotos.
 - [`controld` en Linux](docs/operations/controld-on-linux.md) y [agente en Linux](docs/operations/agent-on-linux.md) — instalación con systemd, HTTPS, firewall y refuerzo del servicio.
 
 Inicio rápido de desarrollo local: siga [Configuración local](docs/operations/local-setup.md) (`make web-install`, `make build`, `make test` y luego ejecute `controld`), o vaya directamente a [Compilación y desarrollo](#compilación-y-desarrollo).
@@ -140,6 +141,10 @@ Inicio rápido de desarrollo local: siga [Configuración local](docs/operations/
 - **Informes de gestión**: informes por principal, por instancia, de riesgo y de tendencias comparados con el período anterior; decisiones guardadas (`revisado`, `justificado`, `requiere_accion`); exportación a CSV y PDF; **informes programados** diarios o semanales que notifican a los canales y conservan los últimos archivos generados.
 - **Línea de tiempo**: vista cronológica de un principal o una IP de cliente (o ambos) entre instancias y bases de datos, agrupada por día en la zona horaria de la plataforma.
 
+### Actualizaciones en tiempo real
+
+- El plano de control expone `GET /api/stream` (Server-Sent Events) sobre el mismo listener HTTP, autenticación bearer y política de rutas (cualquier administrador o viewer). Las consolas web y de escritorio muestran estado en vivo o de reconexión y avisos emergentes descartables, y actualizan las vistas afectadas al recibir eventos de auditoría, incidentes, estado de agentes, copias de seguridad, informes, archivo, integridad, ajustes y seguridad. La reconexión reanuda desde el último identificador de evento con actualización completa ante un resync, y el sondeo de respaldo corre cada 60 s mientras el canal está en vivo (cada 15 s si está desconectado). Los eventos nuevos de ingesta también despiertan antes al evaluador de alarmas. Consulte [Actualizaciones reactivas en tiempo real](docs/features/realtime/README.md).
+
 ### Copias de seguridad y retención
 
 - La retención elimina los eventos anteriores a la ventana configurada (90 días por defecto; `0` conserva los eventos indefinidamente) y mantiene la base SQLite en modo WAL.
@@ -151,11 +156,19 @@ Inicio rápido de desarrollo local: siga [Configuración local](docs/operations/
 
 - Dos roles (`admin`, `viewer`) con una tabla de políticas por ruta.
 - **Inicio de sesión contra directorio AD/LDAP** con asignación de rol, **MFA TOTP** opcional (inscripción con URI `otpauth://` para autenticador, códigos de recuperación de un solo uso y restablecimiento administrativo con `controld mfa-reset`) y limitación de intentos de inicio de sesión. No requiere SSO ni un proveedor de identidad externo.
-- **Token de administrador de emergencia** permanente, **tokens de API con alcance** (`read`/`admin`, vencimiento opcional, rotación y revocación) y **sesiones** de directorio que los administradores pueden listar y revocar.
+- **Token de administrador de emergencia** permanente, **tokens de API con alcance** (`read`/`admin`, vencimiento opcional, rotación y revocación) y **sesiones** de directorio que los administradores pueden listar y revocar. La consola de escritorio lee los archivos locales `admin.token` solo cuando la dirección del API resuelta es loopback; para hosts remotos hace falta un token explícito (`--token`, `SQLAUDIT_TOKEN`, `--token-file` o `SQLAUDIT_TOKEN_FILE`) o inicio de sesión contra directorio.
 - La **trazabilidad de acciones administrativas** registra las mutaciones hechas con rol administrador (actor, método, ruta y estado final; sin cadenas de consulta, cuerpos ni secretos).
 - Los secretos que guarda el plano de control —contraseñas SQL, clave de la CA, contraseñas de SMTP/LDAP, secretos TOTP, URL de canales y la clave de firma del archivo— se sellan con AES-256-GCM bajo la clave maestra. En Windows la clave maestra puede protegerse con DPAPI; en otros sistemas es un archivo `0600` (o se suministra con `CONTROLD_MASTER_KEY`).
 - Notas de seguridad para evaluadores: el archivo de base de datos SQLite no está cifrado en su totalidad (proteja el directorio de datos con permisos del sistema operativo y cifrado de disco), la MFA es opcional y aplica solo a inicios de sesión de directorio, y el token de administrador de emergencia y los tokens de API no pueden usar MFA por diseño. Consulte [Clasificación de datos](docs/security/data-classification.md) y el [Modelo de amenazas](docs/security/threat-model.md).
+- Política de destinos salientes: los **directorios LDAP/AD y relés SMTP** configurados por el administrador pueden estar en loopback o redes privadas (RFC1918/ULA de IPv6), mientras que las direcciones link-local (incluidos metadatos de nube), multicast y no especificadas siguen bloqueadas; los **webhooks, Slack, Teams y canales de notificación** mantienen la política estricta que además rechaza loopback y direcciones privadas, reevaluada al guardar, al resolver DNS y en cada redirección.
 - Sin telemetría del producto. El plano de control consulta GitHub Releases al iniciar y cada hora para obtener el descriptor de actualización firmado (`latest.json`) y descarga el instalador desde GitHub solo cuando un administrador aplica una actualización; las demás conexiones salientes van solo a los servidores SMTP, LDAP y webhooks que usted configure. Los agentes se conectan a SQL Server y al plano de control.
+
+### Despliegue, roles del instalador y TLS del portal
+
+- **Roles del instalador**: un mismo instalador de Windows ofrece **Completo** (servicio, fábrica de agentes, consola de escritorio, TUI, accesos directos y configuración local de cliente), **Servidor** (solo servicio y fábrica de agentes; el token de administrador permanece en el directorio de datos) y **Cliente** (solo consola de escritorio y TUI para estaciones de operadores, configuradas con `SERVER_URL` y `CA_CERT` opcional, sin servicio, directorio de datos ni token local de administrador), elegido en el asistente o con `/role=full|server|client`. El rol queda registrado y se conserva al actualizar; cambiar de rol exige desinstalar primero.
+- **Modos de publicación del portal**: Completo y Servidor eligen **Solo local** (solo HTTP en loopback), **Directo** (`controld` termina HTTPS con cadena de certificado y clave PEM; 443 por defecto) o **IIS** (IIS termina HTTPS y hace proxy inverso hacia `controld` en loopback). El modo IIS requiere IIS, URL Rewrite y ARR instalados, más un certificado válido con clave privada en `LocalMachine\My` o un enlace HTTPS existente; las comprobaciones previas se ejecutan antes de cualquier cambio, el certificado lo administra IIS/Windows y el instalador crea el sitio dedicado, el grupo de aplicaciones, el enlace HTTPS con SNI, la regla de reescritura, la configuración de ARR y la regla de firewall; ante fallos o al desinstalar revierte o elimina solo esos objetos de IIS propios del instalador. En modo Directo el certificado y la clave se guardan como archivos administrados en el directorio de datos (`portal-tls.crt`/`portal-tls.key`).
+- **Ayudas del asistente**: lista desplegable de zona horaria (419 zonas IANA más mantener la actual), botones **Examinar…** para los campos de certificado, clave y CA (las rutas escritas o pegadas siguen valiendo), iconos **i** de información por campo, zona horaria opcional de la plataforma aplicada tras iniciar con el mejor esfuerzo, y apertura de puertos de Windows Firewall para el portal cuando se ejecuta con elevación (mejor esfuerzo).
+- **Renovación TLS del portal**: en modo Directo `controld` recarga en caliente el par de certificado y clave configurado (consulta cada 15 s y comprobación limitada en el handshake) sin reiniciar el servicio, por lo que herramientas ACME externas pueden escribir los archivos administrados. Los administradores pueden consultar y reemplazar el par activo en la consola web **Ajustes › General › Certificado TLS** o en la consola de escritorio **Ajustes › Servidor › Certificado del portal**, o mediante `GET`/`PUT /api/settings/tls` (solo administradores, cuerpo JSON de hasta 256 KiB); el reemplazo se valida (certificado, clave, correspondencia, vigencia y host) y es atómico con reversión. En modo IIS `/api/settings/tls` informa `managed:false`; renueve en IIS/Windows. Consulte [Despliegue remoto](docs/operations/remote-deployment.md#renew-the-portal-tls-certificate-direct-mode).
 
 ### Plataformas y consolas
 
@@ -195,10 +208,10 @@ La documentación técnica está en [docs/README.md](docs/README.md) (en inglés
 | Área | Punto de partida |
 |---|---|
 | Ejecutarlo localmente | [Configuración local](docs/operations/local-setup.md) |
-| Desplegar, actualizar, revertir | [Desplegar y revertir](docs/operations/deploy-and-rollback.md) |
+| Desplegar, actualizar, revertir | [Desplegar y revertir](docs/operations/deploy-and-rollback.md), [Despliegue remoto](docs/operations/remote-deployment.md) |
 | Plano de control / agentes en Linux | [`controld` en Linux](docs/operations/controld-on-linux.md), [agente en Linux](docs/operations/agent-on-linux.md), [SQL Server en Linux](docs/operations/sql-server-on-linux.md) |
 | API HTTP y gRPC | [API HTTP](docs/api/http.md), [API gRPC de auditoría](docs/api/grpc-audit.md) |
-| Funcionalidades | [Ingesta de auditoría](docs/features/audit-ingestion/README.md), [Registro de auditoría](docs/features/audit-log/README.md), [Exclusiones de ruido](docs/features/noise-exclusions/README.md), [Alarmas](docs/features/alarms/README.md), [Catálogo de alarmas](docs/features/alert-catalog/README.md), [Canales de notificación](docs/features/notification-channels/README.md), [Salud de la auditoría del agente](docs/features/agents/README.md), [Informes](docs/features/reports/README.md), [Panel y atención](docs/features/dashboard-attention/README.md), [Instancias y certificados](docs/features/instances-and-certificates/README.md), [Control de acceso](docs/features/access-control/README.md), [Inventario](docs/features/inventory-tracking/README.md), [Almacenamiento y retención](docs/features/storage-and-retention/README.md) |
+| Funcionalidades | [Ingesta de auditoría](docs/features/audit-ingestion/README.md), [Registro de auditoría](docs/features/audit-log/README.md), [Exclusiones de ruido](docs/features/noise-exclusions/README.md), [Alarmas](docs/features/alarms/README.md), [Catálogo de alarmas](docs/features/alert-catalog/README.md), [Canales de notificación](docs/features/notification-channels/README.md), [Salud de la auditoría del agente](docs/features/agents/README.md), [Informes](docs/features/reports/README.md), [Panel y atención](docs/features/dashboard-attention/README.md), [Actualizaciones en tiempo real](docs/features/realtime/README.md), [Instancias y certificados](docs/features/instances-and-certificates/README.md), [Control de acceso](docs/features/access-control/README.md), [Inventario](docs/features/inventory-tracking/README.md), [Almacenamiento y retención](docs/features/storage-and-retention/README.md) |
 | Operaciones | [Configuración](docs/operations/config.md), [Errores](docs/operations/errors.md), [Panel TUI](docs/operations/tui-panel.md), [Consola del agente](docs/operations/agent-console.md), [Procedimiento de versión](docs/operations/release.md), [Runbook del archivo](docs/operations/runbooks/archive.md), [Revocar un agente](docs/operations/runbooks/revoke-an-agent.md), [Reinstalar o actualizar un agente](docs/operations/runbooks/reinstall-an-agent.md) |
 
 ## Compilación y desarrollo
@@ -274,7 +287,7 @@ O use `make desktop-build` / `make desktop-run`. Teclas: `1`-`9` cambian a las p
 
 ### Compilar el instalador del host
 
-El instalador del host es un único `sqlaudit-platform-setup-<version>.exe`: el stub de instalación de la plataforma con una carga ZIP determinista agregada, seguido de un trailer de 16 bytes (longitud de la carga como u64 little-endian + `SQLAUPT1`). La versión sale de `VERSION` en el `Makefile` (`VERSION ?= 0.1.69`).
+El instalador del host es un único `sqlaudit-platform-setup-<version>.exe`: el stub de instalación de la plataforma con una carga ZIP determinista agregada, seguido de un trailer de 16 bytes (longitud de la carga como u64 little-endian + `SQLAUPT1`). El mismo ejecutable sirve los roles Completo, Servidor y Cliente y los modos de portal Solo local/Directo/IIS descritos en [Despliegue remoto](docs/operations/remote-deployment.md); las opciones del asistente y de `/quiet` están en [Desplegar y revertir](docs/operations/deploy-and-rollback.md). La versión sale de `VERSION` en el `Makefile` (`VERSION ?= 0.1.77`).
 
 ```sh
 make host-installer
@@ -286,7 +299,7 @@ Esto compila `controld.exe`, la consola de escritorio, el panel TUI, el stub de 
 - `dist/sqlaudit-platform-setup-<version>.exe.sha256` — suma de verificación compatible con `sha256sum`
 - `dist/sqlaudit-platform-setup-<version>.manifest.json` — nombre, versión, hashes de las entradas de la carga y SHA-256 del instalador
 
-La carga ZIP contiene `controld.exe`, `sql-audit-desktop.exe`, `sqlaudit-tui.exe`, `agent-bin/agent-bin.exe` y `agent-bin/sqlaudit-agent-setup.exe`. `sqlaudit-tui.exe` es el panel de triaje de terminal para la API de la consola ([docs/operations/tui-panel.md](docs/operations/tui-panel.md)). Se instala en el directorio de instalación junto a `sql-audit-desktop.exe`, por lo que un `sqlaudit-tui.exe` en ejecución puede bloquear la desinstalación de ese directorio: ciérrelo primero. `packhost` también se puede ejecutar directamente desde `control-plane/`:
+La carga ZIP contiene `controld.exe`, `sql-audit-desktop.exe`, `sqlaudit-tui.exe`, `agent-bin/agent-bin.exe` y `agent-bin/sqlaudit-agent-setup.exe`; cada rol instala su subconjunto (Completo todos los componentes del host, Servidor servicio y fábrica de agentes, Cliente solo escritorio y TUI). `sqlaudit-tui.exe` es el panel de triaje de terminal para la API de la consola ([docs/operations/tui-panel.md](docs/operations/tui-panel.md)). Se instala en el directorio de instalación junto a `sql-audit-desktop.exe`, por lo que un `sqlaudit-tui.exe` en ejecución puede bloquear la desinstalación de ese directorio: ciérrelo primero. `packhost` también se puede ejecutar directamente desde `control-plane/`:
 
 ```sh
 cd control-plane
@@ -298,7 +311,7 @@ go run ./cmd/packhost -setup <stub.exe> -out <out.exe> [-version <v>] \
 Para verificar un instalador compilado sin instalar nada, extraiga su carga (la variable `SQLAUDIT_SETUP_NO_ELEVATE` también omite el reinicio con elevación):
 
 ```sh
-SQLAUDIT_SETUP_NO_ELEVATE=1 ./dist/sqlaudit-platform-setup-0.1.69.exe /extract=<dir>
+SQLAUDIT_SETUP_NO_ELEVATE=1 ./dist/sqlaudit-platform-setup-0.1.77.exe /extract=<dir>
 ```
 
 Consulte [docs/engineering-standards.md](docs/engineering-standards.md) y [docs/architecture.md](docs/architecture.md), y el [procedimiento de versión](docs/operations/release.md) para etiquetas, artefactos y firma.
