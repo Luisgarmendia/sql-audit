@@ -271,12 +271,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		log.Warn("INSECURE MODE: plaintext gRPC, no mTLS and no agent authentication on loopback only; development only")
 	}
 	var httpTLSConfig *tls.Config
+	var portalTLS *api.PortalTLS
 	if cfg.HTTPTLSCert != "" || cfg.HTTPTLSKey != "" {
 		var err error
-		httpTLSConfig, err = api.LoadHTTPTLSConfig(cfg.HTTPTLSCert, cfg.HTTPTLSKey)
+		portalTLS, err = api.NewPortalTLS(cfg.HTTPTLSCert, cfg.HTTPTLSKey, log)
 		if err != nil {
 			return err
 		}
+		httpTLSConfig = portalTLS.TLSConfig()
+		portalCtx, stopPortalTLS := context.WithCancel(ctx)
+		defer stopPortalTLS()
+		go portalTLS.Run(portalCtx)
 	}
 	authority, masterKey, err := openCA(cfg.DataDir, os.Getenv, log)
 	if err != nil {
@@ -390,6 +395,20 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 
 	// /api requires the admin bearer token; Host is checked against loopback
 	// plus the configured allowlist, and non-loopback binds require HTTPS.
+	httpOpts := []api.Option{
+		api.WithAllowedHTTPHosts(cfg.HTTPHostList()...),
+		api.WithDataDir(cfg.DataDir),
+		api.WithBackgroundContext(ctx),
+		api.WithSMTPSettings(smtpLive, masterKey),
+		api.WithEventHub(eventHub),
+		api.WithUpdateStatus(updateCache.Status),
+		api.WithUpdateRefresh(updateCache.CheckNow),
+		api.WithUpdateApplier(updateApplier),
+		api.WithServedVersion(ingestSrv.ServedAgentVersion),
+	}
+	if portalTLS != nil {
+		httpOpts = append(httpOpts, api.WithPortalTLS(portalTLS))
+	}
 	httpSrv := newHTTPServer(
 		api.NewHandlerWithFactory(st, log, api.FactoryDeps{
 			Store:          st,
@@ -397,7 +416,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			CA:             authority,
 			AgentBinaryDir: cfg.AgentBinaryDir,
 			AdvertiseAddr:  cfg.AdvertiseAddr,
-		}, adminToken, api.WithAllowedHTTPHosts(cfg.HTTPHostList()...), api.WithDataDir(cfg.DataDir), api.WithBackgroundContext(ctx), api.WithSMTPSettings(smtpLive, masterKey), api.WithEventHub(eventHub), api.WithUpdateStatus(updateCache.Status), api.WithUpdateRefresh(updateCache.CheckNow), api.WithUpdateApplier(updateApplier), api.WithServedVersion(ingestSrv.ServedAgentVersion)),
+		}, adminToken, httpOpts...),
 		httpTLSConfig, defaultHTTPTimeouts)
 	errC := make(chan error, 3)
 	reportSched := &reportScheduler{Store: st, DataDir: cfg.DataDir, Router: router, Log: log, Now: time.Now, Hub: eventHub}

@@ -82,15 +82,16 @@ type Store interface {
 }
 
 type server struct {
-	store   Store
-	log     *slog.Logger
-	factory *FactoryDeps
-	version string
-	dataDir string
-	lang    i18n.Lang
-	smtp    *rules.SMTPSettings
-	smtpKey []byte
-	smtpMu  sync.Mutex // serialises smtp settings writes
+	store     Store
+	log       *slog.Logger
+	factory   *FactoryDeps
+	version   string
+	dataDir   string
+	lang      i18n.Lang
+	smtp      *rules.SMTPSettings
+	smtpKey   []byte
+	smtpMu    sync.Mutex // serialises smtp settings writes
+	portalTLS *PortalTLS
 
 	router *rules.Router // notification channel delivery and its history (test endpoint)
 
@@ -145,6 +146,7 @@ type handlerOptions struct {
 	background       context.Context
 	hub              *stream.Hub
 	streamHeartbeat  time.Duration
+	portalTLS        *PortalTLS
 }
 
 // defaultLoginFailureDelay is the minimum duration of a failed login. It is
@@ -229,6 +231,12 @@ func WithSMTPSettings(live *rules.SMTPSettings, masterKey []byte) Option {
 	}
 }
 
+// WithPortalTLS shares the live portal TLS certificate holder with the API so
+// GET/PUT /api/settings/tls can report and update the served certificate.
+func WithPortalTLS(p *PortalTLS) Option {
+	return func(o *handlerOptions) { o.portalTLS = p }
+}
+
 // WithDeliverer replaces the notification channel deliverer behind
 // POST /api/notification-channels/{id}/test (the default sends through the live
 // SMTP settings and a 5s HTTP client).
@@ -289,7 +297,7 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 		router:       &rules.Router{Store: st, Deliverer: o.deliverer, MasterKey: o.smtpKey, Logger: log, Now: o.now, Hub: o.hub},
 		updateStatus: o.updateStatus, updateRefresh: o.updateRefresh, servedVersion: o.servedVersion, updateApplier: o.updateApplier, updateDownloader: o.updateDownloader,
 		dir: o.dir, now: o.now, throttle: auth.NewThrottle(), ipThrottle: auth.NewThrottleWithLimit(auth.ThrottleIPMaxFailures), loginDelay: o.loginDelay,
-		hub: o.hub, streamHeartbeat: o.streamHeartbeat}
+		hub: o.hub, streamHeartbeat: o.streamHeartbeat, portalTLS: o.portalTLS}
 	if o.dataDir != "" {
 		// Creating the manager removes consult databases left by a previous run.
 		m, err := archive.NewManager(filepath.Join(o.dataDir, archive.ConsultDirName), archive.ManagerOptions{Now: o.now})
@@ -384,6 +392,7 @@ func (s *server) routes() []route {
 		{"/api/settings/smtp", s.handleSMTPSettings, accessAdmin},
 		{"/api/settings/smtp/test", s.handleSMTPTest, accessAdmin},
 		{"/api/settings/health", s.handleHealthSettings, accessAdmin},
+		{"/api/settings/tls", s.handlePortalTLS, accessAdmin},
 		{"/api/settings/timezone", s.handleTimezone, accessReadOnly},
 		{"/api/timezones", s.handleTimezones, accessReadOnly},
 		{"/api/notification-channels", s.handleNotificationChannels, accessAdmin},
