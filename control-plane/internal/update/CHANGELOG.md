@@ -3,6 +3,76 @@
 Cambios que notan quienes usan el producto, versión por versión. Cada versión
 agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
+## [0.1.77] - 2026-12-27
+
+### Antes de actualizar
+
+- Haga una copia de seguridad antes de actualizar.
+- Actualice el instalador y las consolas web y de escritorio juntos; la actualización no
+  requiere migración de la base de datos.
+- El modo IIS requiere que IIS, URL Rewrite y Application Request Routing (ARR) ya estén
+  instalados en el servidor, y un certificado válido con clave privada en el almacén de
+  certificados de Windows (`LocalMachine\My`) o un enlace HTTPS existente para el host
+  público. El instalador no instala IIS, ARR ni URL Rewrite, y en modo IIS no importa
+  claves privadas ni recibe certificados PEM.
+- Los modos Solo local y Directo (controld HTTPS) no cambian. Los roles Cliente ignoran el
+  modo de publicación.
+- Las comprobaciones previas de IIS se ejecutan al iniciar la instalación y, si falta
+  algún requisito, se informa el error antes de realizar cambios.
+- El instalador nunca modifica sitios ni grupos de aplicaciones IIS ajenos; si el sitio o
+  el grupo ya existen deben pertenecer a este instalador.
+- Para pasar de una instalación con IIS a Solo local o Directo, desinstale primero o
+  limpie manualmente el sitio, el grupo y el enlace HTTPS; reinstalar en otro modo no
+  elimina los objetos IIS anteriores.
+
+### Novedades
+
+- El instalador ofrece el nuevo modo de publicación IIS (proxy inverso HTTPS) en el
+  asistente y en modo desatendido con `PORTAL_MODE=iis` (además de `local` y `direct`).
+- En modo IIS el certificado HTTPS lo gestiona IIS y el almacén de certificados de Windows;
+  puede indicar la huella con `IIS_CERT_THUMBPRINT` o dejar que se reutilice el certificado
+  del enlace HTTPS existente para el host público.
+- Antes de instalar se comprueba `appcmd.exe`, el servicio W3SVC, URL Rewrite, ARR y el
+  certificado (existencia, clave privada, vigencia, uso de autenticación de servidor y
+  coincidencia de SAN/CN con el host).
+- El instalador crea un grupo de aplicaciones y un sitio IIS dedicados (nombre configurable
+  con `IIS_SITE_NAME`, por defecto `SQL Audit Platform`), con enlace HTTPS 443 con SNI,
+  reescritura de todas las rutas hacia controld en loopback con `--http-hosts` y regla de
+  firewall en el puerto público.
+- En modo IIS, controld escucha solo en loopback HTTP y no recibe certificados ni claves
+  TLS; la URL pública `https://` se usa para las consolas y la configuración local.
+- La desinstalación elimina solo el sitio, el grupo, el enlace SSL y el directorio creados
+  por el instalador, restaura la configuración previa de ARR y cierra la regla de firewall
+  del portal.
+
+### Mejoras
+
+- La validación del certificado IIS comprueba clave privada, vencimiento, uso de
+  autenticación de servidor (serverAuth) si está presente y nombres SAN/CN, con mensajes
+  claros en español e inglés.
+- La reinstalación y la actualización en modo IIS conservan el sitio, el enlace y el
+  certificado, y son idempotentes gracias a la marca de propiedad del sitio.
+- Si falla un paso de configuración de IIS, se revierten los objetos creados en ese intento
+  y se restaura el estado previo de ARR.
+- El instalador guarda el estado de propiedad de IIS y los valores previos de ARR para
+  restaurarlos al desinstalar.
+- El asistente muestra el selector de modo de publicación con campos específicos de IIS,
+  oculta los campos de certificado y clave PEM en modo IIS y ofrece textos de ayuda en
+  español e inglés.
+- El proxy configura ARR con `preserveHostHeader`, sin reescritura de la cabecera `Host`
+  en respuestas y con `responseBufferLimit=0` para no almacenar en búfer el flujo de
+  eventos (SSE).
+
+### Correcciones
+
+- El portal puede publicarse en HTTPS mediante un IIS empresarial sin entregar la clave
+  privada a controld ni configurar un proxy manualmente.
+- Las comprobaciones previas de IIS evitan instalaciones parciales cuando faltan IIS, URL
+  Rewrite, ARR o un certificado válido.
+- El instalador deja intactos los sitios y grupos de aplicaciones IIS ajenos.
+- El flujo de eventos en tiempo real (SSE) deja de almacenarse en búfer al publicarse a
+  través de ARR.
+
 ## [0.1.76] - 2026-12-27
 
 ### Antes de actualizar
