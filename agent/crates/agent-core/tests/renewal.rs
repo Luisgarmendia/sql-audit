@@ -38,6 +38,7 @@ enum Mode {
     WrongNotAfter,
     ChainNotCa,
     ChainDifferentCa,
+    LeafDifferentCa,
 }
 
 #[derive(Default)]
@@ -61,7 +62,7 @@ impl State {
 struct Mock {
     state: Arc<State>,
     ca: Pki,
-    other_ca_pem: String,
+    other_ca: Pki,
 }
 
 fn response(cert: String, chain: String, not_after_unix: i64) -> RenewCertificateResponse {
@@ -172,7 +173,11 @@ impl AuditService for Mock {
             }
             Mode::ChainDifferentCa => {
                 let (cert, _) = self.ca.sign_csr(&csr, "inst-1", target);
-                response(cert, self.other_ca_pem.clone(), target)
+                response(cert, self.other_ca.ca_pem(), target)
+            }
+            Mode::LeafDifferentCa => {
+                let (cert, _) = self.other_ca.sign_csr(&csr, "inst-1", target);
+                response(cert, self.ca.ca_pem(), target)
             }
             Mode::ChainNotCa => {
                 let (cert, _) = self.ca.sign_csr(&csr, "inst-1", target);
@@ -218,7 +223,6 @@ struct ServerCtx {
     state: Arc<State>,
     tls: TlsConfig,
     dir: tempfile::TempDir,
-    other_ca_pem: String,
 }
 
 async fn start_server(mode: Mode) -> ServerCtx {
@@ -231,11 +235,10 @@ async fn start_server(mode: Mode) -> ServerCtx {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server_tls = ca.server_tls();
-    let other_ca_pem = other.ca_pem();
     let svc = AuditServiceServer::new(Mock {
         state: state.clone(),
         ca,
-        other_ca_pem: other_ca_pem.clone(),
+        other_ca: other,
     });
     tokio::spawn(async move {
         let _ = tonic::transport::Server::builder()
@@ -250,7 +253,6 @@ async fn start_server(mode: Mode) -> ServerCtx {
         state,
         tls,
         dir,
-        other_ca_pem,
     }
 }
 
@@ -679,18 +681,28 @@ async fn renewal_failure_keeps_buffered_events_and_session_alive() {
 }
 
 #[tokio::test]
-async fn chain_updates_ca_crt_only_when_it_is_a_different_ca() {
-    let ctx = start_server(Mode::ChainDifferentCa).await;
-    let rep = reporter(&ctx);
-    let (old_key, old_cert, old_ca) = read_triplet(&ctx.tls);
-    let mut client = rep.connect().await.unwrap();
-    assert!(rep.renew_certificate_if_needed(&mut client).await);
-    let (new_key, new_cert, new_ca) = read_triplet(&ctx.tls);
-    assert_ne!(new_key, old_key);
-    assert_ne!(new_cert, old_cert);
-    assert_ne!(new_ca, old_ca);
-    assert_eq!(String::from_utf8(new_ca).unwrap(), ctx.other_ca_pem);
+async fn foreign_ca_chain_and_unchained_leaf_are_rejected_and_ca_untouched() {
+    for mode in [Mode::ChainDifferentCa, Mode::LeafDifferentCa] {
+        let ctx = start_server(mode).await;
+        let rep = reporter(&ctx);
+        let before = read_triplet(&ctx.tls);
+        let mut client = rep.connect().await.unwrap();
+        assert!(
+            !rep.renew_certificate_if_needed(&mut client).await,
+            "{mode:?} was accepted"
+        );
+        assert_eq!(
+            read_triplet(&ctx.tls),
+            before,
+            "{mode:?}: rejected renewal changed files"
+        );
+        assert_eq!(ctx.state.renew_calls.load(Ordering::SeqCst), 1);
+        assert_no_temp_files(ctx.dir.path());
+    }
+}
 
+#[tokio::test]
+async fn non_ca_chain_is_accepted_but_does_not_replace_ca() {
     let ctx = start_server(Mode::ChainNotCa).await;
     let rep = reporter(&ctx);
     let (old_key, old_cert, old_ca) = read_triplet(&ctx.tls);

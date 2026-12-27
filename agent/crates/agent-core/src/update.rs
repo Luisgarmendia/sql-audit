@@ -38,6 +38,9 @@ pub const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// Longest wait for the next streamed chunk before the download is abandoned.
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Largest advertised update size accepted (256 MiB).
+const MAX_UPDATE_SIZE: u64 = 256 * 1024 * 1024;
+
 /// Pinned release Ed25519 public key (raw 32 bytes; same key as
 /// control-plane/internal/update/update.go ReleasePublicKeyPEM).
 const RELEASE_UPDATE_PUBLIC_KEY: [u8; 32] = [
@@ -173,6 +176,9 @@ pub enum UpdateError {
     /// The downloaded binary did not answer `--version` (S42).
     #[error("update binary version (announced {announced}) could not be read: {reason}")]
     VersionUnavailable { announced: String, reason: String },
+    /// The advertised download exceeds the fixed size cap.
+    #[error("update size {size} exceeds maximum {max}")]
+    SizeTooLarge { size: u64, max: u64 },
     /// The update descriptor or staged bytes do not carry a valid release
     /// signature from the pinned publisher key.
     #[error("update descriptor signature is invalid: {reason}")]
@@ -342,6 +348,12 @@ impl AgentUpdater {
             return Ok(None);
         }
         verify_update_descriptor(&info, &self.publisher_key, &self.publisher_key_id)?;
+        if info.size > MAX_UPDATE_SIZE {
+            return Err(UpdateError::SizeTooLarge {
+                size: info.size,
+                max: MAX_UPDATE_SIZE,
+            });
+        }
         if is_rejected(&RealFs, &self.staging_dir, &info.version) {
             tracing::info!(
                 version = %info.version,

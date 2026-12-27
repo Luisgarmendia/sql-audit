@@ -446,6 +446,29 @@ async fn sha_mismatch_removes_the_partial_and_stages_nothing() {
 }
 
 #[tokio::test]
+async fn advertised_size_above_the_256_mib_cap_is_rejected_before_any_download() {
+    bounded(async {
+        let mut served = Served::new("0.2.0");
+        served.info.size = 256 * 1024 * 1024 + 1;
+        served.resign();
+        let (addr, state, tls, _keep) = start_server(served).await;
+        let staging_root = tempfile::tempdir().unwrap();
+        let staging = staging_root.path().join("update");
+        let updater = make_updater(addr, tls, "0.1.0", &staging);
+
+        let error = updater.check_and_stage().await.unwrap_err();
+
+        assert!(
+            error.to_string().contains("exceeds"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(state.download_calls.load(Ordering::SeqCst), 0);
+        assert!(!staging.exists(), "nothing should have been written");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn truncated_stream_removes_the_partial_and_stages_nothing() {
     bounded(async {
         let mut served = Served::new("0.2.0");

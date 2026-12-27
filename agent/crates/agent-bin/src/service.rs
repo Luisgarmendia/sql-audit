@@ -205,7 +205,7 @@ mod windows {
         use tracing_subscriber::prelude::*;
         let fmt_layer = tracing_subscriber::fmt::layer()
             .with_ansi(false)
-            .with_writer(log.into_writer())
+            .with_writer(crate::RedactingMakeWriter::new(log.into_writer()))
             .with_filter(
                 EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
             );
@@ -285,6 +285,27 @@ mod tests {
             log_path(&[], Path::new("/exe")),
             Path::new("/exe").join("logs").join("agent.log")
         );
+    }
+
+    #[test]
+    fn service_log_writer_redacts_secrets_before_writing_agent_log() {
+        use std::io::Write;
+        use tracing_subscriber::fmt::MakeWriter;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("logs").join("agent.log");
+        let log =
+            crate::logfile::SizeCappedLog::open(&path, crate::logfile::MAX_LOG_BYTES).unwrap();
+        let make = crate::RedactingMakeWriter::new(log.into_writer());
+        let mut writer = make.make_writer();
+        writer
+            .write_all(b"warn login SQL_PASSWORD = \"hunter2\" password: hunter2 failed\n")
+            .unwrap();
+        drop(writer);
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("hunter2"), "raw secret written: {text:?}");
+        assert!(text.contains("***"), "no redaction marker: {text:?}");
     }
 
     #[test]

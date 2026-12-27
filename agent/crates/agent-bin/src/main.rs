@@ -35,9 +35,81 @@ mod platform;
 
 use agent_core::LogBuffer;
 use anyhow::{Context, Result};
+use std::io::{self, Write};
 use std::process::ExitCode;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::EnvFilter;
+
+/// `tracing_subscriber` writer factory whose writers redact secret values before
+/// forwarding each formatted line.
+pub(crate) struct RedactingMakeWriter<W>(W);
+
+impl<W> RedactingMakeWriter<W> {
+    pub(crate) fn new(inner: W) -> Self {
+        Self(inner)
+    }
+}
+
+struct RedactingWriter<W: Write> {
+    inner: W,
+    pending: Vec<u8>,
+}
+
+impl<W: Write> RedactingWriter<W> {
+    fn new(inner: W) -> Self {
+        Self {
+            inner,
+            pending: Vec::new(),
+        }
+    }
+
+    fn write_complete_lines(&mut self) -> io::Result<()> {
+        loop {
+            let Some(end) = self.pending.iter().position(|&byte| byte == b'\n') else {
+                return Ok(());
+            };
+            let redacted = agent_core::redact(&String::from_utf8_lossy(&self.pending[..=end]));
+            self.inner.write_all(redacted.as_bytes())?;
+            self.pending.drain(..=end);
+        }
+    }
+
+    fn flush_pending(&mut self) {
+        if !self.pending.is_empty() {
+            let redacted = agent_core::redact(&String::from_utf8_lossy(&self.pending));
+            let _ = self.inner.write_all(redacted.as_bytes());
+            self.pending.clear();
+        }
+        let _ = self.inner.flush();
+    }
+}
+
+impl<W: Write> Write for RedactingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.pending.extend_from_slice(buf);
+        self.write_complete_lines()?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.write_complete_lines()?;
+        self.inner.flush()
+    }
+}
+
+impl<W: Write> Drop for RedactingWriter<W> {
+    fn drop(&mut self) {
+        self.flush_pending();
+    }
+}
+
+impl<'a, W: MakeWriter<'a>> MakeWriter<'a> for RedactingMakeWriter<W> {
+    type Writer = RedactingWriter<W::Writer>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        RedactingWriter::new(self.0.make_writer())
+    }
+}
 
 const HELP: &str = "\
 SQL Audit agent
@@ -434,8 +506,8 @@ fn log_stream(discover_audits: bool) -> LogStream {
 fn init_tracing(discover_audits: bool, capture: Option<capture::LogCapture>) {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     match log_stream(discover_audits) {
-        LogStream::Stderr => init_with(std::io::stderr, filter, capture),
-        LogStream::Stdout => init_with(std::io::stdout, filter, capture),
+        LogStream::Stderr => init_with(RedactingMakeWriter::new(std::io::stderr), filter, capture),
+        LogStream::Stdout => init_with(RedactingMakeWriter::new(std::io::stdout), filter, capture),
     }
 }
 
@@ -445,6 +517,7 @@ where
 {
     use tracing_subscriber::prelude::*;
     let fmt_layer = tracing_subscriber::fmt::layer()
+        .with_ansi(false)
         .with_writer(writer)
         .with_filter(filter);
     let registry = tracing_subscriber::registry().with(fmt_layer);
@@ -510,6 +583,50 @@ mod tests {
     fn discovery_logs_go_to_stderr_so_stdout_stays_json() {
         assert_eq!(log_stream(true), LogStream::Stderr);
         assert_eq!(log_stream(false), LogStream::Stdout);
+    }
+
+    #[test]
+    fn tracing_writer_redacts_secrets_in_formatted_output() {
+        use super::RedactingMakeWriter;
+        use std::io::{self, Write};
+        use std::sync::{Arc, Mutex};
+        use tracing_subscriber::prelude::*;
+
+        #[derive(Clone)]
+        struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+        impl Write for SharedWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        struct Shared(Arc<Mutex<Vec<u8>>>);
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Shared {
+            type Writer = SharedWriter;
+            fn make_writer(&'a self) -> Self::Writer {
+                SharedWriter(self.0.clone())
+            }
+        }
+
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(RedactingMakeWriter::new(Shared(out.clone())))
+                .with_filter(tracing_subscriber::EnvFilter::new("info")),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(
+                sql_password = "hunter2",
+                "login SQL_PASSWORD = \"hunter2\" password: hunter2 failed"
+            );
+        });
+        let text = String::from_utf8(out.lock().unwrap().clone()).unwrap();
+        assert!(!text.contains("hunter2"), "raw secret written: {text:?}");
+        assert!(text.contains("***"), "no redaction marker: {text:?}");
     }
 
     #[test]
