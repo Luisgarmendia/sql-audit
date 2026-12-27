@@ -3,6 +3,57 @@
 Cambios que notan quienes usan el producto, versión por versión. Cada versión
 agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
+## [0.1.75] - 2026-12-27
+
+### Antes de actualizar
+
+- Haga una copia de seguridad antes de actualizar.
+- Actualice el instalador y las consolas web y de escritorio juntos; el servidor no cambia
+  en esta versión y la actualización no requiere migración de la base de datos.
+- Las instalaciones existentes conservan su configuración y sus puertos personalizados
+  siguen admitidos; los ejemplos anteriores con `:8443` eran solo ejemplos.
+- El puerto HTTPS predeterminado del asistente ahora es 443: si no se indica otro puerto,
+  la URL pública `https://` lo usa de forma implícita; las direcciones ya configuradas no
+  se cambian.
+- Las opciones del modo desatendido (`/quiet`) no cambian, incluida `PLATFORM_TIMEZONE`.
+- La zona horaria ahora se elige de una lista en el asistente (roles Completo y Servidor)
+  y ya no se escribe a mano; en modo desatendido `PLATFORM_TIMEZONE` sigue funcionando
+  igual.
+- Los campos de archivo (certificado TLS, clave TLS, CA de clientes y CA del servidor)
+  ahora ofrecen un botón Examinar y siguen aceptando una ruta escrita o pegada.
+
+### Novedades
+
+- La zona horaria del asistente se selecciona de una lista desplegable con 419 zonas
+  IANA y la opción «Mantener la actual» para conservar la configuración existente.
+- Los campos de certificado, clave y CA del asistente incluyen un botón Examinar que abre
+  el selector de archivos de Windows con filtros para PEM, CRT, CER y KEY.
+- Cada campo de texto o archivo editable y la zona horaria muestran un icono de
+  información con una descripción de lo que se debe indicar, en español e inglés.
+- El puerto HTTPS predeterminado del asistente pasa a 443: al indicar una URL pública
+  `https://` o un certificado y clave TLS se propone `0.0.0.0:443`, la URL pública usa
+  443 de forma implícita y la regla de firewall abre el puerto 443.
+
+### Mejoras
+
+- La lista de zonas horarias se puede filtrar al escribir, recorrer con el teclado
+  (flechas, Enter, Escape y Tab), desplazar y seleccionar con el ratón.
+- Cancelar el selector de archivos o un error al abrirlo deja intacto el valor del campo
+  y muestra un mensaje claro; fuera de Windows se avisa de que no está disponible.
+- Las direcciones y puertos personalizados se respetan: el cambio automático a 443 solo
+  se aplica cuando la dirección conserva el valor predeterminado del asistente.
+- La documentación y los ejemplos de despliegue remoto usan 443 por defecto y explican
+  que los puertos personalizados siguen siendo válidos.
+
+### Correcciones
+
+- La zona horaria ya no se escribe como texto libre, lo que evita errores de tipeo en
+  nombres que no existen.
+- Se añade el botón Examinar para evitar errores al escribir a mano las rutas de
+  certificados y claves, sin dejar de admitir una ruta escrita o pegada.
+- `:8443` deja de ser el puerto predeterminado y el ejemplo de HTTPS del asistente y los
+  ejemplos de la documentación usan 443.
+
 ## [0.1.74] - 2026-12-27
 
 ### Antes de actualizar
