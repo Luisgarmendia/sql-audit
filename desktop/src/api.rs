@@ -6862,6 +6862,241 @@ pub fn fetch_storage(base: &str, token: &str, tls: &TlsConfig) -> Result<Storage
     get_json(&agent, base, token, storage_path())
 }
 
+pub const PORTAL_TLS_PATH: &str = "/api/settings/tls";
+pub const PORTAL_TLS_MAX_PEM_BYTES: usize = 128 * 1024;
+
+/// Certificate metadata of `GET`/`PUT /api/settings/tls` (admin only).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+pub struct PortalTlsCertificate {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub subject: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub issuer: String,
+    #[serde(default, deserialize_with = "null_to_empty_vec")]
+    pub dns_names: Vec<String>,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub not_before: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub not_after: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub fingerprint_sha256: String,
+    #[serde(default, deserialize_with = "null_as_zero_i64")]
+    pub days_remaining: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortalTlsManaged {
+    pub host_matches: bool,
+    pub certificate: PortalTlsCertificate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PortalTlsSettings {
+    Managed(PortalTlsManaged),
+    NotManaged { reason: String },
+}
+
+#[derive(Deserialize)]
+struct PortalTlsSettingsRaw {
+    #[serde(default)]
+    managed: bool,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    reason: String,
+    #[serde(default)]
+    host_matches: bool,
+    #[serde(default)]
+    certificate: Option<PortalTlsCertificate>,
+}
+
+#[derive(Deserialize)]
+struct PortalTlsUpdateRaw {
+    #[serde(default)]
+    ok: bool,
+    #[serde(default)]
+    host_matches: bool,
+    #[serde(default)]
+    certificate: Option<PortalTlsCertificate>,
+}
+
+fn invalid_portal_tls_response(reason: &str) -> String {
+    i18n::t_fmt("api.invalid_tls_response", &[("err", reason)])
+}
+
+pub fn parse_portal_tls_settings(body: &[u8]) -> Result<PortalTlsSettings, String> {
+    let raw: PortalTlsSettingsRaw = serde_json::from_slice(body).map_err(|err| {
+        invalid_portal_tls_response(&err.to_string())
+    })?;
+    if raw.managed {
+        let certificate = raw
+            .certificate
+            .ok_or_else(|| invalid_portal_tls_response("managed without certificate"))?;
+        Ok(PortalTlsSettings::Managed(PortalTlsManaged {
+            host_matches: raw.host_matches,
+            certificate,
+        }))
+    } else {
+        Ok(PortalTlsSettings::NotManaged { reason: raw.reason })
+    }
+}
+
+pub fn parse_portal_tls_update(body: &[u8]) -> Result<PortalTlsManaged, String> {
+    let raw: PortalTlsUpdateRaw = serde_json::from_slice(body).map_err(|err| {
+        invalid_portal_tls_response(&err.to_string())
+    })?;
+    if !raw.ok {
+        return Err(invalid_portal_tls_response("ok is not true"));
+    }
+    let certificate = raw
+        .certificate
+        .ok_or_else(|| invalid_portal_tls_response("missing certificate"))?;
+    Ok(PortalTlsManaged {
+        host_matches: raw.host_matches,
+        certificate,
+    })
+}
+
+/// Localized text for the known `PUT /api/settings/tls` refusals.
+pub fn map_portal_tls_error(detail: &str) -> Option<String> {
+    let detail = detail.trim();
+    let key = match detail {
+        "invalid certificate" => "api.tls_error_invalid_certificate",
+        "invalid private key" => "api.tls_error_invalid_key",
+        "certificate and key do not match" => "api.tls_error_mismatch",
+        "certificate is expired" => "api.tls_error_expired",
+        "certificate is not yet valid" => "api.tls_error_not_yet_valid",
+        "portal tls is not managed by controld" => "api.tls_error_not_managed",
+        _ => {
+            if let Some(host) = detail.strip_prefix("certificate does not match host ") {
+                return Some(i18n::t_fmt(
+                    "api.tls_error_host_mismatch",
+                    &[("host", host.trim())],
+                ));
+            }
+            return None;
+        }
+    };
+    Some(i18n::t(key).to_string())
+}
+
+pub fn validate_portal_tls_paths(cert_path: &str, key_path: &str) -> Result<(), String> {
+    if cert_path.trim().is_empty() {
+        return Err(i18n::t("api.tls_cert_path_required").to_string());
+    }
+    if key_path.trim().is_empty() {
+        return Err(i18n::t("api.tls_key_path_required").to_string());
+    }
+    Ok(())
+}
+
+fn portal_tls_too_large(path: &str) -> String {
+    let limit = format!("{} KiB", PORTAL_TLS_MAX_PEM_BYTES / 1024);
+    i18n::t_fmt(
+        "api.tls_path_too_large",
+        &[("path", path), ("limit", &limit)],
+    )
+}
+
+/// Reads a local PEM file as UTF-8, bounded to 128 KiB.
+pub fn read_portal_tls_pem(path: &str) -> Result<String, String> {
+    let trimmed = path.trim();
+    let file = Path::new(trimmed);
+    let metadata = match std::fs::metadata(file) {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(i18n::t_fmt(
+                "api.tls_path_missing",
+                &[("path", trimmed)],
+            ));
+        }
+        Err(err) => {
+            return Err(i18n::t_fmt(
+                "api.tls_path_unreadable",
+                &[("path", trimmed), ("err", &err.to_string())],
+            ));
+        }
+    };
+    if metadata.len() > PORTAL_TLS_MAX_PEM_BYTES as u64 {
+        return Err(portal_tls_too_large(trimmed));
+    }
+    let bytes = std::fs::read(file).map_err(|err| {
+        i18n::t_fmt(
+            "api.tls_path_unreadable",
+            &[("path", trimmed), ("err", &err.to_string())],
+        )
+    })?;
+    if bytes.len() > PORTAL_TLS_MAX_PEM_BYTES {
+        return Err(portal_tls_too_large(trimmed));
+    }
+    String::from_utf8(bytes).map_err(|_| {
+        i18n::t_fmt("api.tls_path_not_utf8", &[("path", trimmed)])
+    })
+}
+
+pub fn read_portal_tls_paths(
+    cert_path: &str,
+    key_path: &str,
+) -> Result<(String, String), String> {
+    validate_portal_tls_paths(cert_path, key_path)?;
+    let cert_pem = read_portal_tls_pem(cert_path)?;
+    let key_pem = read_portal_tls_pem(key_path)?;
+    Ok((cert_pem, key_pem))
+}
+
+pub fn portal_tls_update_body(cert_pem: &str, key_pem: &str) -> Value {
+    json!({ "cert_pem": cert_pem, "key_pem": key_pem })
+}
+
+pub fn fetch_portal_tls(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+) -> Result<PortalTlsSettings, String> {
+    let bytes = send_request(
+        base,
+        token,
+        tls,
+        "GET",
+        PORTAL_TLS_PATH,
+        None,
+        ACTION_TIMEOUT,
+    )?;
+    parse_portal_tls_settings(&bytes)
+}
+
+/// Reads the local PEM files, uploads them once to `PUT /api/settings/tls`
+/// and wipes the private key copies from memory afterwards.
+pub fn update_portal_tls(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    cert_path: &str,
+    key_path: &str,
+) -> Result<PortalTlsManaged, String> {
+    let (cert_pem, mut key_pem) = read_portal_tls_paths(cert_path, key_path)?;
+    let mut body = portal_tls_update_body(&cert_pem, &key_pem);
+    crate::backup::wipe(&mut key_pem);
+    let result = send_request_full_body(
+        base,
+        token,
+        tls,
+        "PUT",
+        PORTAL_TLS_PATH,
+        Some(&body),
+        ACTION_TIMEOUT,
+    );
+    if let Some(Value::String(secret)) = body.get_mut("key_pem") {
+        crate::backup::wipe(secret);
+    }
+    let response = match result {
+        Ok(response) => response,
+        Err((error, raw_body)) => {
+            let detail = error_detail(&raw_body);
+            return Err(map_portal_tls_error(&detail).unwrap_or(error.message));
+        }
+    };
+    parse_portal_tls_update(&response.bytes)
+}
+
 const TIMEZONE_SETTING_PATH: &str = "/api/settings/timezone";
 
 /// `GET`/`PUT /api/settings/timezone`.
@@ -16067,5 +16302,399 @@ mod update_freshness_tests {
             .unwrap_err();
         assert!(!error.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod portal_tls_api_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::path::PathBuf;
+    use std::thread::JoinHandle;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "sql-audit-portal-tls-{tag}-{}-{nanos}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn request_complete(request: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(request);
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+            return false;
+        };
+        let length = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())?
+            })
+            .unwrap_or(0);
+        body.len() >= length
+    }
+
+    fn serve_once(
+        status: &'static str,
+        body: impl Into<String>,
+    ) -> (String, JoinHandle<String>) {
+        let body = body.into();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            loop {
+                let read = stream.read(&mut buf).unwrap_or(0);
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..read]);
+                if request_complete(&request) {
+                    break;
+                }
+            }
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        (base, handle)
+    }
+
+    fn requested_body(request: &str) -> Value {
+        let (_, body) = request.split_once("\r\n\r\n").unwrap();
+        serde_json::from_str(body).unwrap()
+    }
+
+    fn managed_json(host_matches: bool, days: i64) -> String {
+        format!(
+            r#"{{"managed":true,"host_matches":{host_matches},"certificate":{{"subject":"CN=portal.example","issuer":"CN=Test CA","dns_names":["portal.example","www.portal.example"],"not_before":"2026-01-01T00:00:00Z","not_after":"2026-04-01T00:00:00Z","fingerprint_sha256":"aa:bb","days_remaining":{days}}}}}"#
+        )
+    }
+
+    fn expected_certificate() -> PortalTlsCertificate {
+        PortalTlsCertificate {
+            subject: "CN=portal.example".into(),
+            issuer: "CN=Test CA".into(),
+            dns_names: vec!["portal.example".into(), "www.portal.example".into()],
+            not_before: "2026-01-01T00:00:00Z".into(),
+            not_after: "2026-04-01T00:00:00Z".into(),
+            fingerprint_sha256: "aa:bb".into(),
+            days_remaining: 12,
+        }
+    }
+
+    #[test]
+    fn portal_tls_settings_parser_reads_managed_and_not_managed_contracts() {
+        let managed = parse_portal_tls_settings(managed_json(true, 12).as_bytes()).unwrap();
+        assert_eq!(
+            managed,
+            PortalTlsSettings::Managed(PortalTlsManaged {
+                host_matches: true,
+                certificate: expected_certificate(),
+            })
+        );
+
+        let not_managed = parse_portal_tls_settings(
+            br#"{"managed":false,"reason":"controld does not terminate TLS"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            not_managed,
+            PortalTlsSettings::NotManaged {
+                reason: "controld does not terminate TLS".into(),
+            }
+        );
+
+        let tolerant = parse_portal_tls_settings(
+            br#"{"managed":true,"host_matches":false,"certificate":{"subject":null,"dns_names":null,"days_remaining":null}}"#,
+        )
+        .unwrap();
+        let PortalTlsSettings::Managed(tolerant) = tolerant else {
+            panic!("expected managed");
+        };
+        assert!(!tolerant.host_matches);
+        assert!(tolerant.certificate.subject.is_empty());
+        assert!(tolerant.certificate.dns_names.is_empty());
+        assert_eq!(tolerant.certificate.days_remaining, 0);
+
+        let missing_certificate = parse_portal_tls_settings(br#"{"managed":true}"#).unwrap_err();
+        assert!(!missing_certificate.is_empty());
+        assert!(parse_portal_tls_settings(b"not json").is_err());
+    }
+
+    #[test]
+    fn portal_tls_update_parser_requires_ok_and_certificate() {
+        let body = format!(
+            r#"{{"ok":true,"host_matches":false,"certificate":{}}}"#,
+            r#"{"subject":"CN=portal.example","issuer":"CN=Test CA","dns_names":["portal.example","www.portal.example"],"not_before":"2026-01-01T00:00:00Z","not_after":"2026-04-01T00:00:00Z","fingerprint_sha256":"aa:bb","days_remaining":12}"#
+        );
+        let updated = parse_portal_tls_update(body.as_bytes()).unwrap();
+        assert!(!updated.host_matches);
+        assert_eq!(updated.certificate, expected_certificate());
+
+        let not_ok = format!(
+            r#"{{"ok":false,"host_matches":true,"certificate":{}}}"#,
+            r#"{"subject":"CN=x"}"#
+        );
+        assert!(parse_portal_tls_update(not_ok.as_bytes()).is_err());
+        assert!(parse_portal_tls_update(br#"{"ok":true}"#).is_err());
+        assert!(parse_portal_tls_update(b"nope").is_err());
+    }
+
+    #[test]
+    fn portal_tls_request_body_is_the_exact_contract() {
+        assert_eq!(
+            portal_tls_update_body("CERT PEM", "KEY PEM"),
+            json!({"cert_pem": "CERT PEM", "key_pem": "KEY PEM"})
+        );
+        assert_eq!(PORTAL_TLS_MAX_PEM_BYTES, 128 * 1024);
+        assert_eq!(PORTAL_TLS_PATH, "/api/settings/tls");
+    }
+
+    #[test]
+    fn portal_tls_paths_validate_and_read_utf8_pem_with_size_limit() {
+        let dir = TempDir::new("paths");
+        let cert = dir.path().join("portal.crt");
+        let key = dir.path().join("portal.key");
+        let cert_pem = "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----\n";
+        let key_pem = "-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----\n";
+        std::fs::write(&cert, cert_pem).unwrap();
+        std::fs::write(&key, key_pem).unwrap();
+
+        let cert_arg = format!("  {}  ", cert.display());
+        let key_arg = format!("  {}  ", key.display());
+        assert_eq!(
+            read_portal_tls_paths(&cert_arg, &key_arg).unwrap(),
+            (cert_pem.to_string(), key_pem.to_string())
+        );
+
+        let empty_cert = read_portal_tls_paths("  ", &key_arg).unwrap_err();
+        assert_eq!(empty_cert, i18n::t("api.tls_cert_path_required"));
+        let empty_key = read_portal_tls_paths(&cert_arg, "").unwrap_err();
+        assert_eq!(empty_key, i18n::t("api.tls_key_path_required"));
+
+        let missing = dir.path().join("missing.pem");
+        let err = read_portal_tls_pem(missing.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("missing.pem"), "{err}");
+        assert_eq!(err, i18n::t_fmt("api.tls_path_missing", &[("path", missing.to_str().unwrap())]));
+
+        let oversized = dir.path().join("oversized.pem");
+        std::fs::write(&oversized, vec![b'a'; PORTAL_TLS_MAX_PEM_BYTES + 1]).unwrap();
+        let err = read_portal_tls_pem(oversized.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("oversized.pem"), "{err}");
+        assert!(err.contains("128 KiB"), "{err}");
+        assert_eq!(
+            err,
+            i18n::t_fmt(
+                "api.tls_path_too_large",
+                &[("path", oversized.to_str().unwrap()), ("limit", "128 KiB")]
+            )
+        );
+
+        let invalid_utf8 = dir.path().join("binary.pem");
+        std::fs::write(&invalid_utf8, [0xff, 0xfe, 0x00]).unwrap();
+        let err = read_portal_tls_pem(invalid_utf8.to_str().unwrap()).unwrap_err();
+        assert_eq!(
+            err,
+            i18n::t_fmt(
+                "api.tls_path_not_utf8",
+                &[("path", invalid_utf8.to_str().unwrap())]
+            )
+        );
+
+        let directory = dir.path().join("folder");
+        std::fs::create_dir_all(&directory).unwrap();
+        let err = read_portal_tls_pem(directory.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("folder"), "{err}");
+    }
+
+    #[test]
+    fn portal_tls_error_mapping_localizes_known_backend_errors() {
+        for (detail, expected) in [
+            ("invalid certificate", "El certificado no es válido (PEM X.509)"),
+            ("invalid private key", "La clave privada no es válida"),
+            ("certificate and key do not match", "El certificado y la clave privada no corresponden"),
+            ("certificate is expired", "El certificado está vencido"),
+            ("certificate is not yet valid", "El certificado todavía no es válido"),
+            (
+                "certificate does not match host portal.example",
+                "El certificado no coincide con el host portal.example",
+            ),
+            (
+                "portal tls is not managed by controld",
+                "El TLS del portal no lo gestiona controld",
+            ),
+        ] {
+            assert_eq!(
+                map_portal_tls_error(detail).as_deref(),
+                Some(expected),
+                "{detail}"
+            );
+        }
+        assert_eq!(
+            map_portal_tls_error("  certificate is expired\n").as_deref(),
+            Some("El certificado está vencido")
+        );
+        assert_eq!(map_portal_tls_error("something else"), None);
+    }
+
+    #[test]
+    fn portal_tls_wire_contract_reads_and_puts_and_maps_errors() {
+        let tls = TlsConfig::default();
+        let (base, server) = serve_once("200 OK", managed_json(true, 12));
+        let settings = fetch_portal_tls(&base, "tok", &tls).unwrap();
+        let request = server.join().unwrap();
+        assert!(request.starts_with("GET /api/settings/tls HTTP/1.1\r\n"), "{request}");
+        assert!(request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer tok\r\n"));
+        let PortalTlsSettings::Managed(managed) = settings else {
+            panic!("expected managed");
+        };
+        assert!(managed.host_matches);
+        assert_eq!(managed.certificate, expected_certificate());
+
+        let dir = TempDir::new("wire");
+        let cert = dir.path().join("portal.crt");
+        let key = dir.path().join("portal.key");
+        let cert_pem = "CERT FILE\n";
+        let key_pem = "KEY FILE\n";
+        std::fs::write(&cert, cert_pem).unwrap();
+        std::fs::write(&key, key_pem).unwrap();
+        let update_body = format!(
+            r#"{{"ok":true,"host_matches":false,"certificate":{}}}"#,
+            r#"{"subject":"CN=portal.example","issuer":"CN=Test CA","dns_names":["portal.example","www.portal.example"],"not_before":"2026-01-01T00:00:00Z","not_after":"2026-04-01T00:00:00Z","fingerprint_sha256":"aa:bb","days_remaining":12}"#
+        );
+        let (base, server) = serve_once("200 OK", update_body);
+        let updated = update_portal_tls(
+            &base,
+            "tok",
+            &tls,
+            cert.to_str().unwrap(),
+            key.to_str().unwrap(),
+        )
+        .unwrap();
+        let request = server.join().unwrap();
+        assert!(request.starts_with("PUT /api/settings/tls HTTP/1.1\r\n"), "{request}");
+        assert!(request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer tok\r\n"));
+        assert_eq!(
+            requested_body(&request),
+            json!({"cert_pem": cert_pem, "key_pem": key_pem})
+        );
+        assert!(!updated.host_matches);
+        assert_eq!(updated.certificate, expected_certificate());
+
+        let (base, server) = serve_once(
+            "400 Bad Request",
+            r#"{"error":"certificate and key do not match"}"#,
+        );
+        let err = update_portal_tls(
+            &base,
+            "tok",
+            &tls,
+            cert.to_str().unwrap(),
+            key.to_str().unwrap(),
+        )
+        .unwrap_err();
+        let request = server.join().unwrap();
+        assert_eq!(err, "El certificado y la clave privada no corresponden");
+        assert!(!err.contains("KEY FILE"), "{err}");
+        assert!(request.starts_with("PUT /api/settings/tls HTTP/1.1\r\n"));
+
+        let (base, server) = serve_once(
+            "409 Conflict",
+            r#"{"error":"portal tls is not managed by controld"}"#,
+        );
+        let err = update_portal_tls(
+            &base,
+            "tok",
+            &tls,
+            cert.to_str().unwrap(),
+            key.to_str().unwrap(),
+        )
+        .unwrap_err();
+        server.join().unwrap();
+        assert_eq!(err, "El TLS del portal no lo gestiona controld");
+
+        let (base, server) = serve_once(
+            "400 Bad Request",
+            r#"{"error":"certificate does not match host portal.example"}"#,
+        );
+        let err = update_portal_tls(
+            &base,
+            "tok",
+            &tls,
+            cert.to_str().unwrap(),
+            key.to_str().unwrap(),
+        )
+        .unwrap_err();
+        server.join().unwrap();
+        assert_eq!(err, "El certificado no coincide con el host portal.example");
+    }
+
+    #[test]
+    fn portal_tls_i18n_keys_exist_in_both_locales() {
+        fn value<'a>(table: &'a [(&str, &str)], key: &str) -> Option<&'a str> {
+            table
+                .iter()
+                .find(|(entry, _)| *entry == key)
+                .map(|(_, text)| *text)
+        }
+        for key in [
+            "api.invalid_tls_response",
+            "api.tls_error_invalid_certificate",
+            "api.tls_error_invalid_key",
+            "api.tls_error_mismatch",
+            "api.tls_error_expired",
+            "api.tls_error_not_yet_valid",
+            "api.tls_error_host_mismatch",
+            "api.tls_error_not_managed",
+            "api.tls_cert_path_required",
+            "api.tls_key_path_required",
+            "api.tls_path_missing",
+            "api.tls_path_unreadable",
+            "api.tls_path_too_large",
+            "api.tls_path_not_utf8",
+        ] {
+            assert!(
+                value(crate::i18n::tables::api::ES, key).is_some_and(|text| !text.trim().is_empty()),
+                "missing ES key {key}"
+            );
+            assert!(
+                value(crate::i18n::tables::api::EN, key).is_some_and(|text| !text.trim().is_empty()),
+                "missing EN key {key}"
+            );
+        }
     }
 }

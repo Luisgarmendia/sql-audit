@@ -60,6 +60,8 @@ mod noise_view;
 mod notes_view;
 mod palette_model;
 mod palette_view;
+mod portal_tls_model;
+mod portal_tls_view;
 mod reactive_view;
 mod recommended_view;
 mod remote_view;
@@ -91,6 +93,8 @@ const FORM_CATEGORY_KEYS: [&str; 5] = ["login", "permission", "ddl", "dml", "adm
 // shared text field enum has no dedicated variant yet.
 pub(super) const SERVER_URL_FIELD_INDEX: usize = 1001;
 pub(super) const SERVER_CA_FIELD_INDEX: usize = 1002;
+pub(super) const PORTAL_TLS_CERT_FIELD_INDEX: usize = 1003;
+pub(super) const PORTAL_TLS_KEY_FIELD_INDEX: usize = 1004;
 
 fn table_text(lang: i18n::Lang, key: &'static str) -> &'static str {
     let table = match lang {
@@ -2264,6 +2268,7 @@ pub struct ControlPlane {
     api_base: String,
     api_source: api::ApiBaseSource,
     server: server_settings::ServerSettingsState,
+    portal_tls: portal_tls_model::PortalTlsState,
     token: Option<String>,
     tls: api::TlsConfig,
     startup_error: Option<String>,
@@ -2417,6 +2422,7 @@ impl ControlPlane {
             api_base,
             api_source,
             server,
+            portal_tls: portal_tls_model::PortalTlsState::new(),
             token,
             tls,
             startup_error: startup_error.clone(),
@@ -3139,6 +3145,7 @@ impl ControlPlane {
             self.refresh_notifications(cx);
             self.refresh_backup_settings(cx);
             self.refresh_security(cx);
+            self.refresh_portal_tls(cx);
         }
         if self.view == View::Logs {
             self.fetch_logs(logs_view::LogsFetch::Latest, cx);
@@ -4044,6 +4051,7 @@ impl ControlPlane {
             self.evidence.close();
             self.retention_focused = false;
             self.server.blur();
+            self.portal_tls.close();
             self.backup_form = None;
             if previous == View::Agents {
                 self.agents_filter = None;
@@ -4094,6 +4102,7 @@ impl ControlPlane {
                 self.refresh_notifications(cx);
                 self.refresh_backup_settings(cx);
                 self.refresh_security(cx);
+                self.refresh_portal_tls(cx);
             }
             if view == View::Agents {
                 self.probe_remote(cx);
@@ -5085,6 +5094,10 @@ impl ControlPlane {
         }
         if self.view == View::Settings && self.server.focused.is_some() {
             self.server_key(event, cx);
+            return;
+        }
+        if self.view == View::Settings && self.portal_tls.focused.is_some() {
+            self.portal_tls_key(event, cx);
             return;
         }
         if self.view == View::Settings && self.backup_schedule_focused() {
@@ -9753,7 +9766,10 @@ impl ControlPlane {
                         .child(status);
                 }
                 settings_nav::SettingsSection::Server => {
-                    pane_content = pane_content.child(control_plane_section).child(status);
+                    pane_content = pane_content
+                        .child(control_plane_section)
+                        .child(self.render_portal_tls_section(cx))
+                        .child(status);
                 }
                 _ => {
                     pane_content = pane_content.child(status);
@@ -9984,7 +10000,9 @@ impl ControlPlane {
             settings_nav::SettingsSection::Appearance => pane_content
                 .child(theme_section)
                 .child(language_section),
-            settings_nav::SettingsSection::Server => pane_content.child(control_plane_section),
+            settings_nav::SettingsSection::Server => pane_content
+                .child(control_plane_section)
+                .child(self.render_portal_tls_section(cx)),
             settings_nav::SettingsSection::StorageRetention => pane_content
                 .child(storage_section)
                 .child(retention_section),
@@ -10453,6 +10471,10 @@ impl Render for ControlPlane {
                     }
                     if this.server.focused.is_some() {
                         this.server.blur();
+                        cx.notify();
+                    }
+                    if this.portal_tls.focused.is_some() {
+                        this.portal_tls.blur();
                         cx.notify();
                     }
                     if this.evidence.focused {

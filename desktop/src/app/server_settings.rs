@@ -132,6 +132,7 @@ impl ControlPlane {
         self.zone.focused = false;
         self.backup_schedule.blur();
         self.security.blur();
+        self.portal_tls.blur();
         self.server.focus_field(index);
         cx.notify();
     }

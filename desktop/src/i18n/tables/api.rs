@@ -375,6 +375,53 @@ pub static ES: &[(&str, &str)] = &[
     ("api.report_kind_instance", "Instancia"),
     ("api.report_kind_risk", "Actividad para revisar"),
     ("api.report_kind_trends", "Tendencias"),
+    (
+        "api.invalid_tls_response",
+        "Respuesta no válida del certificado TLS del portal: {err}",
+    ),
+    (
+        "api.tls_error_invalid_certificate",
+        "El certificado no es válido (PEM X.509)",
+    ),
+    ("api.tls_error_invalid_key", "La clave privada no es válida"),
+    (
+        "api.tls_error_mismatch",
+        "El certificado y la clave privada no corresponden",
+    ),
+    ("api.tls_error_expired", "El certificado está vencido"),
+    (
+        "api.tls_error_not_yet_valid",
+        "El certificado todavía no es válido",
+    ),
+    (
+        "api.tls_error_host_mismatch",
+        "El certificado no coincide con el host {host}",
+    ),
+    (
+        "api.tls_error_not_managed",
+        "El TLS del portal no lo gestiona controld",
+    ),
+    (
+        "api.tls_cert_path_required",
+        "Indica la ruta del archivo del certificado",
+    ),
+    (
+        "api.tls_key_path_required",
+        "Indica la ruta del archivo de la clave privada",
+    ),
+    ("api.tls_path_missing", "No se encontró el archivo {path}"),
+    (
+        "api.tls_path_unreadable",
+        "No se pudo leer el archivo {path}: {err}",
+    ),
+    (
+        "api.tls_path_too_large",
+        "El archivo {path} supera el máximo de {limit}",
+    ),
+    (
+        "api.tls_path_not_utf8",
+        "El archivo {path} no es texto UTF-8 válido",
+    ),
 ];
 
 pub static EN: &[(&str, &str)] = &[
@@ -751,4 +798,51 @@ pub static EN: &[(&str, &str)] = &[
     ("api.report_kind_instance", "Instance"),
     ("api.report_kind_risk", "Activity to review"),
     ("api.report_kind_trends", "Trends"),
+    (
+        "api.invalid_tls_response",
+        "Invalid portal TLS certificate response: {err}",
+    ),
+    (
+        "api.tls_error_invalid_certificate",
+        "The certificate is not valid (X.509 PEM)",
+    ),
+    ("api.tls_error_invalid_key", "The private key is not valid"),
+    (
+        "api.tls_error_mismatch",
+        "The certificate and private key do not match",
+    ),
+    ("api.tls_error_expired", "The certificate is expired"),
+    (
+        "api.tls_error_not_yet_valid",
+        "The certificate is not yet valid",
+    ),
+    (
+        "api.tls_error_host_mismatch",
+        "The certificate does not match host {host}",
+    ),
+    (
+        "api.tls_error_not_managed",
+        "Portal TLS is not managed by controld",
+    ),
+    (
+        "api.tls_cert_path_required",
+        "Enter the certificate file path",
+    ),
+    (
+        "api.tls_key_path_required",
+        "Enter the private key file path",
+    ),
+    ("api.tls_path_missing", "File not found: {path}"),
+    (
+        "api.tls_path_unreadable",
+        "Could not read file {path}: {err}",
+    ),
+    (
+        "api.tls_path_too_large",
+        "File {path} exceeds the maximum of {limit}",
+    ),
+    (
+        "api.tls_path_not_utf8",
+        "File {path} is not valid UTF-8 text",
+    ),
 ];

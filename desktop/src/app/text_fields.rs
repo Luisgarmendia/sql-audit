@@ -83,6 +83,16 @@ macro_rules! field_slot {
                 &$($m)? $this.server.ca_edit,
                 EditOpts::default(),
             )),
+            FieldId::Backup(i) if i == super::PORTAL_TLS_CERT_FIELD_INDEX => Some((
+                &$($m)? $this.portal_tls.cert_path,
+                &$($m)? $this.portal_tls.cert_edit,
+                EditOpts::default(),
+            )),
+            FieldId::Backup(i) if i == super::PORTAL_TLS_KEY_FIELD_INDEX => Some((
+                &$($m)? $this.portal_tls.key_path,
+                &$($m)? $this.portal_tls.key_edit,
+                EditOpts::default(),
+            )),
             FieldId::Backup(i) => $this
                 .backup_form
                 .$as()
@@ -526,6 +536,12 @@ impl ControlPlane {
                 _ => FieldId::Backup(super::SERVER_URL_FIELD_INDEX),
             });
         }
+        if self.view == View::Settings && self.portal_tls.focused.is_some() {
+            return Some(match self.portal_tls.focused {
+                Some(1) => FieldId::Backup(super::PORTAL_TLS_KEY_FIELD_INDEX),
+                _ => FieldId::Backup(super::PORTAL_TLS_CERT_FIELD_INDEX),
+            });
+        }
         if self.view == View::Settings && self.backup_schedule_focused() {
             return self
                 .backup_schedule
@@ -725,6 +741,12 @@ impl ControlPlane {
             {
                 self.server.probe_status = None;
                 self.server.save_error = None;
+            }
+            FieldId::Backup(i)
+                if i == super::PORTAL_TLS_CERT_FIELD_INDEX
+                    || i == super::PORTAL_TLS_KEY_FIELD_INDEX =>
+            {
+                self.portal_tls.edited();
             }
             FieldId::Backup(_) => {
                 if let Some(backup) = self.backup_form.as_mut() {

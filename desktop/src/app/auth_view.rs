@@ -96,6 +96,7 @@ impl ControlPlane {
         self.statement_focused = false;
         self.dropdown.close();
         self.smtp = smtp::SmtpForm::default();
+        self.portal_tls.reset();
         self.ldap.reset();
         self.archive = archive_view::ArchiveState::new();
         self.set_statement_draft(String::new());
@@ -129,6 +130,7 @@ impl ControlPlane {
             self.refresh_smtp(cx);
             self.refresh_ldap(cx);
             self.refresh_security_mfa(cx);
+            self.refresh_portal_tls(cx);
         }
     }
 
