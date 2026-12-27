@@ -642,6 +642,14 @@ arguments or configuration were rejected.
 | Key not PEM | `La clave TLS debe estar en formato PEM: {path}` | `TLS key must be PEM: {path}` |
 | PKCS#12/PFX bundle | `Paquete PKCS#12 no soportado; exporte el certificado y la clave como PEM` | `PKCS#12 bundles are not supported; export the certificate and key as PEM` |
 | Invalid time zone name | `Zona horaria IANA inválida: {value}` | `Invalid IANA time zone: {value}` |
+| File picker failed to open | `No se pudo abrir el selector de archivos: {error}` | `Could not open the file picker: {error}` |
+| File picker unavailable (non-Windows) | `El selector de archivos solo está disponible en Windows` | `File picker is only available on Windows` |
+
+The wizard selects the platform time zone from a dropdown (419 IANA zones plus **Mantener
+la actual** / **Keep current**), so the invalid-name error only applies to `/quiet`
+`PLATFORM_TIMEZONE` or non-wizard input. The wizard file fields open the Windows file picker
+with **Examinar…** / **Browse…**; cancelling leaves the field unchanged and picker failures
+show the messages above.
 
 Non-fatal after-install steps are logged as warnings in the setup log and do not fail the
 install: firewall rule creation (`[WARN] could not create firewall rule for TCP port {port}: {error}`),

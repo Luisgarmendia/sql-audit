@@ -53,7 +53,7 @@ stateDiagram-v2
 make host-installer
 ```
 
-`VERSION` defaults to `0.1.74` (`Makefile` `VERSION ?= 0.1.74`) and is stamped into the Go binary
+`VERSION` defaults to `0.1.75` (`Makefile` `VERSION ?= 0.1.75`) and is stamped into the Go binary
 (`GO_VERSION_LDFLAGS`) and into every output name. The target builds `controld.exe`, the
 desktop console, the TUI panel, the platform and agent setup stubs and the release agent
 binary, then runs `packhost` (`Makefile`). Outputs in `dist/` (`README.md`;
@@ -116,6 +116,17 @@ Defaults come from `desktop/src/bin/platform_setup/plan.rs:InstallConfig::defaul
 (`HTTP_ADDR=127.0.0.1:8080`, `GRPC_ADDR=0.0.0.0:9443`); `/installdir` and `/datadir` win over
 the `INSTALL_DIR`/`DATA_DIR` overrides (`InstallConfig::from_args`).
 
+In the wizard, entering an `https://` `PUBLIC_URL` or a TLS certificate/key switches an
+untouched default `127.0.0.1:8080` bind to the HTTPS default `0.0.0.0:443`; the auto-switch
+is one-way and never overwrites a custom bind. The `/quiet` defaults stay
+`127.0.0.1:8080`.
+
+In the wizard, the platform time zone is chosen from a dropdown, the file fields
+(`CA_CERT`, `HTTP_TLS_CERT`, `HTTP_TLS_KEY`, `CLIENT_CA_CERT`) have an **Examinar…** /
+**Browse…** button while still accepting a typed or pasted path, and every editable
+text/file field and the time zone show an **i** icon with a description of the field
+(Spanish and English).
+
 ### Roles
 
 One installer package serves three roles (`plan.rs:InstallRole`), recorded in
@@ -134,29 +145,37 @@ installation is rejected with `Cannot change this installation from <current> to
 
 ### Portal fields (Full and Server)
 
-- `PUBLIC_URL`: public console URL. Required and `https://` when `HTTP_ADDR` is
-  non-loopback; used for the printed console URL and the local client configuration
-  (`server.conf`, `api-base.txt`). It is not passed to `controld`; incident links use the
-  daemon's `--public-url` separately.
+- `PUBLIC_URL`: public console URL, for example `https://host` (port 443 implicit; a custom
+  port is written explicitly). Required and `https://` when `HTTP_ADDR` is non-loopback;
+  used for the printed console URL and the local client configuration (`server.conf`,
+  `api-base.txt`). It is not passed to `controld`; incident links use the daemon's
+  `--public-url` separately.
 - `HTTP_ADDR`: portal bind address, passed to `install-service --http-addr`. A non-loopback
-  bind requires TLS and an `https://` `PUBLIC_URL`.
+  bind requires TLS and an `https://` `PUBLIC_URL`. In the wizard an `https://` `PUBLIC_URL`
+  or a TLS certificate/key switches an untouched default `127.0.0.1:8080` to `0.0.0.0:443`;
+  custom binds are never overwritten.
 - `HTTP_HOSTS` (alias `HTTP_TLS_HOSTS`): comma-separated allowed `Host` names/IPs passed as
   `--http-hosts`; the non-loopback `PUBLIC_URL` host is added automatically.
 - `HTTP_TLS_CERT` / `HTTP_TLS_KEY`: required together. The certificate may be a PEM chain or a
   DER certificate converted to `<data-dir>\http-tls-cert.pem`; the key must be PEM.
   PKCS#12/PFX bundles are rejected with guidance to export PEM. Both paths are passed to
-  `install-service` (`--http-tls-cert`, `--http-tls-key`).
+  `install-service` (`--http-tls-cert`, `--http-tls-key`). In the wizard both fields offer an
+  **Examinar…** / **Browse…** button (native Windows file picker filtered to
+  PEM/CRT/CER/KEY); cancelling keeps the current path and non-Windows reports that the picker
+  is unavailable. Typed or pasted paths remain accepted.
 - `CLIENT_CA_CERT`: readable CA bundle. `full` copies it to `%APPDATA%\SQL Audit Platform\server-ca.pem`
   and writes `ca_cert=server-ca.pem` in `server.conf`; `server` only validates the path and
   does not configure `controld` trust or copy it.
 - `PLATFORM_TIMEZONE`: optional IANA time zone applied best-effort after the service starts
   via `PUT /api/settings/timezone` using `<data-dir>\admin.token`; failures are warnings and
-  blank leaves the stored default.
+  blank leaves the stored default. In the wizard it is selected from a dropdown of 419 IANA
+  zones plus **Mantener la actual** / **Keep current** (no free-text editing). In `/quiet`
+  `PLATFORM_TIMEZONE` is unchanged and validated with the existing IANA name check.
 
 When elevated and `HTTP_ADDR` is non-loopback, the installer opens the Windows Firewall TCP
-port for the portal with `netsh` (best effort; a failure is logged). `install-service` opens
-the gRPC firewall rule. The end-to-end remote procedure is in
-[Remote deployment](remote-deployment.md).
+port for the portal with `netsh` (best effort; a failure is logged), using the port of
+`HTTP_ADDR` (443 with the default HTTPS bind). `install-service` opens the gRPC firewall
+rule. The end-to-end remote procedure is in [Remote deployment](remote-deployment.md).
 
 What an install does (`desktop/src/bin/platform_setup/core.rs:install`):
 

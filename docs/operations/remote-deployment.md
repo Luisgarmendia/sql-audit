@@ -28,7 +28,7 @@ desktop server configuration (`server.conf`). The local single-machine setup is 
 flowchart LR
     subgraph server["Windows control-plane server"]
         setup["sqlaudit-platform-setup /role=server<br/>or /role=full"]
-        svc["SqlAuditPlatformControl<br/>HTTPS :8443 · gRPC mTLS :9443"]
+        svc["SqlAuditPlatformControl<br/>HTTPS :443 · gRPC mTLS :9443"]
         data[("DATA_DIR<br/>controld.db, CA, admin.token")]
         setup --> svc
         svc --> data
@@ -64,17 +64,20 @@ rejected and requires uninstalling first.
 
 On the control-plane server:
 
-- Pick the public DNS name for the portal, for example `audit.example.com`, and a port, for
-  example `8443`. Remote clients require `https://`; plain `http://` is accepted only for
-  loopback.
+- Pick the public DNS name for the portal, for example `audit.example.com`. HTTPS uses port
+  443 by default, implicit in `https://audit.example.com`; custom ports remain supported when
+  entered explicitly. Remote clients require `https://`; plain `http://` is accepted only
+  for loopback.
 - Obtain the portal TLS certificate chain (PEM with the leaf first and intermediates, or a
   single DER certificate, `.cer`/`.crt`) and the private key in PEM. PKCS#12/PFX bundles are
   rejected; export the certificate and key as PEM first.
 - If the portal certificate is issued by a private CA, keep the CA certificate bundle to
   install on client workstations.
-- Choose the HTTP listen address. Use `0.0.0.0:8443` to accept connections on all
-  interfaces; a non-loopback address requires `HTTP_TLS_CERT` and `HTTP_TLS_KEY` plus an
-  `https://` `PUBLIC_URL`.
+- Choose the HTTP listen address. Use `0.0.0.0:443` to accept connections on all interfaces;
+  a non-loopback address requires `HTTP_TLS_CERT` and `HTTP_TLS_KEY` plus an `https://`
+  `PUBLIC_URL`. In the wizard, entering an `https://` `PUBLIC_URL` or a TLS certificate/key
+  switches an untouched default `127.0.0.1:8080` bind to `0.0.0.0:443`; a custom address you
+  entered is never overwritten. The `/quiet` defaults are unchanged.
 - Keep TCP 9443 reachable from database servers for agent mTLS; the default `GRPC_ADDR` is
   `0.0.0.0:9443`. Set `ADVERTISE_ADDR=https://<host>:9443` to the hostname agents dial
   (default derived from the machine hostname). The control-plane gRPC certificate is
@@ -84,8 +87,9 @@ On the control-plane server:
 - Plan the optional allowed host list (`HTTP_HOSTS`) if clients reach the portal through
   names other than `PUBLIC_URL`; the non-loopback `PUBLIC_URL` host is added automatically.
 - The installer opens Windows Firewall ports only when elevated and only for a
-  non-loopback HTTP bind (portal rule) and through `controld install-service` (gRPC rule).
-  Review the log if the rule cannot be created.
+  non-loopback HTTP bind (portal rule, on the port of `HTTP_ADDR`, 443 with the default HTTPS
+  bind) and through `controld install-service` (gRPC rule). Review the log if the rule cannot
+  be created.
 
 ## Install the server (`server` or `full`)
 
@@ -94,14 +98,18 @@ desktop console and TUI and should get a ready local client configuration. Both 
 the same portal fields.
 
 Wizard: run `sqlaudit-platform-setup-<version>.exe`, select **Servidor** or **Completo**,
-fill the portal fields and continue.
+fill the portal fields and continue. In these roles the platform time zone is chosen from a
+dropdown (419 IANA zones plus **Mantener la actual** / **Keep current**), the TLS and CA
+fields have **Examinar…** / **Browse…** file-picker buttons (typed or pasted paths still
+work), and every editable text/file field and the time zone have an **i** info tooltip
+describing it.
 
 Unattended example for a server:
 
 ```powershell
 .\sqlaudit-platform-setup-<version>.exe /quiet /role=server `
-  PUBLIC_URL=https://audit.example.com:8443 `
-  HTTP_ADDR=0.0.0.0:8443 `
+  PUBLIC_URL=https://audit.example.com `
+  HTTP_ADDR=0.0.0.0:443 `
   HTTP_TLS_CERT=C:\certs\portal-chain.pem `
   HTTP_TLS_KEY=C:\certs\portal.key `
   HTTP_HOSTS=audit.example.com `
@@ -114,12 +122,18 @@ Unattended example for a full install on the server host:
 
 ```powershell
 .\sqlaudit-platform-setup-<version>.exe /quiet /role=full `
-  PUBLIC_URL=https://audit.example.com:8443 `
-  HTTP_ADDR=0.0.0.0:8443 `
+  PUBLIC_URL=https://audit.example.com `
+  HTTP_ADDR=0.0.0.0:443 `
   HTTP_TLS_CERT=C:\certs\portal-chain.pem `
   HTTP_TLS_KEY=C:\certs\portal.key `
   CLIENT_CA_CERT=C:\certs\corp-ca.pem
 ```
+
+HTTPS on port 443 is the default and the examples omit the port because it is implicit in
+`https://`. Custom ports remain supported: enter the port explicitly in both `PUBLIC_URL`
+and `HTTP_ADDR` (for example `PUBLIC_URL=https://audit.example.com:<port>` and
+`HTTP_ADDR=0.0.0.0:<port>`); the installer never overwrites a custom bind. In `/quiet` mode
+the `InstallConfig` defaults and explicit `KEY=VALUE` overrides are unchanged.
 
 `/server`, `/client` and `ROLE=full|server|client` are equivalent role spellings. Quiet
 keys are parsed from `KEY=VALUE` arguments.
@@ -128,13 +142,13 @@ keys are parsed from `KEY=VALUE` arguments.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `PUBLIC_URL` | derived from `HTTP_ADDR` | Public console URL. In `full` it is written to the local client configuration (`server.conf`, `api-base.txt`); in both roles it is printed as the console URL. Required and `https://` when `HTTP_ADDR` is non-loopback. It is not passed to `controld`; incident notification links use `controld`'s own `--public-url`/`CONTROLD_PUBLIC_URL` separately. |
-| `HTTP_ADDR` | `127.0.0.1:8080` | HTTP portal bind address, passed to `controld install-service --http-addr`. A non-loopback bind requires TLS and an `https://` `PUBLIC_URL`. |
+| `PUBLIC_URL` | derived from `HTTP_ADDR` | Public console URL, for example `https://audit.example.com` (port 443 implicit; custom ports are written explicitly). In `full` it is written to the local client configuration (`server.conf`, `api-base.txt`); in both roles it is printed as the console URL. Required and `https://` when `HTTP_ADDR` is non-loopback. It is not passed to `controld`; incident notification links use `controld`'s own `--public-url`/`CONTROLD_PUBLIC_URL` separately. |
+| `HTTP_ADDR` | `127.0.0.1:8080` | HTTP portal bind address, passed to `controld install-service --http-addr`. A non-loopback bind requires TLS and an `https://` `PUBLIC_URL`. In the wizard, an `https://` `PUBLIC_URL` or a TLS certificate/key switches an untouched default `127.0.0.1:8080` to `0.0.0.0:443` (the auto-switch is one-way and never overwrites a custom bind); `/quiet` keeps the `127.0.0.1:8080` default. |
 | `HTTP_HOSTS` (`HTTP_TLS_HOSTS`) | unset | Comma-separated additional `Host` header names or IPs allowed by controld, passed as `--http-hosts`; the non-loopback `PUBLIC_URL` host is appended automatically. |
-| `HTTP_TLS_CERT` | unset | Portal certificate chain; PEM is passed as-is, a DER certificate is converted to `<DATA_DIR>\http-tls-cert.pem`. Must be given together with `HTTP_TLS_KEY`. |
-| `HTTP_TLS_KEY` | unset | Portal private key in PEM; PKCS#12/PFX is rejected with guidance to export PEM. |
-| `CLIENT_CA_CERT` | unset | Optional CA bundle path for the local client. In `full` it is copied to `%APPDATA%\SQL Audit Platform\server-ca.pem` and written as `ca_cert=server-ca.pem` in `server.conf`. In `server` it is only validated as readable; it is not copied and does not configure `controld` trust. |
-| `PLATFORM_TIMEZONE` | unset | Optional IANA time zone applied best-effort after the service starts through `PUT /api/settings/timezone` using `<DATA_DIR>\admin.token` (skipped with a warning if the token is missing or the update fails); blank leaves the stored default. |
+| `HTTP_TLS_CERT` | unset | Portal certificate chain; PEM is passed as-is, a DER certificate is converted to `<DATA_DIR>\http-tls-cert.pem`. Must be given together with `HTTP_TLS_KEY`. In the wizard the field has an **Examinar…** / **Browse…** button and still accepts a typed or pasted path. |
+| `HTTP_TLS_KEY` | unset | Portal private key in PEM; PKCS#12/PFX is rejected with guidance to export PEM. In the wizard the field has an **Examinar…** / **Browse…** button and still accepts a typed or pasted path. |
+| `CLIENT_CA_CERT` | unset | Optional CA bundle path for the local client. In `full` it is copied to `%APPDATA%\SQL Audit Platform\server-ca.pem` and written as `ca_cert=server-ca.pem` in `server.conf`. In `server` it is only validated as readable; it is not copied and does not configure `controld` trust. In the wizard the field has an **Examinar…** / **Browse…** button and still accepts a typed or pasted path. |
+| `PLATFORM_TIMEZONE` | unset | Optional IANA time zone applied best-effort after the service starts through `PUT /api/settings/timezone` using `<DATA_DIR>\admin.token` (skipped with a warning if the token is missing or the update fails); blank leaves the stored default. In the wizard it is picked from a dropdown of 419 IANA zones plus **Mantener la actual** / **Keep current** (no free-text editing); in `/quiet` `PLATFORM_TIMEZONE` is unchanged and validated by the same IANA name check. |
 | `GRPC_ADDR` / `ADVERTISE_ADDR` | `0.0.0.0:9443` / hostname | Agent gRPC listener and advertised `https://host:port` endpoint baked into generated agent installers. |
 | `INSTALL_DIR` / `DATA_DIR` | `C:\Program Files\SQL Audit Platform\platform` / `C:\ProgramData\SQL Audit Platform\platform` | Installation and data directories; `/installdir=` and `/datadir=` win over the keys. |
 
@@ -150,8 +164,9 @@ What the `server` role does:
    `<DATA_DIR>\agent-bin`.
 2. Runs `controld.exe install-service` with the resolved paths, `--http-tls-cert`,
    `--http-tls-key`, `--http-hosts` and, when set, `--advertise-addr`.
-3. Adds the Windows Firewall portal rule for a non-loopback `HTTP_ADDR` (best effort, logged
-   as a warning on failure) and tries to apply `PLATFORM_TIMEZONE`.
+3. Adds the Windows Firewall portal rule for the port of a non-loopback `HTTP_ADDR` (best
+   effort, logged as a warning on failure; 443 with the default HTTPS bind) and tries to
+   apply `PLATFORM_TIMEZONE`.
 4. Copies the setup executable for uninstall, registers the Add/Remove Programs entry and
    records the role. The admin token remains `<DATA_DIR>\admin.token`; `%APPDATA%` is not
    modified and no desktop/TUI files, shortcuts or `PATH` entry are created.
@@ -189,7 +204,7 @@ not need or copy an admin token.
 
 ```powershell
 .\sqlaudit-platform-setup-<version>.exe /quiet /role=client `
-  SERVER_URL=https://audit.example.com:8443 `
+  SERVER_URL=https://audit.example.com `
   CA_CERT=C:\certs\corp-ca.pem
 ```
 
@@ -301,8 +316,8 @@ gRPC firewall rule.
 - `CLIENT_CA_CERT` only feeds the local client on a `full` install; on `server` it is
   validated but not used by `controld` or agents.
 - `PLATFORM_TIMEZONE` is applied best-effort after start and failures are warnings in the
-  setup log; time zone validation checks the name shape, and the server API remains the
-  final authority.
+  setup log. The wizard offers only the listed IANA zones plus keep-current; `/quiet`
+  validates the name shape, and the server API remains the final authority.
 - Firewall automation is Windows-only, requires elevation and is best-effort; the portal
   rule is not removed on uninstall. Time zone and firewall steps are not transactional with
   the service installation.

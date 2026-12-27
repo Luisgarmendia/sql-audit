@@ -108,7 +108,10 @@ Data directory defaults, used by `controld service` and the service commands
 `--agent-binary-dir`, `--advertise-addr`) whose defaults are `127.0.0.1:8080` for HTTP and
 `0.0.0.0:9443` for gRPC (`control-plane/internal/svc/plan.go:resolveInstallOptions`,
 `control-plane/internal/svc/plan.go:DefaultHTTPAddr`,
-`control-plane/internal/svc/plan.go:DefaultGRPCAddr`).
+`control-plane/internal/svc/plan.go:DefaultGRPCAddr`). The Windows setup wizard uses the
+same HTTP and gRPC defaults; when an `https://` `PUBLIC_URL` or a TLS certificate/key is
+entered it switches an untouched `127.0.0.1:8080` bind to `0.0.0.0:443` (custom binds are
+never overwritten and `/quiet` defaults are unchanged).
 
 ### Validation
 
@@ -253,9 +256,11 @@ It is plain `key=value` text; blank lines and `#` comments are ignored, unknown 
 the last value of a key wins:
 
 ```ini
-url=https://cp.example:8443
+url=https://cp.example
 ca_cert=server-ca.pem
 ```
+
+HTTPS uses port 443 implicitly; a custom port is written explicitly in the URL.
 
 `ca_cert` may be relative to the directory holding `server.conf` or absolute; the Settings
 screen imports the chosen CA file into that directory as `server-ca.pem` and writes
@@ -277,6 +282,27 @@ The terminal console `sqlaudit-tui` is configured separately (`--url`,
 `SQLAUDIT_URL` > profile `url` > installer `api-base.txt` > desktop `server.conf`, and its CA
 precedence is `--ca-cert` > `SQLAUDIT_CA_CERT` > profile `ca=` > `server.conf:ca_cert`: see
 [TUI panel](tui-panel.md).
+
+## Platform setup installer
+
+The Windows platform setup wizard reads the same portal and client fields described in
+[deploy-and-rollback.md](deploy-and-rollback.md) and [remote-deployment.md](remote-deployment.md).
+In the wizard:
+
+- The platform time zone (Full and Server roles) is selected from a dropdown of 419 IANA
+  zones plus **Mantener la actual** / **Keep current**; it cannot be typed. Unattended
+  `/quiet` mode is unchanged: `PLATFORM_TIMEZONE=...` is still accepted and validated with
+  `validate_iana_timezone` (`desktop/src/bin/platform_setup/plan.rs`), with blank leaving the
+  stored default.
+- The file fields (`CA_CERT`, `HTTP_TLS_CERT`, `HTTP_TLS_KEY`, `CLIENT_CA_CERT`) offer an
+  **Examinar…** / **Browse…** button that opens the native Windows file picker filtered to
+  PEM/CRT/CER/KEY; outside Windows it reports that the picker is only available on Windows.
+  Cancelling leaves the current value, and typed or pasted paths remain accepted.
+- Every editable text/file field label and the time zone label show an **i** icon whose
+  tooltip explains the expected value, in Spanish and English.
+- Entering an `https://` `PUBLIC_URL` or a TLS certificate/key switches an untouched default
+  `HTTP_ADDR` from `127.0.0.1:8080` to `0.0.0.0:443`; a custom bind is never overwritten and
+  the portal firewall rule uses the resulting port. `/quiet` defaults stay unchanged.
 
 ## Web UI
 

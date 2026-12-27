@@ -202,6 +202,14 @@ environment value is given, so an installed console reaches the installed servic
 extra flags. The `server` and `client` roles serve remote deployments; see
 [Remote deployment](remote-deployment.md).
 
+In the wizard, the platform time zone is chosen from a dropdown of 419 IANA zones plus
+**Mantener la actual** / **Keep current** (no free-text editing; `/quiet`
+`PLATFORM_TIMEZONE` is unchanged), the certificate/key/CA fields offer an **Examinar…** /
+**Browse…** file-picker button while still accepting a typed or pasted path, and every
+editable text/file field label and the time zone have an **i** info tooltip. Entering an
+`https://` `PUBLIC_URL` or a TLS pair switches an untouched default bind to `0.0.0.0:443`
+(port 443 implicit in `https://`; custom ports remain allowed and are never overwritten).
+
 Settings (`desktop/src/api.rs`):
 
 | Setting | Default | Meaning |
