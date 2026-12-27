@@ -208,6 +208,10 @@ func (s *Server) GetAgentUpdateInfo(ctx context.Context, _ *pb.GetAgentUpdateInf
 		s.log.Warn("signed agent update descriptor has no valid signature", "path", t.path, "error", err)
 		return &pb.GetAgentUpdateInfoResponse{Available: false}, nil
 	}
+	var nextKey *pb.NextKey
+	if sig.NextKey != nil {
+		nextKey = &pb.NextKey{KeyId: sig.NextKey.KeyID, PublicKey: sig.NextKey.PublicKey}
+	}
 	return &pb.GetAgentUpdateInfoResponse{
 		Available: true,
 		Version:   info.Version,
@@ -215,6 +219,8 @@ func (s *Server) GetAgentUpdateInfo(ctx context.Context, _ *pb.GetAgentUpdateInf
 		Size:      uint64(info.Size),
 		Signature: rawSig,
 		KeyId:     sig.KeyID,
+		Expires:   sig.Expires,
+		NextKey:   nextKey,
 	}, nil
 }
 

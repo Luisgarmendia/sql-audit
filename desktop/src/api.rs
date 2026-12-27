@@ -1217,6 +1217,19 @@ pub struct InstallerDescriptor {
     pub key_id: String,
     #[serde(default, deserialize_with = "null_as_empty_string")]
     pub signature: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub expires: String,
+    #[serde(default)]
+    pub next_key: Option<NextKey>,
+}
+
+/// Optional next release signing key carried by a signed manifest.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct NextKey {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub key_id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub public_key: String,
 }
 
 fn decode_base64_standard(input: &str) -> Option<Vec<u8>> {
@@ -1284,20 +1297,141 @@ impl InstallerDescriptor {
         .into_bytes()
     }
 
+    #[allow(dead_code)]
     fn verify_with(&self, trust: ReleaseTrust<'_>) -> Result<(), String> {
+        self.verify_with_trust(trust, None)
+    }
+
+    fn verify_with_trust(
+        &self,
+        trust: ReleaseTrust<'_>,
+        next_key: Option<&TrustedKey>,
+    ) -> Result<(), String> {
         if self.key_id.trim().is_empty() || self.signature.trim().is_empty() {
             return Err("missing signature or key_id".to_string());
-        }
-        if self.key_id != trust.key_id {
-            return Err("unknown key_id".to_string());
         }
         let signature = decode_base64_standard(&self.signature)
             .filter(|bytes| bytes.len() == 64)
             .ok_or_else(|| "malformed signature".to_string())?;
-        ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, trust.public_key)
+        let mut matched = false;
+        let mut last_error = None;
+        if self.key_id == trust.key_id {
+            matched = true;
+            match ring::signature::UnparsedPublicKey::new(
+                &ring::signature::ED25519,
+                trust.public_key,
+            )
             .verify(&self.canonical_payload(), &signature)
-            .map_err(|_| "signature does not match the descriptor".to_string())
+            {
+                Ok(()) => return Ok(()),
+                Err(_) => last_error = Some("signature does not match the descriptor".to_string()),
+            }
+        }
+        if let Some(next) = next_key {
+            if self.key_id == next.key_id {
+                matched = true;
+                if ring::signature::UnparsedPublicKey::new(
+                    &ring::signature::ED25519,
+                    &next.public_key,
+                )
+                .verify(&self.canonical_payload(), &signature)
+                .is_ok()
+                {
+                    return Ok(());
+                }
+                if last_error.is_none() {
+                    last_error = Some("signature does not match the descriptor".to_string());
+                }
+            }
+        }
+        if matched {
+            Err(last_error.unwrap_or_else(|| "signature does not match the descriptor".to_string()))
+        } else {
+            Err("unknown key_id".to_string())
+        }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TrustedKey {
+    key_id: String,
+    public_key: [u8; 32],
+}
+
+fn decode_next_key(next: &NextKey) -> Option<TrustedKey> {
+    let key_id = next.key_id.trim();
+    if key_id.is_empty() {
+        return None;
+    }
+    let raw = decode_base64_standard(next.public_key.trim())?;
+    let public_key: [u8; 32] = raw.try_into().ok()?;
+    Some(TrustedKey {
+        key_id: key_id.to_string(),
+        public_key,
+    })
+}
+
+fn update_trust_path() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("APPDATA")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .map(|dir| dir.join("SQL Audit Platform").join("update-next-key.json"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|value| !value.is_empty())
+                    .map(|home| PathBuf::from(home).join(".config"))
+            })?;
+        Some(base.join("sql-audit-platform").join("update-next-key.json"))
+    }
+}
+
+fn load_persisted_next_key(path: &Path) -> Option<NextKey> {
+    let raw = std::fs::read(path).ok()?;
+    let next: NextKey = serde_json::from_slice(&raw).ok()?;
+    decode_next_key(&next)?;
+    Some(next)
+}
+
+fn persist_next_key(path: &Path, next: &NextKey) -> Result<(), String> {
+    let trusted = decode_next_key(next).ok_or_else(|| "invalid next_key".to_string())?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let normalized = NextKey {
+        key_id: trusted.key_id,
+        public_key: next.public_key.trim().to_string(),
+    };
+    let raw = serde_json::to_vec(&normalized).map_err(|error| error.to_string())?;
+    std::fs::write(path, raw).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn check_descriptor_expiry(expires: &str, now: DateTime<Utc>) -> Result<(), String> {
+    let trimmed = expires.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let expiry = DateTime::parse_from_rfc3339(trimmed)
+        .map_err(|error| format!("manifest expires is not RFC3339: {error}"))?
+        .with_timezone(&Utc);
+    if now >= expiry {
+        return Err("manifest descriptor expired".to_string());
+    }
+    Ok(())
 }
 
 fn verify_installer_download(
@@ -1305,8 +1439,19 @@ fn verify_installer_download(
     descriptor: Option<&InstallerDescriptor>,
     trust: ReleaseTrust<'_>,
 ) -> Result<(), String> {
+    verify_installer_download_with_trust(bytes, descriptor, trust, None, Utc::now())
+}
+
+fn verify_installer_download_with_trust(
+    bytes: &[u8],
+    descriptor: Option<&InstallerDescriptor>,
+    trust: ReleaseTrust<'_>,
+    next_key: Option<&TrustedKey>,
+    now: DateTime<Utc>,
+) -> Result<(), String> {
     let descriptor = descriptor.ok_or_else(|| "missing installer signature".to_string())?;
-    descriptor.verify_with(trust)?;
+    descriptor.verify_with_trust(trust, next_key)?;
+    check_descriptor_expiry(&descriptor.expires, now)?;
     if bytes.len() as u64 != descriptor.size {
         return Err("installer size does not match the signed descriptor".to_string());
     }
@@ -1348,6 +1493,12 @@ pub struct UpdateStatus {
     /// Set only after the descriptor verified with the pinned release key.
     #[serde(skip)]
     installer_verified: bool,
+    /// Optional manifest expiry (RFC3339 UTC) when sent top-level.
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub expires: String,
+    /// Optional next signing key when sent top-level.
+    #[serde(default)]
+    pub next_key: Option<NextKey>,
 }
 
 /// Published notes of one version. Items keep their `**bold**` and `` `code` ``
@@ -1468,14 +1619,59 @@ pub fn fetch_update_status(
     token: &str,
     tls: &TlsConfig,
 ) -> Result<UpdateStatus, FetchError> {
-    fetch_update_status_trusted(base, token, tls, RELEASE_TRUST)
+    let trust_path = update_trust_path();
+    fetch_update_status_with_path(
+        base,
+        token,
+        tls,
+        RELEASE_TRUST,
+        trust_path.as_deref(),
+        Utc::now(),
+    )
 }
 
 fn verify_update_status(status: &mut UpdateStatus, trust: ReleaseTrust<'_>) {
+    verify_update_status_with_path(status, trust, None, Utc::now());
+}
+
+fn verify_update_status_with_path(
+    status: &mut UpdateStatus,
+    trust: ReleaseTrust<'_>,
+    next_key_path: Option<&Path>,
+    now: DateTime<Utc>,
+) {
+    let persisted = next_key_path.and_then(load_persisted_next_key);
+    let trusted_next = persisted.as_ref().and_then(decode_next_key);
+    let effective_next = status
+        .installer
+        .as_ref()
+        .and_then(|descriptor| descriptor.next_key.as_ref())
+        .or(status.next_key.as_ref())
+        .cloned();
+    let expires = status
+        .installer
+        .as_ref()
+        .map(|descriptor| descriptor.expires.as_str())
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(status.expires.as_str())
+        .to_string();
     let verified = status.installer.as_ref().is_some_and(|descriptor| {
-        descriptor.version.trim() == status.latest_version.trim() && descriptor.verify_with(trust).is_ok()
+        descriptor.version.trim() == status.latest_version.trim()
+            && descriptor
+                .verify_with_trust(trust, trusted_next.as_ref())
+                .is_ok()
+            && check_descriptor_expiry(&expires, now).is_ok()
     });
     status.installer_verified = verified;
+    if verified {
+        if let (Some(next), Some(path)) = (effective_next, next_key_path) {
+            if decode_next_key(&next).is_some() {
+                if let Err(error) = persist_next_key(path, &next) {
+                    logging::warn(format!("update next key not persisted: {error}"));
+                }
+            }
+        }
+    }
 }
 
 fn fetch_update_status_trusted(
@@ -1487,6 +1683,20 @@ fn fetch_update_status_trusted(
     let agent = tls.agent(Duration::from_secs(8));
     let mut status: UpdateStatus = get_json(&agent, base, token, UPDATE_PATH)?;
     verify_update_status(&mut status, trust);
+    Ok(status)
+}
+
+fn fetch_update_status_with_path(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    trust: ReleaseTrust<'_>,
+    next_key_path: Option<&Path>,
+    now: DateTime<Utc>,
+) -> Result<UpdateStatus, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    let mut status: UpdateStatus = get_json(&agent, base, token, UPDATE_PATH)?;
+    verify_update_status_with_path(&mut status, trust, next_key_path, now);
     Ok(status)
 }
 
@@ -1502,10 +1712,16 @@ pub fn check_update_status(
 ) -> Result<UpdateStatus, FetchError> {
     // The host may query the release server, so allow more than a plain read.
     let agent = tls.agent(Duration::from_secs(30));
+    let trust_path = update_trust_path();
     match request_json("POST", &agent, base, token, UPDATE_CHECK_PATH) {
         Err((_, Some(403))) => fetch_update_status(base, token, tls),
         other => other.map_err(|(err, _)| err).map(|mut status: UpdateStatus| {
-            verify_update_status(&mut status, RELEASE_TRUST);
+            verify_update_status_with_path(
+                &mut status,
+                RELEASE_TRUST,
+                trust_path.as_deref(),
+                Utc::now(),
+            );
             status
         }),
     }
@@ -1535,7 +1751,8 @@ pub fn fetch_platform_installer(
     token: &str,
     tls: &TlsConfig,
 ) -> Result<PlatformInstaller, String> {
-    fetch_platform_installer_trusted(base, token, tls, RELEASE_TRUST)
+    let trust_path = update_trust_path();
+    fetch_platform_installer_with_path(base, token, tls, RELEASE_TRUST, trust_path.as_deref())
 }
 
 fn fetch_platform_installer_trusted(
@@ -1543,6 +1760,16 @@ fn fetch_platform_installer_trusted(
     token: &str,
     tls: &TlsConfig,
     trust: ReleaseTrust<'_>,
+) -> Result<PlatformInstaller, String> {
+    fetch_platform_installer_with_path(base, token, tls, trust, None)
+}
+
+fn fetch_platform_installer_with_path(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    trust: ReleaseTrust<'_>,
+    next_key_path: Option<&Path>,
 ) -> Result<PlatformInstaller, String> {
     let response = send_request_full(
         base,
@@ -1562,13 +1789,31 @@ fn fetch_platform_installer_trusted(
         message
     })?;
     let descriptor = response.update_headers.descriptor();
-    if let Err(reason) = verify_installer_download(&response.bytes, descriptor.as_ref(), trust) {
+    let persisted = next_key_path.and_then(load_persisted_next_key);
+    let trusted_next = persisted.as_ref().and_then(decode_next_key);
+    if let Err(reason) = verify_installer_download_with_trust(
+        &response.bytes,
+        descriptor.as_ref(),
+        trust,
+        trusted_next.as_ref(),
+        Utc::now(),
+    ) {
         let message = installer_signature_error();
         logging::error(i18n::t_fmt(
             "api.log_installer_error",
             &[("message", &logging::short_error(&reason, 300))],
         ));
         return Err(message);
+    }
+    if let (Some(next), Some(path)) = (
+        descriptor.as_ref().and_then(|d| d.next_key.as_ref()),
+        next_key_path,
+    ) {
+        if decode_next_key(next).is_some() {
+            if let Err(error) = persist_next_key(path, next) {
+                logging::warn(format!("update next key not persisted: {error}"));
+            }
+        }
     }
     logging::info(i18n::t_fmt(
         "api.log_installer_info",
@@ -4900,16 +5145,39 @@ struct UpdateSignatureHeaders {
     sha256: Option<String>,
     key_id: Option<String>,
     signature: Option<String>,
+    expires: Option<String>,
+    next_key_id: Option<String>,
+    next_key_public_key: Option<String>,
 }
 
 impl UpdateSignatureHeaders {
     fn descriptor(&self) -> Option<InstallerDescriptor> {
+        let next_key = match (
+            self.next_key_id.as_ref(),
+            self.next_key_public_key.as_ref(),
+        ) {
+            (Some(key_id), Some(public_key))
+                if !key_id.trim().is_empty() && !public_key.trim().is_empty() =>
+            {
+                Some(NextKey {
+                    key_id: key_id.trim().to_string(),
+                    public_key: public_key.trim().to_string(),
+                })
+            }
+            _ => None,
+        };
         Some(InstallerDescriptor {
             version: self.version.as_ref()?.trim().to_string(),
             size: self.size.as_ref()?.trim().parse().ok()?,
             sha256: self.sha256.as_ref()?.trim().to_string(),
             key_id: self.key_id.as_ref()?.trim().to_string(),
             signature: self.signature.as_ref()?.trim().to_string(),
+            expires: self
+                .expires
+                .as_ref()
+                .map(|value| value.trim().to_string())
+                .unwrap_or_default(),
+            next_key,
         })
     }
 }
@@ -4959,6 +5227,11 @@ fn send_request_full_body(
                 sha256: response.header("X-Update-Sha256").map(str::to_string),
                 key_id: response.header("X-Update-Key-Id").map(str::to_string),
                 signature: response.header("X-Update-Signature").map(str::to_string),
+                expires: response.header("X-Update-Expires").map(str::to_string),
+                next_key_id: response.header("X-Update-Next-Key-Id").map(str::to_string),
+                next_key_public_key: response
+                    .header("X-Update-Next-Public-Key")
+                    .map(str::to_string),
             };
             let mut bytes = Vec::new();
             response
@@ -14166,6 +14439,7 @@ mod update_signature_tests {
             sha256,
             key_id: key_id.to_string(),
             signature: encode_base64(signature.as_ref()),
+            ..InstallerDescriptor::default()
         }
     }
 
@@ -14352,5 +14626,205 @@ mod update_signature_tests {
         let status =
             fetch_update_status_trusted(&base, "tok", &TlsConfig::default(), trust).unwrap();
         assert_eq!(status.offered_latest(), None);
+    }
+}
+
+#[cfg(test)]
+mod update_freshness_tests {
+    use super::*;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    fn test_key(seed: [u8; 32]) -> (Ed25519KeyPair, [u8; 32]) {
+        let pair = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+        let public: [u8; 32] = pair.public_key().as_ref().try_into().unwrap();
+        (pair, public)
+    }
+
+    fn encode_base64(bytes: &[u8]) -> String {
+        const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+            out.push(TABLE[(b[0] >> 2) as usize] as char);
+            out.push(TABLE[(((b[0] & 3) << 4) | (b[1] >> 4)) as usize] as char);
+            out.push(if chunk.len() > 1 {
+                TABLE[(((b[1] & 15) << 2) | (b[2] >> 6)) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                TABLE[(b[2] & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+        out
+    }
+
+    fn signed_descriptor(
+        pair: &Ed25519KeyPair,
+        key_id: &str,
+        version: &str,
+        body: &[u8],
+    ) -> InstallerDescriptor {
+        let sha256 = sha256_hex(body);
+        let payload = format!("{version}\n{}\n{sha256}", body.len());
+        let signature = pair.sign(payload.as_bytes());
+        InstallerDescriptor {
+            version: version.to_string(),
+            size: body.len() as u64,
+            sha256,
+            key_id: key_id.to_string(),
+            signature: encode_base64(signature.as_ref()),
+            ..InstallerDescriptor::default()
+        }
+    }
+
+    fn status_for(descriptor: InstallerDescriptor) -> UpdateStatus {
+        serde_json::from_value(json!({
+            "current_version": "0.1.6",
+            "latest_version": descriptor.version,
+            "update_available": true,
+            "checked_at": "2026-02-01T09:00:00Z",
+            "error": "",
+            "installer": descriptor,
+        }))
+        .unwrap()
+    }
+
+    fn temp_path(tag: &str) -> (PathBuf, PathBuf) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "sql-audit-update-freshness-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("next-key.json");
+        (dir, path)
+    }
+
+    #[test]
+    fn expired_descriptor_is_refused_and_future_expires_is_accepted() {
+        let (pair, public) = test_key([13u8; 32]);
+        let trust = ReleaseTrust {
+            public_key: &public,
+            key_id: "test-key",
+        };
+        let body = b"installer";
+        let now = DateTime::parse_from_rfc3339("2026-02-01T09:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let mut expired = signed_descriptor(&pair, "test-key", "0.1.7", body);
+        expired.expires = "2026-01-31T09:00:00Z".into();
+        let mut status = status_for(expired);
+        verify_update_status_with_path(&mut status, trust, None, now);
+        assert_eq!(status.offered_latest(), None);
+
+        let mut valid = signed_descriptor(&pair, "test-key", "0.1.7", body);
+        valid.expires = "2026-02-02T09:00:00Z".into();
+        let mut status = status_for(valid);
+        verify_update_status_with_path(&mut status, trust, None, now);
+        assert_eq!(status.offered_latest(), Some("0.1.7"));
+
+        // Top-level expiry from a newer control plane is enforced too.
+        let top_level = signed_descriptor(&pair, "test-key", "0.1.7", body);
+        let mut status = status_for(top_level);
+        status.expires = "2026-01-31T09:00:00Z".into();
+        verify_update_status_with_path(&mut status, trust, None, now);
+        assert_eq!(status.offered_latest(), None);
+    }
+
+    #[test]
+    fn next_key_is_persisted_after_a_valid_manifest_and_accepts_a_next_key_signed_update() {
+        let (pinned_pair, pinned_public) = test_key([21u8; 32]);
+        let (next_pair, next_public) = test_key([22u8; 32]);
+        let trust = ReleaseTrust {
+            public_key: &pinned_public,
+            key_id: "test-key",
+        };
+        let body = b"installer";
+        let now = DateTime::parse_from_rfc3339("2026-02-01T09:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let (dir, path) = temp_path("persist");
+
+        let mut first = signed_descriptor(&pinned_pair, "test-key", "0.1.7", body);
+        first.expires = "2026-02-02T09:00:00Z".into();
+        first.next_key = Some(NextKey {
+            key_id: "next-key".into(),
+            public_key: encode_base64(&next_public),
+        });
+        let mut status = status_for(first);
+        verify_update_status_with_path(&mut status, trust, Some(&path), now);
+        assert_eq!(status.offered_latest(), Some("0.1.7"));
+        let stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["key_id"], "next-key");
+        assert_eq!(stored["public_key"], encode_base64(&next_public));
+
+        let mut rotated = signed_descriptor(&next_pair, "next-key", "0.1.8", body);
+        rotated.expires = "2026-02-02T09:00:00Z".into();
+        let mut status = status_for(rotated);
+        verify_update_status_with_path(&mut status, trust, Some(&path), now);
+        assert_eq!(status.offered_latest(), Some("0.1.8"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn next_key_on_a_tampered_or_expired_manifest_is_ignored() {
+        let (pinned_pair, pinned_public) = test_key([31u8; 32]);
+        let (_, next_public) = test_key([32u8; 32]);
+        let trust = ReleaseTrust {
+            public_key: &pinned_public,
+            key_id: "test-key",
+        };
+        let body = b"installer";
+        let now = DateTime::parse_from_rfc3339("2026-02-01T09:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let next_key = NextKey {
+            key_id: "next-key".into(),
+            public_key: encode_base64(&next_public),
+        };
+
+        let (dir, path) = temp_path("tampered");
+        let mut tampered = signed_descriptor(&pinned_pair, "test-key", "0.1.7", body);
+        tampered.version = "0.1.8".into();
+        tampered.expires = "2026-02-02T09:00:00Z".into();
+        tampered.next_key = Some(next_key.clone());
+        let mut status = status_for(tampered);
+        verify_update_status_with_path(&mut status, trust, Some(&path), now);
+        assert_eq!(status.offered_latest(), None);
+        assert!(!path.exists(), "tampered manifest persisted next_key");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (dir, path) = temp_path("expired");
+        let mut expired = signed_descriptor(&pinned_pair, "test-key", "0.1.7", body);
+        expired.expires = "2026-01-31T09:00:00Z".into();
+        expired.next_key = Some(next_key);
+        let mut status = status_for(expired);
+        verify_update_status_with_path(&mut status, trust, Some(&path), now);
+        assert_eq!(status.offered_latest(), None);
+        assert!(!path.exists(), "expired manifest persisted next_key");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn installer_download_refuses_an_expired_descriptor() {
+        let (pair, public) = test_key([41u8; 32]);
+        let trust = ReleaseTrust {
+            public_key: &public,
+            key_id: "test-key",
+        };
+        let body = b"MZ signed installer";
+        let mut expired = signed_descriptor(&pair, "test-key", "0.1.7", body);
+        expired.expires = "2000-01-01T00:00:00Z".into();
+        assert!(verify_installer_download(body, Some(&expired), trust).is_err());
+        let mut valid = signed_descriptor(&pair, "test-key", "0.1.7", body);
+        valid.expires = "2099-01-01T00:00:00Z".into();
+        assert!(verify_installer_download(body, Some(&valid), trust).is_ok());
     }
 }

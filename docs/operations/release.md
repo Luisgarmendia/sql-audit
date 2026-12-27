@@ -65,7 +65,27 @@ environment secret `SQLAUDIT_UPDATE_SIGNING_KEY`.
 ```
 
 Each signature is Ed25519 over `version + "\n" + size + "\n" + sha256` with the
-release signing key. The agent verifies the descriptor it receives over mTLS
+release signing key.
+
+`latest.json` also carries a signed `expires` timestamp (RFC3339 UTC, 30 days
+ahead by default and overridable with `-expires`) and an optional signed
+`next_key` object (`{"key_id":"...","public_key":"<base64 raw Ed25519>"}`)
+embedded by `releasesign -latest` with `-next-key-id` and `-next-public-key`.
+Both fields live inside `latest.json`, so `latest.json.sig` covers them. Every
+verifier (the `controld` update check, the agent and the desktop) refuses an
+expired descriptor: `controld` reports the update unavailable with a reason, the
+agent logs the reason without blocking and does not offer the update, and the
+desktop offers no update.
+
+`latest.json` also carries a signed `expires` timestamp (RFC3339 UTC, 30 days
+ahead by default and overridable with `-expires`) and an optional signed
+`next_key` object (`{"key_id":"...","public_key":"<base64 raw Ed25519>"}`)
+embedded by `releasesign -latest` with `-next-key-id` and `-next-public-key`.
+Both fields live inside `latest.json`, so `latest.json.sig` covers them. Every
+verifier (the `controld` update check, the agent and the desktop) refuses an
+expired descriptor: `controld` reports the update unavailable with a reason,
+the agent logs the reason without blocking and does not offer the update, and
+the desktop offers no update. The agent verifies the descriptor it receives over mTLS
 before downloading and re-verifies the staged bytes before running `--version`
 (refusing advertised sizes above 256 MiB); the desktop verifies the installer
 descriptor and its SHA-256 before offering or saving an installer. `controld`
@@ -279,21 +299,59 @@ wrong key type, unknown key id, bad signature) and never echo the key value.
 
 ## Key rotation
 
-The current model pins a single release key. The release public key and `key_id`
-(`sqlaudit-update-23ef580e`, `"sqlaudit-update-"` plus the first 8 hex digits of the
-SPKI SHA-256) are embedded in three places that must stay identical:
+The pinned release public key and `key_id` (`sqlaudit-update-23ef580e`,
+`"sqlaudit-update-"` plus the first 8 hex digits of the SPKI SHA-256) are
+embedded in three places that must stay identical:
 
 - `control-plane/internal/update/update.go` (`ReleasePublicKeyPEM`, `ReleaseKeyID`)
 - `agent/crates/agent-core/src/update.rs` (`RELEASE_UPDATE_PUBLIC_KEY`, `RELEASE_UPDATE_KEY_ID`)
 - `desktop/src/api.rs` (`RELEASE_UPDATE_PUBLIC_KEY`, `RELEASE_UPDATE_KEY_ID`)
 
-Rotation therefore ships a new agent build (and a new desktop build) carrying the new
-public key and `key_id`: older builds reject descriptors signed with an unknown key.
-The workflow reads the private key from the `SQLAUDIT_UPDATE_SIGNING_KEY` secret, so
-the new key replaces that secret once clients carrying the new pinned key are
-released. There is no `next_key` field in `latest.json` yet, so the current
-single-key model cannot trust an old and a new key at the same time; the key change
-and the new pinned clients ship in the same release step.
+`next_key` lets an old pinned client trust a new key before the new key signs a
+release. A verifier that accepts a manifest signed by its currently trusted key
+and carrying `next_key` persists it next to its update state: the agent in
+`<data-dir>/agent-update/next-key.json` with `0600` permissions and the desktop in
+its configuration directory as `update-next-key.json`. It then accepts manifests
+signed by either the pinned key or the persisted next key with matching `key_id`.
+A `next_key` on a manifest with an invalid signature (or an expired manifest) is
+ignored and never persisted.
+
+The two-phase procedure is:
+
+1. Generate the new Ed25519 signing key pair and keep the private key out of git.
+   Derive its `key_id` as `sqlaudit-update-` plus the first 8 lowercase hex digits
+   of the SHA-256 of its SPKI DER encoding, and encode its raw 32-byte public key
+   as standard base64 (same format as `latest.json` `next_key.public_key`).
+2. Publish a rotation release signed by the current key while still carrying its
+   own `latest.json.sig`, and pass the new public key to the final signing step:
+
+   ```sh
+   cd control-plane
+   go run ./cmd/releasesign -update-signatures -latest ../dist/latest.json \
+     -installer ../dist/sqlaudit-platform-setup-X.Y.Z.exe \
+     -agent "windows/amd64=../dist/sqlaudit-platform-setup-X.Y.Z.exe" \
+     -agent "linux/amd64=../dist/sqlaudit-agent-X.Y.Z-linux-amd64.tar.gz"
+   go run ./cmd/releasesign -latest ../dist/latest.json \
+     -key-id sqlaudit-update-23ef580e \
+     -next-key-id "sqlaudit-update-<new8>" \
+     -next-public-key "<base64 raw Ed25519 public key>"
+   go run ./cmd/releasesign -latest ../dist/latest.json -verify
+   ```
+
+   `-expires` can override the default 30-day signed expiry; keep the rotation
+   release fresh until every client has observed it. Agents and desktops persist
+   the new key only after they verify the old key's signature over that release.
+3. After agents, desktops and the `controld` update cache have accepted the
+   rotation release, replace the `SQLAUDIT_UPDATE_SIGNING_KEY` secret with the new
+   private key (PKCS8 PEM, base64) and sign subsequent releases with
+   `-key-id "sqlaudit-update-<new8>"` (plus a further `-next-key-id` and
+   `-next-public-key` only when chaining another rotation). Clients that persisted
+   the new key accept these manifests with the new `key_id`; the manifest
+   signature and `latest.json.sig` still cover every artifact descriptor.
+4. Ship a new agent and desktop build that pins the new public key and `key_id`.
+   Once all installations run clients that pin the new key, the old key can be
+   retired; clients that never observed the rotation release still reject
+   manifests signed only by the new key until they update through the old key.
 
 ## Host update check
 

@@ -425,11 +425,20 @@ message RenewCertificateResponse {
 // GetAgentUpdateInfoRequest asks for the agent update the control plane serves.
 message GetAgentUpdateInfoRequest {}
 
+// NextKey names the optional next release signing key from the signed
+// latest.json manifest. public_key is the base64 raw Ed25519 public key.
+message NextKey {
+  string key_id = 1;
+  string public_key = 2;
+}
+
 // GetAgentUpdateInfoResponse describes the agent binary DownloadAgentUpdate
 // streams. version is the control-plane product version the binary was built
 // with, sha256 is the lowercase hex digest of the exact served bytes and size
 // is their length in bytes. signature is the release Ed25519 signature over
 // version + "\n" + size + "\n" + sha256 and key_id identifies the signing key.
+// expires is the RFC3339 UTC expiry of the signed release manifest and
+// next_key is an optional signed rotation key.
 message GetAgentUpdateInfoResponse {
   bool available = 1;
   string version = 2;
@@ -437,6 +446,8 @@ message GetAgentUpdateInfoResponse {
   uint64 size = 4;
   bytes signature = 5;
   string key_id = 6;
+  string expires = 7;
+  NextKey next_key = 8;
 }
 
 // DownloadAgentUpdateRequest asks for the agent binary.

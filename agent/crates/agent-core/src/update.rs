@@ -20,13 +20,16 @@ use crate::pb::{
     DownloadAgentUpdateRequest, DownloadAgentUpdateResponse, GetAgentUpdateInfoRequest,
     GetAgentUpdateInfoResponse,
 };
+use base64::Engine as _;
+use chrono::DateTime;
 use ring::digest::{Context, SHA256};
 use ring::signature;
+use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 use tonic::metadata::MetadataValue;
@@ -40,6 +43,9 @@ const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Largest advertised update size accepted (256 MiB).
 const MAX_UPDATE_SIZE: u64 = 256 * 1024 * 1024;
+
+/// File under the staging directory holding the accepted next signing key.
+const NEXT_KEY_FILE: &str = "next-key.json";
 
 /// Pinned release Ed25519 public key (raw 32 bytes; same key as
 /// control-plane/internal/update/update.go ReleasePublicKeyPEM).
@@ -61,35 +67,130 @@ fn signature_invalid(reason: impl Into<String>) -> UpdateError {
     }
 }
 
-fn verify_signature_fields(
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredNextKey {
+    key_id: String,
+    public_key: String,
+}
+
+#[derive(Debug, Clone)]
+struct TrustedNextKey {
+    key_id: String,
+    public_key: [u8; 32],
+}
+
+fn next_key_path(staging_dir: &Path) -> PathBuf {
+    staging_dir.join(NEXT_KEY_FILE)
+}
+
+fn decode_next_key_public(public_key: &str) -> Option<[u8; 32]> {
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(public_key.trim())
+        .ok()?;
+    raw.try_into().ok()
+}
+
+fn parse_next_key(next: &crate::pb::NextKey) -> Option<TrustedNextKey> {
+    let key_id = next.key_id.trim();
+    if key_id.is_empty() {
+        return None;
+    }
+    let public_key = decode_next_key_public(&next.public_key)?;
+    Some(TrustedNextKey {
+        key_id: key_id.to_string(),
+        public_key,
+    })
+}
+
+fn load_persisted_next_key(staging_dir: &Path) -> Option<TrustedNextKey> {
+    let raw = std::fs::read(next_key_path(staging_dir)).ok()?;
+    let stored: StoredNextKey = serde_json::from_slice(&raw).ok()?;
+    let key_id = stored.key_id.trim();
+    if key_id.is_empty() {
+        return None;
+    }
+    Some(TrustedNextKey {
+        key_id: key_id.to_string(),
+        public_key: decode_next_key_public(&stored.public_key)?,
+    })
+}
+
+fn persist_next_key(staging_dir: &Path, key: &TrustedNextKey) -> io::Result<()> {
+    std::fs::create_dir_all(staging_dir)?;
+    let stored = StoredNextKey {
+        key_id: key.key_id.clone(),
+        public_key: base64::engine::general_purpose::STANDARD.encode(key.public_key),
+    };
+    let raw = serde_json::to_vec(&stored).map_err(io::Error::other)?;
+    let path = next_key_path(staging_dir);
+    crate::safefs::write_atomic_with(&path, |file| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        use std::io::Write as _;
+        file.write_all(&raw)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_signature_with_keys(
     version: &str,
     size: u64,
     sha256: &str,
     key_id: &str,
     signature: &[u8],
-    public_key: &[u8; 32],
-    expected_key_id: &str,
+    pinned_key: &[u8; 32],
+    pinned_key_id: &str,
+    next_key: Option<&TrustedNextKey>,
 ) -> Result<(), UpdateError> {
     if key_id.trim().is_empty() || signature.is_empty() {
         return Err(signature_invalid("missing signature or key_id"));
     }
-    if key_id != expected_key_id {
-        return Err(signature_invalid(format!(
-            "unknown key_id {key_id:?}, want {expected_key_id:?}"
-        )));
-    }
     let payload = canonical_update_payload(version, size, sha256);
-    signature::UnparsedPublicKey::new(&signature::ED25519, public_key)
-        .verify(payload.as_bytes(), signature)
-        .map_err(|_| signature_invalid("signature does not match version, size and sha256"))
+    let mut matched = false;
+    let mut last_error = None;
+    if key_id == pinned_key_id {
+        matched = true;
+        match signature::UnparsedPublicKey::new(&signature::ED25519, pinned_key)
+            .verify(payload.as_bytes(), signature)
+        {
+            Ok(()) => return Ok(()),
+            Err(_) => last_error = Some("signature does not match version, size and sha256"),
+        }
+    }
+    if let Some(next) = next_key {
+        if key_id == next.key_id {
+            matched = true;
+            if signature::UnparsedPublicKey::new(&signature::ED25519, &next.public_key)
+                .verify(payload.as_bytes(), signature)
+                .is_ok()
+            {
+                return Ok(());
+            }
+            if last_error.is_none() {
+                last_error = Some("signature does not match version, size and sha256");
+            }
+        }
+    }
+    if matched {
+        return Err(signature_invalid(
+            last_error.unwrap_or("signature does not match version, size and sha256"),
+        ));
+    }
+    Err(signature_invalid(format!(
+        "unknown key_id {key_id:?}, want {pinned_key_id:?}"
+    )))
 }
 
 fn verify_update_descriptor(
     info: &GetAgentUpdateInfoResponse,
     public_key: &[u8; 32],
     expected_key_id: &str,
+    next_key: Option<&TrustedNextKey>,
 ) -> Result<(), UpdateError> {
-    verify_signature_fields(
+    verify_signature_with_keys(
         &info.version,
         info.size,
         &info.sha256,
@@ -97,7 +198,33 @@ fn verify_update_descriptor(
         &info.signature,
         public_key,
         expected_key_id,
+        next_key,
     )
+}
+
+fn validate_expires(expires: &str, now_unix: i64) -> Result<(), UpdateError> {
+    let trimmed = expires.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let expiry =
+        DateTime::parse_from_rfc3339(trimmed).map_err(|error| UpdateError::InvalidExpires {
+            value: trimmed.to_string(),
+            reason: error.to_string(),
+        })?;
+    if now_unix >= expiry.timestamp() {
+        return Err(UpdateError::Expired {
+            expires: trimmed.to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
 }
 
 /// Directory of staged agent updates under the agent data directory.
@@ -183,6 +310,15 @@ pub enum UpdateError {
     /// signature from the pinned publisher key.
     #[error("update descriptor signature is invalid: {reason}")]
     SignatureInvalid { reason: String },
+    /// The signed manifest expiry is in the past.
+    #[error("update descriptor expired at {expires}")]
+    Expired { expires: String },
+    /// The signed manifest expiry could not be parsed as RFC3339.
+    #[error("update descriptor has invalid expires {value:?}: {reason}")]
+    InvalidExpires { value: String, reason: String },
+    /// The descriptor next_key is malformed.
+    #[error("update descriptor next_key is invalid: {reason}")]
+    NextKeyInvalid { reason: String },
 }
 
 impl From<tonic::Status> for UpdateError {
@@ -347,7 +483,30 @@ impl AgentUpdater {
             );
             return Ok(None);
         }
-        verify_update_descriptor(&info, &self.publisher_key, &self.publisher_key_id)?;
+        let trusted_next_key = load_persisted_next_key(&self.staging_dir);
+        verify_update_descriptor(
+            &info,
+            &self.publisher_key,
+            &self.publisher_key_id,
+            trusted_next_key.as_ref(),
+        )?;
+        if let Err(error) = validate_expires(&info.expires, now_unix()) {
+            tracing::warn!(
+                expires = %info.expires,
+                %error,
+                "agent update descriptor unavailable; not offering the update"
+            );
+            return Err(error);
+        }
+        if let Some(next) = info.next_key.as_ref() {
+            let parsed = parse_next_key(next).ok_or_else(|| UpdateError::NextKeyInvalid {
+                reason: "key_id or base64 32-byte public_key is invalid".to_string(),
+            })?;
+            persist_next_key(&self.staging_dir, &parsed).map_err(|source| UpdateError::Io {
+                path: next_key_path(&self.staging_dir).display().to_string(),
+                source,
+            })?;
+        }
         if info.size > MAX_UPDATE_SIZE {
             return Err(UpdateError::SizeTooLarge {
                 size: info.size,
@@ -365,13 +524,16 @@ impl AgentUpdater {
             .download_agent_update(with_platform(DownloadAgentUpdateRequest {}))
             .await?
             .into_inner();
-        self.stage(&info, stream).await.map(Some)
+        self.stage(&info, stream, trusted_next_key.as_ref())
+            .await
+            .map(Some)
     }
 
     async fn stage(
         &self,
         info: &GetAgentUpdateInfoResponse,
         mut stream: Streaming<DownloadAgentUpdateResponse>,
+        next_key: Option<&TrustedNextKey>,
     ) -> Result<StagedUpdate, UpdateError> {
         tokio::fs::create_dir_all(&self.staging_dir)
             .await
@@ -399,6 +561,7 @@ impl AgentUpdater {
                 &partial,
                 &staged,
                 tokio::fs::File::from_std(file),
+                next_key,
             )
             .await;
         if result.is_err() {
@@ -414,6 +577,7 @@ impl AgentUpdater {
         partial: &Path,
         staged: &Path,
         mut file: tokio::fs::File,
+        next_key: Option<&TrustedNextKey>,
     ) -> Result<StagedUpdate, UpdateError> {
         let io_error = |path: &Path, source: io::Error| UpdateError::Io {
             path: path.display().to_string(),
@@ -505,7 +669,7 @@ impl AgentUpdater {
                 actual: staged_sha,
             });
         }
-        if let Err(error) = verify_signature_fields(
+        if let Err(error) = verify_signature_with_keys(
             &info.version,
             staged_size,
             &staged_sha,
@@ -513,6 +677,7 @@ impl AgentUpdater {
             &info.signature,
             &self.publisher_key,
             &self.publisher_key_id,
+            next_key,
         ) {
             let _ = tokio::fs::remove_file(staged).await;
             return Err(error);

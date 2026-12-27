@@ -44,6 +44,10 @@ type Descriptor struct {
 	// published with the descriptor (additive).
 	InstallerSignature *ArtifactSignature     `json:"installer_signature,omitempty"`
 	AgentUpdates       []AgentUpdateSignature `json:"agent_updates,omitempty"`
+	// Expires is the RFC3339 UTC expiry of the signed manifest and NextKey is
+	// an optional signed next signing key.
+	Expires string   `json:"expires,omitempty"`
+	NextKey *NextKey `json:"next_key,omitempty"`
 }
 
 // AgentUpdateSignature is one signed agent binary descriptor in latest.json.
@@ -71,6 +75,8 @@ type Status struct {
 	// per platform.
 	InstallerSignature *ArtifactSignature
 	AgentSignatures    []AgentUpdateSignature
+	Expires            string
+	NextKey            *NextKey
 	CheckedAt          time.Time
 	Err                string
 }
@@ -84,6 +90,9 @@ type Checker struct {
 	PublicKey ed25519.PublicKey
 	KeyID     string
 	Now       func() time.Time
+	// TrustDir, when set, stores the accepted next_key so later manifests
+	// signed by that key are trusted across checks and restarts.
+	TrustDir string
 }
 
 // Check runs one update check. Any fetch, signature or parse error returns a
@@ -112,6 +121,7 @@ func (c Checker) Check(ctx context.Context) Status {
 	if keyID == "" {
 		keyID = ReleaseKeyID
 	}
+	keys := trustedKeys(pub, keyID, c.TrustDir)
 
 	payload, err := fetch(ctx, client, url)
 	if errors.Is(err, errNotFound) {
@@ -129,7 +139,7 @@ func (c Checker) Check(ctx context.Context) Status {
 		return fail(fmt.Errorf("parse latest.json.sig: %w", err))
 	}
 	// Verify before parsing: nothing in the descriptor is trusted earlier.
-	if err := Verify(pub, keyID, payload, env); err != nil {
+	if err := verifyEnvelopeWithKeys(keys, payload, env); err != nil {
 		return fail(err)
 	}
 	var d Descriptor
@@ -139,6 +149,14 @@ func (c Checker) Check(ctx context.Context) Status {
 	d.Version = strings.TrimSpace(d.Version)
 	if d.Version == "" {
 		return fail(errors.New("latest.json: version is empty"))
+	}
+	if err := ValidateExpiry(d.Expires, now); err != nil {
+		return fail(err)
+	}
+	if d.NextKey != nil {
+		if err := d.NextKey.Validate(); err != nil {
+			return fail(fmt.Errorf("latest.json: %w", err))
+		}
 	}
 	var installerSig *ArtifactSignature
 	if d.InstallerSignature != nil {
@@ -151,9 +169,11 @@ func (c Checker) Check(ctx context.Context) Status {
 		if sig.SHA256 != strings.ToLower(strings.TrimSpace(d.SHA256)) {
 			return fail(errors.New("latest.json: installer signature sha256 does not match the descriptor"))
 		}
-		if err := sig.Verify(pub, keyID); err != nil {
+		if err := verifyArtifactWithKeys(sig, keys); err != nil {
 			return fail(fmt.Errorf("latest.json: installer signature: %w", err))
 		}
+		sig.Expires = d.Expires
+		sig.NextKey = cloneNextKey(d.NextKey)
 		installerSig = &sig
 	}
 	var agentSigs []AgentUpdateSignature
@@ -165,9 +185,11 @@ func (c Checker) Check(ctx context.Context) Status {
 		if a.OS == "" || a.Arch == "" || a.Version == "" {
 			return fail(errors.New("latest.json: agent update signature is missing os, arch or version"))
 		}
-		if err := a.Verify(pub, keyID); err != nil {
+		if err := verifyArtifactWithKeys(a.ArtifactSignature, keys); err != nil {
 			return fail(fmt.Errorf("latest.json: agent update %s/%s signature: %w", a.OS, a.Arch, err))
 		}
+		a.Expires = d.Expires
+		a.NextKey = cloneNextKey(d.NextKey)
 		agentSigs = append(agentSigs, a)
 	}
 	var assets []Asset
@@ -181,6 +203,11 @@ func (c Checker) Check(ctx context.Context) Status {
 		}
 		assets = append(assets, a)
 	}
+	if d.NextKey != nil {
+		if err := persistTrustedNextKey(pub, keyID, c.TrustDir, d.NextKey); err != nil {
+			return fail(fmt.Errorf("latest.json: %w", err))
+		}
+	}
 	return Status{
 		LatestVersion:      d.Version,
 		Installer:          strings.TrimSpace(d.Installer),
@@ -190,6 +217,8 @@ func (c Checker) Check(ctx context.Context) Status {
 		Notes:              decodeNotes(d.Notes),
 		InstallerSignature: installerSig,
 		AgentSignatures:    agentSigs,
+		Expires:            d.Expires,
+		NextKey:            cloneNextKey(d.NextKey),
 		CheckedAt:          now,
 	}
 }

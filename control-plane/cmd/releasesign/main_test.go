@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sqlaudit/control-plane/internal/packhost"
 	"github.com/sqlaudit/control-plane/internal/update"
@@ -72,6 +73,10 @@ func TestSignWritesEnvelope(t *testing.T) {
 	raw, err := os.ReadFile(latestPath + ".sig")
 	if err != nil {
 		t.Fatalf("read signature: %v", err)
+	}
+	payload, err = os.ReadFile(latestPath)
+	if err != nil {
+		t.Fatalf("read signed descriptor: %v", err)
 	}
 	if bytes.HasSuffix(raw, []byte("\n")) {
 		t.Errorf("envelope has a trailing newline: %q", raw)
@@ -337,5 +342,125 @@ func TestUpdateSignaturesFailsClosedWithoutChangingLatest(t *testing.T) {
 	unsetenv(t, "SQLAUDIT_UPDATE_SIGNING_KEY")
 	if err := run([]string{"-update-signatures", "-latest", cleanPath, "-agent", "linux/amd64=" + installerPath}, io.Discard, io.Discard); err == nil {
 		t.Fatal("signed without a signing key")
+	}
+}
+
+func TestSignEmbedsExpiresAndNextKeyAndKeepsSignatureVerifiable(t *testing.T) {
+	dir := t.TempDir()
+	latestPath := filepath.Join(dir, "latest.json")
+	writeFile(t, latestPath, []byte(`{"version":"1.2.3","installer":"setup.exe"}`))
+	key, pub := ephemeralKey(t)
+	nextPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextPubB64 := base64.StdEncoding.EncodeToString(nextPub)
+	t.Setenv("SQLAUDIT_UPDATE_SIGNING_KEY", key)
+
+	expires := "2030-01-02T03:04:05Z"
+	if err := run([]string{
+		"-latest", latestPath,
+		"-expires", expires,
+		"-next-key-id", "next-release-key",
+		"-next-public-key", nextPubB64,
+	}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("run sign: %v", err)
+	}
+	raw, err := os.ReadFile(latestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("decode latest.json: %v", err)
+	}
+	var gotExpires string
+	if err := json.Unmarshal(doc["expires"], &gotExpires); err != nil || gotExpires != expires {
+		t.Fatalf("expires = %q (%v), want %q", gotExpires, err, expires)
+	}
+	var next update.NextKey
+	if err := json.Unmarshal(doc["next_key"], &next); err != nil {
+		t.Fatalf("decode next_key: %v", err)
+	}
+	if next.KeyID != "next-release-key" || next.PublicKey != nextPubB64 {
+		t.Fatalf("next_key = %+v", next)
+	}
+	sigRaw, err := os.ReadFile(latestPath + ".sig")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := update.ParseEnvelope(sigRaw)
+	if err != nil {
+		t.Fatalf("parse envelope: %v", err)
+	}
+	if err := update.Verify(pub, update.ReleaseKeyID, raw, env); err != nil {
+		t.Fatalf("signature does not cover expires/next_key: %v", err)
+	}
+	if err := run([]string{"-latest", latestPath, "-verify"}, io.Discard, io.Discard); err == nil {
+		t.Fatal("-verify accepted an ephemeral-key signature against the embedded release key")
+	}
+}
+
+func TestSignDefaultsExpiresToThirtyDaysAhead(t *testing.T) {
+	dir := t.TempDir()
+	latestPath := filepath.Join(dir, "latest.json")
+	writeFile(t, latestPath, []byte(`{"version":"1.2.3"}`))
+	key, _ := ephemeralKey(t)
+	t.Setenv("SQLAUDIT_UPDATE_SIGNING_KEY", key)
+	before := time.Now().UTC()
+	if err := run([]string{"-latest", latestPath}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("run sign: %v", err)
+	}
+	after := time.Now().UTC()
+	raw, err := os.ReadFile(latestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Expires string `json:"expires"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("decode latest.json: %v", err)
+	}
+	got, err := time.Parse(time.RFC3339, doc.Expires)
+	if err != nil {
+		t.Fatalf("expires %q is not RFC3339: %v", doc.Expires, err)
+	}
+	min := before.Add(30*24*time.Hour - time.Minute)
+	max := after.Add(30*24*time.Hour + time.Minute)
+	if got.Before(min) || got.After(max) {
+		t.Fatalf("expires = %v, want about 30 days ahead of %v", got, before)
+	}
+}
+
+func TestSignRejectsInvalidNextKeyOrExpiresWithoutChangingLatest(t *testing.T) {
+	dir := t.TempDir()
+	latestPath := filepath.Join(dir, "latest.json")
+	original := `{"version":"1.2.3"}`
+	writeFile(t, latestPath, []byte(original))
+	key, _ := ephemeralKey(t)
+	t.Setenv("SQLAUDIT_UPDATE_SIGNING_KEY", key)
+	validNext, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := [][]string{
+		{"-next-key-id", "next-key"},
+		{"-next-public-key", base64.StdEncoding.EncodeToString(validNext)},
+		{"-next-key-id", "next-key", "-next-public-key", base64.StdEncoding.EncodeToString([]byte("short"))},
+		{"-expires", "not-rfc3339"},
+	}
+	for _, flags := range cases {
+		args := append([]string{"-latest", latestPath}, flags...)
+		if err := run(args, io.Discard, io.Discard); err == nil {
+			t.Fatalf("run accepted invalid flags %v", flags)
+		}
+		after, _ := os.ReadFile(latestPath)
+		if string(after) != original {
+			t.Fatalf("latest.json changed after rejected flags %v: %s", flags, after)
+		}
+		if _, err := os.Stat(latestPath + ".sig"); err == nil {
+			t.Fatalf("signature written after rejected flags %v", flags)
+		}
 	}
 }

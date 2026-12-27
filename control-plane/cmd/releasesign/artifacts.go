@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/sqlaudit/control-plane/internal/packhost"
 	"github.com/sqlaudit/control-plane/internal/update"
@@ -24,9 +25,14 @@ import (
 // addUpdateSignatures enriches latest.json with the release-signed canonical
 // descriptors of the platform installer and the agent binaries. It writes
 // nothing when any artifact cannot be read, matched or signed.
-func addUpdateSignatures(latestPath, installerPath string, agentSpecs []string, keyEnv, keyID string, stdout io.Writer) error {
+func addUpdateSignatures(latestPath, installerPath string, agentSpecs []string, keyEnv, keyID, expiresFlag, nextKeyID, nextPublicKey string, stdout io.Writer) error {
 	if installerPath == "" && len(agentSpecs) == 0 {
 		return errors.New("-update-signatures needs -installer or -agent")
+	}
+	now := time.Now().UTC()
+	expires, nextKey, err := manifestMetadata(expiresFlag, nextKeyID, nextPublicKey, now)
+	if err != nil {
+		return err
 	}
 	raw, err := os.ReadFile(latestPath)
 	if err != nil {
@@ -138,9 +144,9 @@ func addUpdateSignatures(latestPath, installerPath string, agentSpecs []string, 
 		doc["agent_updates"] = encoded
 	}
 
-	out, err := json.Marshal(doc)
+	out, err := encodeLatestDoc(doc, expires, nextKey)
 	if err != nil {
-		return fmt.Errorf("encode latest.json: %w", err)
+		return err
 	}
 	if err := os.WriteFile(latestPath, out, 0o644); err != nil {
 		return fmt.Errorf("write latest descriptor: %w", err)

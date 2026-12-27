@@ -11,6 +11,7 @@ use agent_core::pb::{
     ReportLogsSummary, ReportSummary,
 };
 use agent_core::{AgentUpdater, TlsConfig, UpdateError, VersionProbe};
+use base64::Engine;
 use common::Pki;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use std::io;
@@ -44,6 +45,21 @@ struct Served {
 const TEST_KEY_ID: &str = "test-update-key";
 const TEST_KEY_SEED: [u8; 32] = [7u8; 32];
 const OTHER_KEY_SEED: [u8; 32] = [9u8; 32];
+const NEXT_KEY_ID: &str = "next-update-key";
+const NEXT_KEY_SEED: [u8; 32] = [11u8; 32];
+const FUTURE_EXPIRES: &str = "2099-01-01T00:00:00Z";
+const PAST_EXPIRES: &str = "2000-01-01T00:00:00Z";
+
+fn encode_base64(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn next_key_pb(seed: &[u8; 32]) -> agent_core::pb::NextKey {
+    agent_core::pb::NextKey {
+        key_id: NEXT_KEY_ID.into(),
+        public_key: encode_base64(&key_public(seed)),
+    }
+}
 
 fn sign_descriptor(
     seed: &[u8; 32],
@@ -72,6 +88,8 @@ impl Served {
                 size: BINARY_LEN as u64,
                 signature: Vec::new(),
                 key_id: String::new(),
+                expires: FUTURE_EXPIRES.into(),
+                next_key: None,
             },
             binary: binary(),
             chunk: 100,
@@ -875,6 +893,180 @@ async fn tampered_descriptor_fields_are_refused_before_download_and_probe() {
             assert_eq!(probe.calls.load(Ordering::SeqCst), 0, "tampered {field}");
             assert!(entries(staging.path()).is_empty(), "tampered {field}");
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn expired_descriptor_is_refused_before_download_and_probe() {
+    bounded(async {
+        let mut served = Served::new("0.2.0");
+        served.info.expires = PAST_EXPIRES.into();
+        served.info.next_key = Some(next_key_pb(&NEXT_KEY_SEED));
+        let (addr, state, tls, _keep) = start_server(served).await;
+        let staging = tempfile::tempdir().unwrap();
+        let probe = FakeProbe::reporting("0.2.0");
+        let updater =
+            make_updater(addr, tls, "0.1.0", staging.path()).with_version_probe(probe.clone());
+
+        let error = updater.check_and_stage().await.unwrap_err();
+
+        assert!(
+            error.to_string().contains("expired"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(state.download_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 0);
+        assert!(
+            entries(staging.path()).is_empty(),
+            "expired manifest wrote state: {:?}",
+            entries(staging.path())
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn expired_descriptor_does_not_block_the_updater_loop() {
+    bounded(async {
+        let mut served = Served::new("0.2.0");
+        served.info.expires = PAST_EXPIRES.into();
+        let (addr, state, tls, _keep) = start_server(served).await;
+        let staging = tempfile::tempdir().unwrap();
+        let updater = make_updater(addr, tls, "0.1.0", staging.path())
+            .with_check_interval(Duration::from_millis(10));
+        let (tx, rx) = watch::channel(false);
+        let (_target_tx, target_rx) = watch::channel(None);
+        let task = tokio::spawn(async move { updater.run(rx, target_rx).await });
+        wait_until(|| state.info_calls.load(Ordering::SeqCst) >= 2).await;
+        tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("updater did not stop")
+            .unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn valid_future_expires_is_accepted() {
+    bounded(async {
+        let mut served = Served::new("0.2.0");
+        served.info.expires = "2098-06-07T08:09:10Z".into();
+        served.resign();
+        let (addr, state, tls, _keep) = start_server(served).await;
+        let staging = tempfile::tempdir().unwrap();
+        let updater = make_updater(addr, tls, "0.1.0", staging.path());
+
+        let staged = updater
+            .check_and_stage()
+            .await
+            .unwrap()
+            .expect("valid expires accepted");
+        assert_eq!(staged.version, "0.2.0");
+        assert_eq!(state.download_calls.load(Ordering::SeqCst), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn next_key_is_persisted_0600_only_after_a_valid_signature_and_accepts_rotated_updates() {
+    bounded(async {
+        let mut served = Served::new("0.2.0");
+        served.info.next_key = Some(next_key_pb(&NEXT_KEY_SEED));
+        served.resign();
+        let (addr, state, tls, _keep) = start_server(served).await;
+        let staging = tempfile::tempdir().unwrap();
+        let updater = make_updater(addr, tls.clone(), "0.1.0", staging.path());
+
+        let staged = updater
+            .check_and_stage()
+            .await
+            .unwrap()
+            .expect("first update");
+        assert_eq!(staged.version, "0.2.0");
+
+        let trust_path = staging.path().join("next-key.json");
+        let stored = std::fs::read(&trust_path).expect("next-key.json persisted");
+        let stored: serde_json::Value = serde_json::from_slice(&stored).unwrap();
+        assert_eq!(stored["key_id"], NEXT_KEY_ID);
+        assert_eq!(
+            stored["public_key"],
+            encode_base64(&key_public(&NEXT_KEY_SEED))
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&trust_path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+
+        {
+            let mut served = state.served.lock().unwrap();
+            served.info.version = "0.3.0".into();
+            served.info.key_id = NEXT_KEY_ID.into();
+            served.info.signature = sign_descriptor(
+                &NEXT_KEY_SEED,
+                NEXT_KEY_ID,
+                "0.3.0",
+                served.info.size,
+                &served.info.sha256,
+            );
+            served.info.next_key = None;
+        }
+        let rotated = make_updater(addr, tls, "0.2.0", staging.path())
+            .with_version_probe(FakeProbe::reporting("0.3.0"));
+        let staged = rotated
+            .check_and_stage()
+            .await
+            .unwrap()
+            .expect("manifest signed by persisted next key accepted");
+        assert_eq!(staged.version, "0.3.0");
+        assert_eq!(state.download_calls.load(Ordering::SeqCst), 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn next_key_on_a_tampered_manifest_is_ignored() {
+    bounded(async {
+        let mut served = Served::new("0.2.0");
+        served.info.next_key = Some(next_key_pb(&NEXT_KEY_SEED));
+        served.info.version = "0.2.1".into();
+        let (addr, state, tls, _keep) = start_server(served).await;
+        let staging = tempfile::tempdir().unwrap();
+        let updater = make_updater(addr, tls.clone(), "0.1.0", staging.path());
+
+        let error = updater.check_and_stage().await.unwrap_err();
+        assert!(
+            matches!(error, UpdateError::SignatureInvalid { .. }),
+            "unexpected error: {error}"
+        );
+        assert!(!staging.path().join("next-key.json").exists());
+
+        // The next key was not persisted, so a manifest signed by it is still refused.
+        {
+            let mut served = state.served.lock().unwrap();
+            served.info.version = "0.3.0".into();
+            served.info.key_id = NEXT_KEY_ID.into();
+            served.info.signature = sign_descriptor(
+                &NEXT_KEY_SEED,
+                NEXT_KEY_ID,
+                "0.3.0",
+                served.info.size,
+                &served.info.sha256,
+            );
+            served.info.next_key = None;
+        }
+        let error = updater.check_and_stage().await.unwrap_err();
+        assert!(
+            matches!(error, UpdateError::SignatureInvalid { .. }),
+            "unexpected error: {error}"
+        );
+        assert_eq!(state.download_calls.load(Ordering::SeqCst), 0);
+        assert!(!staging.path().join("next-key.json").exists());
     })
     .await;
 }

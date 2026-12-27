@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -561,5 +562,41 @@ func TestGetAgentUpdateInfoRefusesUnsignedOrWrongKeyDescriptor(t *testing.T) {
 				t.Fatalf("info = %+v, want unsigned/refused descriptor", info)
 			}
 		})
+	}
+}
+
+func TestGetAgentUpdateInfoCarriesManifestExpiryAndNextKey(t *testing.T) {
+	content := []byte("served agent binary with rotation metadata")
+	path := writeAgentBinary(t, content)
+	key := newTestUpdateKey(t)
+	nextPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextKey := &update.NextKey{KeyID: "next-update-key", PublicKey: base64.StdEncoding.EncodeToString(nextPub)}
+	resolver := func(_, _, version, sha string, size uint64) (update.ArtifactSignature, bool) {
+		sig, err := update.SignArtifact(key.priv, key.id, version, size, sha)
+		if err != nil {
+			return update.ArtifactSignature{}, false
+		}
+		sig.Expires = "2030-01-02T03:04:05Z"
+		sig.NextKey = nextKey
+		return sig, true
+	}
+	c, _ := setupWith(t, true,
+		ingest.WithAgentBinary(path),
+		ingest.WithAgentVersionRunner(func(context.Context, string) (string, error) { return "9.8.7", nil }),
+		ingest.WithUpdatePublisher(key.pub, key.id),
+		ingest.WithAgentUpdateSignatures(resolver),
+	)
+	info, err := c.GetAgentUpdateInfo(context.Background(), &pb.GetAgentUpdateInfoRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.GetAvailable() || info.GetExpires() != "2030-01-02T03:04:05Z" {
+		t.Fatalf("info = %+v, want available with expiry", info)
+	}
+	if info.GetNextKey() == nil || info.GetNextKey().GetKeyId() != nextKey.KeyID || info.GetNextKey().GetPublicKey() != nextKey.PublicKey {
+		t.Fatalf("next_key = %+v, want %+v", info.GetNextKey(), nextKey)
 	}
 }

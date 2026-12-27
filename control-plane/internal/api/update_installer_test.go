@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -182,6 +183,57 @@ func TestUpdateInstallerHeadersCarrySignedDescriptor(t *testing.T) {
 		"X-Update-Sha256":    updateSHA256Hex(body),
 		"X-Update-Key-Id":    update.ReleaseKeyID,
 		"X-Update-Signature": st.InstallerSignature.Signature,
+	}
+	for header, value := range want {
+		if got := rec.Header().Get(header); got != value {
+			t.Errorf("%s = %q, want %q", header, got, value)
+		}
+	}
+}
+
+func TestUpdateEndpointsExposeManifestExpiryAndNextKey(t *testing.T) {
+	body := []byte("MZ signed installer bytes")
+	st := signedInstallerStatus(t, "0.1.7", platformInstallerName, body)
+	st.Expires = "2030-01-02T03:04:05Z"
+	st.NextKey = &update.NextKey{KeyID: "next-release-key", PublicKey: base64.StdEncoding.EncodeToString(make([]byte, 32))}
+	if st.InstallerSignature != nil {
+		st.InstallerSignature.Expires = st.Expires
+		st.InstallerSignature.NextKey = st.NextKey
+	}
+	h := newUpdateInstallerHandler(t, "0.1.6", st, update.Downloader{})
+	rec := get(t, h, "/api/update")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Expires   string                    `json:"expires"`
+		NextKey   *update.NextKey           `json:"next_key"`
+		Installer *update.ArtifactSignature `json:"installer"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode %s: %v", rec.Body.String(), err)
+	}
+	if got.Expires != st.Expires || got.NextKey == nil || got.NextKey.KeyID != "next-release-key" {
+		t.Fatalf("response expiry/next_key = %q / %+v", got.Expires, got.NextKey)
+	}
+	if got.Installer == nil || got.Installer.Expires != st.Expires || got.Installer.NextKey == nil || got.Installer.NextKey.KeyID != "next-release-key" {
+		t.Fatalf("installer descriptor = %+v, want expiry and next_key", got.Installer)
+	}
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	st.InstallerURL = srv.URL + "/" + platformInstallerName
+	h = newUpdateInstallerHandler(t, "0.1.6", st, update.Downloader{Client: srv.Client(), MaxBytes: 1 << 20})
+	rec = get(t, h, "/api/update/installer")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("installer status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	want := map[string]string{
+		"X-Update-Expires":         st.Expires,
+		"X-Update-Next-Key-Id":     "next-release-key",
+		"X-Update-Next-Public-Key": st.NextKey.PublicKey,
 	}
 	for header, value := range want {
 		if got := rec.Header().Get(header); got != value {

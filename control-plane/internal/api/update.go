@@ -33,6 +33,10 @@ type updateResponse struct {
 	// Installer is the release-signed platform installer descriptor used by
 	// the console to verify the installer before offering or saving it.
 	Installer *update.ArtifactSignature `json:"installer,omitempty"`
+	// Expires is the signed manifest expiry (RFC3339 UTC) and NextKey the
+	// optional signed next release signing key.
+	Expires string          `json:"expires,omitempty"`
+	NextKey *update.NextKey `json:"next_key,omitempty"`
 }
 
 // handleUpdate serves GET /api/update.
@@ -82,6 +86,8 @@ func (s *server) writeUpdateStatus(w http.ResponseWriter, st update.Status) {
 		Notes:           []update.Release{},
 		CurrentNotes:    update.InstalledNotes(s.version),
 		Installer:       st.InstallerSignature,
+		Expires:         st.Expires,
+		NextKey:         st.NextKey,
 	}
 	for _, r := range st.Notes {
 		if version.StrictlyNewer(r.Version, s.version) {
@@ -127,6 +133,13 @@ func (s *server) handleUpdateInstaller(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Update-Sha256", sig.SHA256)
 		w.Header().Set("X-Update-Key-Id", sig.KeyID)
 		w.Header().Set("X-Update-Signature", sig.Signature)
+		if sig.Expires != "" {
+			w.Header().Set("X-Update-Expires", sig.Expires)
+		}
+		if sig.NextKey != nil {
+			w.Header().Set("X-Update-Next-Key-Id", sig.NextKey.KeyID)
+			w.Header().Set("X-Update-Next-Public-Key", sig.NextKey.PublicKey)
+		}
 	}
 	if dl.Size >= 0 {
 		w.Header().Set("Content-Length", strconv.FormatInt(dl.Size, 10))
