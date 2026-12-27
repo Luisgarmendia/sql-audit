@@ -8,6 +8,7 @@ mod elevate;
 mod filepicker;
 #[path = "../common/handoff.rs"]
 mod handoff;
+mod iis;
 #[path = "../common/log.rs"]
 mod log;
 #[cfg(windows)]

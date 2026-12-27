@@ -33,7 +33,7 @@ pub static ES: &[(&str, &str)] = &[
     ),
     (
         "platform_setup.args.usage",
-        "Uso: sqlaudit-platform-setup [/quiet | --quiet | -quiet] [/installdir=<dir>] [/datadir=<dir>] [/role=full|server|client | /server | /client] [/extract=<dir>] [/uninstall] [/keepdata] [CLAVE=VALOR ...] [--lang es|en]\n\n  /quiet, /q, /silent   instala o desinstala sin ventana (modo desatendido)\n  /installdir=<dir>     directorio de instalación\n  /datadir=<dir>        directorio de datos\n  /role=full|server|client  rol instalado (también ROLE=full|server|client)\n  /server, /client      atajos para /role=server y /role=client\n  /extract=<dir>        extrae el paquete en <dir> y sale\n  /uninstall            desinstala la plataforma\n  /keepdata             con /uninstall: conserva el directorio de datos\n  --help                muestra esta ayuda y sale\n  --lang es|en          idioma de la interfaz (por defecto es)\n  SQLAUDIT_LANG         variable de entorno; --lang tiene prioridad\n\n  TLS directo: HTTP_TLS_CERT y HTTP_TLS_KEY se validan y copian a las rutas\n  administradas <DATA_DIR>\\portal-tls.crt y <DATA_DIR>\\portal-tls.key (clave con\n  ACL restringida a usuario actual, Administradores y SYSTEM). Para renovar el\n  certificado, reemplace esos archivos o cárguelo en Ajustes; el servicio lo\n  recarga sin reinstalar.\n\nVariables: HTTP_ADDR, GRPC_ADDR, ADVERTISE_ADDR, INSTALL_DIR, DATA_DIR, LAUNCH,\n  SERVER_URL y CA_CERT (cliente); PUBLIC_URL, HTTP_HOSTS, HTTP_TLS_CERT,\n  HTTP_TLS_KEY, CLIENT_CA_CERT y PLATFORM_TIMEZONE (servidor/completo).\n",
+        "Uso: sqlaudit-platform-setup [/quiet | --quiet | -quiet] [/installdir=<dir>] [/datadir=<dir>] [/role=full|server|client | /server | /client] [/extract=<dir>] [/uninstall] [/keepdata] [CLAVE=VALOR ...] [--lang es|en]\n\n  /quiet, /q, /silent   instala o desinstala sin ventana (modo desatendido)\n  /installdir=<dir>     directorio de instalación\n  /datadir=<dir>        directorio de datos\n  /role=full|server|client  rol instalado (también ROLE=full|server|client)\n  /server, /client      atajos para /role=server y /role=client\n  /extract=<dir>        extrae el paquete en <dir> y sale\n  /uninstall            desinstala la plataforma\n  /keepdata             con /uninstall: conserva el directorio de datos\n  --help                muestra esta ayuda y sale\n  --lang es|en          idioma de la interfaz (por defecto es)\n  SQLAUDIT_LANG         variable de entorno; --lang tiene prioridad\n\n  TLS directo: HTTP_TLS_CERT y HTTP_TLS_KEY se validan y copian a las rutas\n  administradas <DATA_DIR>\\portal-tls.crt y <DATA_DIR>\\portal-tls.key (clave con\n  ACL restringida a usuario actual, Administradores y SYSTEM). Para renovar el\n  certificado, reemplace esos archivos o cárguelo en Ajustes; el servicio lo\n  recarga sin reinstalar.\n\nModo IIS: PORTAL_MODE=iis publica el portal mediante IIS (proxy inverso HTTPS);\n  PUBLIC_URL=https://host es obligatoria, HTTP_ADDR debe ser loopback\n  (127.0.0.1:8080), el certificado lo gestiona IIS (IIS_CERT_THUMBPRINT opcional)\n  y el sitio usa IIS_SITE_NAME (por defecto SQL Audit Platform).\n\nVariables: HTTP_ADDR, GRPC_ADDR, ADVERTISE_ADDR, INSTALL_DIR, DATA_DIR, LAUNCH,\n  SERVER_URL y CA_CERT (cliente); PUBLIC_URL, PORTAL_MODE=local|direct|iis,\n  IIS_SITE_NAME, IIS_CERT_THUMBPRINT, HTTP_HOSTS, HTTP_TLS_CERT, HTTP_TLS_KEY,\n  CLIENT_CA_CERT y PLATFORM_TIMEZONE (servidor/completo).\n",
     ),
     (
         "platform_setup.args.role_invalid",
@@ -1343,6 +1343,228 @@ pub static ES: &[(&str, &str)] = &[
         "platform_setup.ui.client_data_untouched",
         "El cliente no modifica el directorio de datos.",
     ),
+    // portal publication mode / IIS
+    (
+        "platform_setup.args.portal_mode_invalid",
+        "modo de publicación inválido: {value} (use local, direct o iis)",
+    ),
+    (
+        "platform_setup.validate.direct_tls_required",
+        "El modo Directo requiere HTTP_TLS_CERT y HTTP_TLS_KEY",
+    ),
+    (
+        "platform_setup.validate.local_tls_not_allowed",
+        "El modo Solo local no usa HTTP_TLS_CERT ni HTTP_TLS_KEY; use Directo o IIS",
+    ),
+    (
+        "platform_setup.validate.iis_public_url_required",
+        "El modo IIS requiere PUBLIC_URL con https://",
+    ),
+    (
+        "platform_setup.validate.iis_public_url_https_required",
+        "PUBLIC_URL debe ser una URL https:// en modo IIS",
+    ),
+    (
+        "platform_setup.validate.iis_public_host_invalid",
+        "Host público no válido en PUBLIC_URL: {host}",
+    ),
+    (
+        "platform_setup.validate.iis_tls_not_allowed",
+        "El modo IIS gestiona el certificado en IIS; no indique HTTP_TLS_CERT ni HTTP_TLS_KEY",
+    ),
+    (
+        "platform_setup.validate.iis_http_loopback_required",
+        "En modo IIS, HTTP_ADDR debe escuchar solo en loopback (por ejemplo 127.0.0.1:8080), no {addr}",
+    ),
+    (
+        "platform_setup.validate.iis_thumbprint_invalid",
+        "Huella de certificado IIS inválida (se esperan 40 o 64 hex): {value}",
+    ),
+    (
+        "platform_setup.validate.iis_site_name_invalid",
+        "Nombre de sitio IIS inválido: {value}",
+    ),
+    ("platform_setup.ui.portal_mode", "Modo de publicación"),
+    ("platform_setup.ui.portal_mode_local", "Solo local"),
+    (
+        "platform_setup.ui.portal_mode_direct",
+        "Directo (controld HTTPS)",
+    ),
+    (
+        "platform_setup.ui.portal_mode_iis",
+        "IIS (proxy inverso HTTPS)",
+    ),
+    (
+        "platform_setup.ui.portal_mode_local_info",
+        "Solo local: controld escucha HTTP en loopback y no se publica en la red.",
+    ),
+    (
+        "platform_setup.ui.portal_mode_direct_info",
+        "Directo: controld gestiona HTTPS con el certificado y la clave PEM indicados (portal-tls.crt/portal-tls.key).",
+    ),
+    (
+        "platform_setup.ui.portal_mode_iis_info",
+        "IIS: IIS publica HTTPS en 443 con su propio certificado y enruta todo al controld en loopback; el certificado se gestiona en IIS/Almacén de Windows.",
+    ),
+    ("platform_setup.ui.iis_site_name", "Nombre del sitio IIS"),
+    (
+        "platform_setup.ui.iis_cert_thumbprint",
+        "Huella del certificado IIS (opcional)",
+    ),
+    (
+        "platform_setup.ui.iis_site_name_info",
+        "Nombre del sitio IIS que crea el instalador (por defecto SQL Audit Platform). Si ya existe debe pertenecer al instalador.",
+    ),
+    (
+        "platform_setup.ui.iis_cert_thumbprint_info",
+        "Huella SHA-1/SHA-256 de un certificado en LocalMachine\\My con clave privada; si queda vacía se reutiliza el certificado del enlace HTTPS existente para el host. El certificado nunca se importa ni se copia.",
+    ),
+    (
+        "platform_setup.ui.iis_cert_note",
+        "El certificado HTTPS lo gestiona IIS y el almacén de certificados de Windows; no se sube ninguna clave PEM en este modo.",
+    ),
+    (
+        "platform_setup.ui.iis_preflight_note",
+        "Antes de instalar se verifica IIS, W3SVC, URL Rewrite, ARR y el certificado; si falta algo se informa el error sin realizar cambios.",
+    ),
+    (
+        "platform_setup.core.config_install_portal",
+        "portal: mode={portal_mode} IIS_SITE_NAME={site_name} IIS_CERT_THUMBPRINT={thumbprint}",
+    ),
+    (
+        "platform_setup.iis.appcmd_missing",
+        "IIS no está disponible: no se pudo ejecutar appcmd.exe. Instale IIS (Características de Windows) y vuelva a intentarlo. No se realizaron cambios.",
+    ),
+    (
+        "platform_setup.iis.w3svc_missing",
+        "El servicio IIS (W3SVC) no está instalado o no responde. Habilite IIS y vuelva a intentarlo. No se realizaron cambios.",
+    ),
+    (
+        "platform_setup.iis.rewrite_missing",
+        "Falta el módulo URL Rewrite de IIS (RewriteModule o sección system.webServer/rewrite). Instálelo y vuelva a intentarlo. No se realizaron cambios.",
+    ),
+    (
+        "platform_setup.iis.arr_missing",
+        "Falta Application Request Routing (ARR) de IIS (ApplicationRequestRouting o sección system.webServer/proxy). Instálelo y vuelva a intentarlo. No se realizaron cambios.",
+    ),
+    (
+        "platform_setup.iis.site_not_owned",
+        "El sitio IIS {site} ya existe pero no pertenece a este instalador (falta la marca de propiedad). No se modificó; use otro IIS_SITE_NAME o elimínelo manualmente. No se realizaron cambios.",
+    ),
+    (
+        "platform_setup.iis.pool_not_owned",
+        "El grupo de aplicaciones IIS {pool} ya existe y no pertenece a este instalador. No se realizaron cambios.",
+    ),
+    (
+        "platform_setup.iis.cert_required",
+        "No hay un enlace HTTPS existente para {host}:{port} y no se indicó IIS_CERT_THUMBPRINT. Instale o seleccione un certificado en IIS (LocalMachine\\My con clave privada) o indique su huella. No se realizaron cambios.",
+    ),
+    (
+        "platform_setup.iis.binding_conflict",
+        "El enlace HTTPS existente para {host}:{port} usa el certificado {existing}, distinto de {requested}. Use la huella existente o cambie el enlace en IIS. No se realizaron cambios.",
+    ),
+    (
+        "platform_setup.iis.powershell_missing",
+        "No se pudo ejecutar PowerShell para inspeccionar el certificado. No se realizaron cambios.",
+    ),
+    (
+        "platform_setup.iis.cert_probe_failed",
+        "No se pudo consultar el certificado {thumbprint}: {error}. No se realizaron cambios.",
+    ),
+    (
+        "platform_setup.iis.cert_not_found",
+        "El certificado {thumbprint} no existe en LocalMachine\\My. No se realizaron cambios.",
+    ),
+    (
+        "platform_setup.iis.cert_thumbprint_mismatch",
+        "El certificado devuelto no coincide con la huella solicitada {thumbprint}. No se realizaron cambios.",
+    ),
+    (
+        "platform_setup.iis.cert_no_private_key",
+        "El certificado {thumbprint} no tiene clave privada en LocalMachine\\My. No se realizaron cambios.",
+    ),
+    (
+        "platform_setup.iis.cert_expired",
+        "El certificado {thumbprint} está vencido (venció {not_after}). No se realizaron cambios.",
+    ),
+    (
+        "platform_setup.iis.cert_not_yet_valid",
+        "El certificado {thumbprint} aún no es válido (válido desde {not_before}). No se realizaron cambios.",
+    ),
+    (
+        "platform_setup.iis.cert_invalid_dates",
+        "El certificado {thumbprint} tiene fechas inválidas. No se realizaron cambios.",
+    ),
+    (
+        "platform_setup.iis.cert_eku_mismatch",
+        "El certificado {thumbprint} no permite autenticación de servidor (serverAuth). No se realizaron cambios.",
+    ),
+    (
+        "platform_setup.iis.cert_hostname_mismatch",
+        "El certificado {thumbprint} no coincide con el host {host} (SAN/CN). No se realizaron cambios.",
+    ),
+    (
+        "platform_setup.iis.preflight_ok",
+        "[OK] preflight de IIS correcto: sitio {site}, host {host}:{port}, certificado {thumbprint}",
+    ),
+    (
+        "platform_setup.iis.provision_step_failed",
+        "Error en el paso IIS {step}: {error}. Se revirtieron los cambios IIS creados en este intento.",
+    ),
+    (
+        "platform_setup.iis.provision_done",
+        "[OK] sitio IIS {site} y grupo {pool} configurados para {host}:{port} (certificado {thumbprint})",
+    ),
+    (
+        "platform_setup.iis.rollback_warning",
+        "[WARN] no se pudo revertir el paso IIS {step}: {error}",
+    ),
+    (
+        "platform_setup.iis.marker_written",
+        "[OK] marca de propiedad IIS escrita en {path}",
+    ),
+    (
+        "platform_setup.iis.web_config_written",
+        "[OK] web.config de proxy IIS escrito en {path}",
+    ),
+    (
+        "platform_setup.iis.dir_removed",
+        "[OK] directorio del sitio IIS eliminado {path}",
+    ),
+    (
+        "platform_setup.iis.state_written",
+        "[OK] estado de instalación escrito en {path}",
+    ),
+    (
+        "platform_setup.iis.state_write_failed",
+        "no se pudo escribir el estado de instalación {path}: {error}",
+    ),
+    (
+        "platform_setup.iis.uninstall_command_failed",
+        "[WARN] no se pudo ejecutar la limpieza IIS {step}: {error}",
+    ),
+    (
+        "platform_setup.iis.uninstall_done",
+        "[OK] objetos IIS propiedad del instalador eliminados y configuración ARR restaurada",
+    ),
+    (
+        "platform_setup.iis.arr_restored",
+        "[OK] configuración previa de ARR restaurada",
+    ),
+    (
+        "platform_setup.iis.firewall_removed",
+        "[OK] regla de firewall IIS eliminada para el puerto {port}",
+    ),
+    ("platform_setup.iis.step_w3svc", "iniciar W3SVC"),
+    ("platform_setup.iis.step_arr", "configurar ARR"),
+    ("platform_setup.iis.step_pool", "grupo de aplicaciones IIS"),
+    ("platform_setup.iis.step_site", "sitio IIS"),
+    ("platform_setup.iis.step_sslcert", "certificado SSL de IIS"),
+    ("platform_setup.iis.step_auth", "autenticación del sitio IIS"),
+    ("platform_setup.iis.step_acl", "permisos IIS_IUSRS"),
+    ("platform_setup.iis.step_dir", "directorio web IIS"),
+    ("platform_setup.iis.step_marker", "marca de propiedad IIS"),
+    ("platform_setup.iis.step_web_config", "web.config de proxy IIS"),
 ];
 
 pub static EN: &[(&str, &str)] = &[
@@ -1380,7 +1602,7 @@ pub static EN: &[(&str, &str)] = &[
     ),
     (
         "platform_setup.args.usage",
-        "Usage: sqlaudit-platform-setup [/quiet | --quiet | -quiet] [/installdir=<dir>] [/datadir=<dir>] [/role=full|server|client | /server | /client] [/extract=<dir>] [/uninstall] [/keepdata] [KEY=VALUE ...] [--lang es|en]\n\n  /quiet, /q, /silent   install or uninstall without a window (unattended mode)\n  /installdir=<dir>     installation directory\n  /datadir=<dir>        data directory\n  /role=full|server|client  installed role (also ROLE=full|server|client)\n  /server, /client      shortcuts for /role=server and /role=client\n  /extract=<dir>        extract the payload into <dir> and exit\n  /uninstall            uninstall the platform\n  /keepdata             with /uninstall: keep the data directory\n  --help                show this help and exit\n  --lang es|en          interface language (default es)\n  SQLAUDIT_LANG         environment variable; --lang takes priority\n\n  Direct TLS: HTTP_TLS_CERT and HTTP_TLS_KEY are validated and copied to the\n  managed paths <DATA_DIR>\\portal-tls.crt and <DATA_DIR>\\portal-tls.key (key\n  ACL restricted to current user, Administrators and SYSTEM). To renew the\n  certificate, replace those files or upload it in Settings; the service reloads\n  it without reinstalling.\n\nVariables: HTTP_ADDR, GRPC_ADDR, ADVERTISE_ADDR, INSTALL_DIR, DATA_DIR, LAUNCH,\n  SERVER_URL and CA_CERT (client); PUBLIC_URL, HTTP_HOSTS, HTTP_TLS_CERT,\n  HTTP_TLS_KEY, CLIENT_CA_CERT and PLATFORM_TIMEZONE (server/full).\n",
+        "Usage: sqlaudit-platform-setup [/quiet | --quiet | -quiet] [/installdir=<dir>] [/datadir=<dir>] [/role=full|server|client | /server | /client] [/extract=<dir>] [/uninstall] [/keepdata] [KEY=VALUE ...] [--lang es|en]\n\n  /quiet, /q, /silent   install or uninstall without a window (unattended mode)\n  /installdir=<dir>     installation directory\n  /datadir=<dir>        data directory\n  /role=full|server|client  installed role (also ROLE=full|server|client)\n  /server, /client      shortcuts for /role=server and /role=client\n  /extract=<dir>        extract the payload into <dir> and exit\n  /uninstall            uninstall the platform\n  /keepdata             with /uninstall: keep the data directory\n  --help                show this help and exit\n  --lang es|en          interface language (default es)\n  SQLAUDIT_LANG         environment variable; --lang takes priority\n\n  Direct TLS: HTTP_TLS_CERT and HTTP_TLS_KEY are validated and copied to the\n  managed paths <DATA_DIR>\\portal-tls.crt and <DATA_DIR>\\portal-tls.key (key\n  ACL restricted to current user, Administrators and SYSTEM). To renew the\n  certificate, replace those files or upload it in Settings; the service reloads\n  it without reinstalling.\n\nIIS mode: PORTAL_MODE=iis publishes the portal through IIS (HTTPS reverse proxy);\n  PUBLIC_URL=https://host is required, HTTP_ADDR must be loopback\n  (127.0.0.1:8080), the certificate is managed by IIS (IIS_CERT_THUMBPRINT\n  optional) and the site uses IIS_SITE_NAME (default SQL Audit Platform).\n\nVariables: HTTP_ADDR, GRPC_ADDR, ADVERTISE_ADDR, INSTALL_DIR, DATA_DIR, LAUNCH,\n  SERVER_URL and CA_CERT (client); PUBLIC_URL, PORTAL_MODE=local|direct|iis,\n  IIS_SITE_NAME, IIS_CERT_THUMBPRINT, HTTP_HOSTS, HTTP_TLS_CERT, HTTP_TLS_KEY,\n  CLIENT_CA_CERT and PLATFORM_TIMEZONE (server/full).\n",
     ),
     (
         "platform_setup.args.role_invalid",
@@ -2690,4 +2912,226 @@ pub static EN: &[(&str, &str)] = &[
         "platform_setup.ui.client_data_untouched",
         "The client does not modify the data directory.",
     ),
+    // portal publication mode / IIS
+    (
+        "platform_setup.args.portal_mode_invalid",
+        "invalid publication mode: {value} (use local, direct or iis)",
+    ),
+    (
+        "platform_setup.validate.direct_tls_required",
+        "Direct mode requires HTTP_TLS_CERT and HTTP_TLS_KEY",
+    ),
+    (
+        "platform_setup.validate.local_tls_not_allowed",
+        "Local-only mode does not use HTTP_TLS_CERT or HTTP_TLS_KEY; use Direct or IIS",
+    ),
+    (
+        "platform_setup.validate.iis_public_url_required",
+        "IIS mode requires PUBLIC_URL with https://",
+    ),
+    (
+        "platform_setup.validate.iis_public_url_https_required",
+        "PUBLIC_URL must be an https:// URL in IIS mode",
+    ),
+    (
+        "platform_setup.validate.iis_public_host_invalid",
+        "Invalid public host in PUBLIC_URL: {host}",
+    ),
+    (
+        "platform_setup.validate.iis_tls_not_allowed",
+        "IIS mode manages the certificate in IIS; do not set HTTP_TLS_CERT or HTTP_TLS_KEY",
+    ),
+    (
+        "platform_setup.validate.iis_http_loopback_required",
+        "In IIS mode, HTTP_ADDR must listen on loopback only (for example 127.0.0.1:8080), not {addr}",
+    ),
+    (
+        "platform_setup.validate.iis_thumbprint_invalid",
+        "Invalid IIS certificate thumbprint (expected 40 or 64 hex): {value}",
+    ),
+    (
+        "platform_setup.validate.iis_site_name_invalid",
+        "Invalid IIS site name: {value}",
+    ),
+    ("platform_setup.ui.portal_mode", "Publication mode"),
+    ("platform_setup.ui.portal_mode_local", "Local only"),
+    (
+        "platform_setup.ui.portal_mode_direct",
+        "Direct (controld HTTPS)",
+    ),
+    (
+        "platform_setup.ui.portal_mode_iis",
+        "IIS (HTTPS reverse proxy)",
+    ),
+    (
+        "platform_setup.ui.portal_mode_local_info",
+        "Local only: controld listens on HTTP loopback and is not published to the network.",
+    ),
+    (
+        "platform_setup.ui.portal_mode_direct_info",
+        "Direct: controld serves HTTPS with the given PEM certificate and key (portal-tls.crt/portal-tls.key).",
+    ),
+    (
+        "platform_setup.ui.portal_mode_iis_info",
+        "IIS: IIS publishes HTTPS on 443 with its own certificate and proxies everything to controld on loopback; the certificate stays managed in IIS/Windows store.",
+    ),
+    ("platform_setup.ui.iis_site_name", "IIS site name"),
+    (
+        "platform_setup.ui.iis_cert_thumbprint",
+        "IIS certificate thumbprint (optional)",
+    ),
+    (
+        "platform_setup.ui.iis_site_name_info",
+        "IIS site name created by the installer (default SQL Audit Platform). If it already exists it must be owned by the installer.",
+    ),
+    (
+        "platform_setup.ui.iis_cert_thumbprint_info",
+        "SHA-1/SHA-256 thumbprint of a certificate in LocalMachine\\My with a private key; leave blank to reuse the certificate of an existing HTTPS binding for the host. The certificate is never imported or copied.",
+    ),
+    (
+        "platform_setup.ui.iis_cert_note",
+        "The HTTPS certificate is managed by IIS and the Windows certificate store; no PEM key is uploaded in this mode.",
+    ),
+    (
+        "platform_setup.ui.iis_preflight_note",
+        "Before installing, the installer verifies IIS, W3SVC, URL Rewrite, ARR and the certificate; any missing item is reported without making changes.",
+    ),
+    (
+        "platform_setup.core.config_install_portal",
+        "portal: mode={portal_mode} IIS_SITE_NAME={site_name} IIS_CERT_THUMBPRINT={thumbprint}",
+    ),
+    (
+        "platform_setup.iis.appcmd_missing",
+        "IIS is not available: appcmd.exe could not be run. Install IIS (Windows Features) and try again. No changes were made.",
+    ),
+    (
+        "platform_setup.iis.w3svc_missing",
+        "The IIS service (W3SVC) is not installed or not responding. Enable IIS and try again. No changes were made.",
+    ),
+    (
+        "platform_setup.iis.rewrite_missing",
+        "IIS URL Rewrite is missing (RewriteModule module or system.webServer/rewrite section). Install it and try again. No changes were made.",
+    ),
+    (
+        "platform_setup.iis.arr_missing",
+        "IIS Application Request Routing (ARR) is missing (ApplicationRequestRouting module or system.webServer/proxy section). Install it and try again. No changes were made.",
+    ),
+    (
+        "platform_setup.iis.site_not_owned",
+        "IIS site {site} already exists but is not owned by this installer (missing ownership marker). It was not modified; use another IIS_SITE_NAME or remove it manually. No changes were made.",
+    ),
+    (
+        "platform_setup.iis.pool_not_owned",
+        "IIS application pool {pool} already exists and is not owned by this installer. No changes were made.",
+    ),
+    (
+        "platform_setup.iis.cert_required",
+        "There is no existing HTTPS binding for {host}:{port} and IIS_CERT_THUMBPRINT was not set. Install or select a certificate in IIS (LocalMachine\\My with private key) or provide its thumbprint. No changes were made.",
+    ),
+    (
+        "platform_setup.iis.binding_conflict",
+        "The existing HTTPS binding for {host}:{port} uses certificate {existing}, different from {requested}. Use the existing thumbprint or change the binding in IIS. No changes were made.",
+    ),
+    (
+        "platform_setup.iis.powershell_missing",
+        "PowerShell could not be run to inspect the certificate. No changes were made.",
+    ),
+    (
+        "platform_setup.iis.cert_probe_failed",
+        "Could not inspect certificate {thumbprint}: {error}. No changes were made.",
+    ),
+    (
+        "platform_setup.iis.cert_not_found",
+        "Certificate {thumbprint} does not exist in LocalMachine\\My. No changes were made.",
+    ),
+    (
+        "platform_setup.iis.cert_thumbprint_mismatch",
+        "The returned certificate does not match the requested thumbprint {thumbprint}. No changes were made.",
+    ),
+    (
+        "platform_setup.iis.cert_no_private_key",
+        "Certificate {thumbprint} has no private key in LocalMachine\\My. No changes were made.",
+    ),
+    (
+        "platform_setup.iis.cert_expired",
+        "Certificate {thumbprint} is expired (expired {not_after}). No changes were made.",
+    ),
+    (
+        "platform_setup.iis.cert_not_yet_valid",
+        "Certificate {thumbprint} is not valid yet (valid from {not_before}). No changes were made.",
+    ),
+    (
+        "platform_setup.iis.cert_invalid_dates",
+        "Certificate {thumbprint} has invalid validity dates. No changes were made.",
+    ),
+    (
+        "platform_setup.iis.cert_eku_mismatch",
+        "Certificate {thumbprint} does not allow server authentication (serverAuth). No changes were made.",
+    ),
+    (
+        "platform_setup.iis.cert_hostname_mismatch",
+        "Certificate {thumbprint} does not match host {host} (SAN/CN). No changes were made.",
+    ),
+    (
+        "platform_setup.iis.preflight_ok",
+        "[OK] IIS preflight passed: site {site}, host {host}:{port}, certificate {thumbprint}",
+    ),
+    (
+        "platform_setup.iis.provision_step_failed",
+        "IIS provisioning step {step} failed: {error}. IIS changes created in this attempt were rolled back.",
+    ),
+    (
+        "platform_setup.iis.provision_done",
+        "[OK] IIS site {site} and pool {pool} configured for {host}:{port} (certificate {thumbprint})",
+    ),
+    (
+        "platform_setup.iis.rollback_warning",
+        "[WARN] could not roll back IIS step {step}: {error}",
+    ),
+    (
+        "platform_setup.iis.marker_written",
+        "[OK] IIS ownership marker written to {path}",
+    ),
+    (
+        "platform_setup.iis.web_config_written",
+        "[OK] IIS proxy web.config written to {path}",
+    ),
+    (
+        "platform_setup.iis.dir_removed",
+        "[OK] IIS site directory removed {path}",
+    ),
+    (
+        "platform_setup.iis.state_written",
+        "[OK] install state written to {path}",
+    ),
+    (
+        "platform_setup.iis.state_write_failed",
+        "could not write install state {path}: {error}",
+    ),
+    (
+        "platform_setup.iis.uninstall_command_failed",
+        "[WARN] IIS cleanup step {step} failed: {error}",
+    ),
+    (
+        "platform_setup.iis.uninstall_done",
+        "[OK] installer-owned IIS objects removed and ARR configuration restored",
+    ),
+    (
+        "platform_setup.iis.arr_restored",
+        "[OK] previous ARR configuration restored",
+    ),
+    (
+        "platform_setup.iis.firewall_removed",
+        "[OK] IIS firewall rule removed for port {port}",
+    ),
+    ("platform_setup.iis.step_w3svc", "start W3SVC"),
+    ("platform_setup.iis.step_arr", "configure ARR"),
+    ("platform_setup.iis.step_pool", "IIS application pool"),
+    ("platform_setup.iis.step_site", "IIS site"),
+    ("platform_setup.iis.step_sslcert", "IIS SSL certificate binding"),
+    ("platform_setup.iis.step_auth", "IIS site authentication"),
+    ("platform_setup.iis.step_acl", "IIS_IUSRS permissions"),
+    ("platform_setup.iis.step_dir", "IIS web directory"),
+    ("platform_setup.iis.step_marker", "IIS ownership marker"),
+    ("platform_setup.iis.step_web_config", "IIS proxy web.config"),
 ];

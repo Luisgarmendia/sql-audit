@@ -616,6 +616,26 @@ pub fn open_firewall_port(_rule: &plan::FirewallRule) -> Result<bool, String> {
     Ok(false)
 }
 
+/// Removes a firewall rule previously created by the installer (best effort, no-op elsewhere).
+#[cfg(windows)]
+pub fn close_firewall_port(rule: &plan::FirewallRule) -> Result<(), String> {
+    let output = run_capture("netsh.exe", &plan::firewall_delete_args(rule))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "netsh exit code {}: {}",
+            output.status.code().unwrap_or(-1),
+            output_text(&output)
+        ))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn close_firewall_port(_rule: &plan::FirewallRule) -> Result<(), String> {
+    Ok(())
+}
+
 /// Returns the service status when SqlAuditPlatformControl exists.
 #[cfg(windows)]
 pub fn query_service_status() -> Result<Option<plan::ServiceStatus>, String> {

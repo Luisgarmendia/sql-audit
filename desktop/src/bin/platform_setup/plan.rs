@@ -14,6 +14,10 @@ pub const LEGACY_DATA_DIR: &str = r"C:\ProgramData\SQL Audit Platform";
 pub const DB_FILE_NAME: &str = "sqlaudit.db";
 pub const DEFAULT_HTTP_ADDR: &str = "127.0.0.1:8080";
 pub const DEFAULT_HTTPS_ADDR: &str = "0.0.0.0:443";
+pub const DEFAULT_IIS_SITE_NAME: &str = "SQL Audit Platform";
+pub const IIS_SITE_DIR_NAME: &str = "iis-site";
+pub const IIS_POOL_SUFFIX: &str = " Pool";
+pub const INSTALL_STATE_FILE: &str = "install-state.txt";
 pub const DEFAULT_GRPC_ADDR: &str = "0.0.0.0:9443";
 pub const DISPLAY_NAME: &str = "SQL Audit Platform";
 pub const PUBLISHER: &str = "SQL Audit";
@@ -67,6 +71,43 @@ impl InstallRole {
             Self::Server => "server",
             Self::Client => "client",
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PortalMode {
+    #[default]
+    Local,
+    Direct,
+    Iis,
+}
+
+impl PortalMode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "local" | "solo-local" | "solo local" | "solo_local" | "local-only" => {
+                Some(Self::Local)
+            }
+            "direct" | "directo" | "direct-tls" | "direct_tls" => Some(Self::Direct),
+            "iis" | "iis-proxy" | "iis_proxy" | "iis-proxy-https" => Some(Self::Iis),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Direct => "direct",
+            Self::Iis => "iis",
+        }
+    }
+}
+
+pub fn derive_portal_mode(tls_enabled: bool, public_url: &str) -> PortalMode {
+    if tls_enabled || public_url.trim().to_ascii_lowercase().starts_with("https://") {
+        PortalMode::Direct
+    } else {
+        PortalMode::Local
     }
 }
 
@@ -202,6 +243,10 @@ pub struct InstallConfig {
     pub server_url: String,
     pub ca_cert: PathBuf,
     pub public_url: String,
+    pub portal_mode: PortalMode,
+    pub portal_mode_explicit: bool,
+    pub iis_site_name: String,
+    pub iis_cert_thumbprint: String,
     pub http_tls_cert: PathBuf,
     pub http_tls_key: PathBuf,
     pub http_tls_hosts: String,
@@ -223,6 +268,10 @@ impl Default for InstallConfig {
             server_url: String::new(),
             ca_cert: PathBuf::new(),
             public_url: String::new(),
+            portal_mode: PortalMode::Local,
+            portal_mode_explicit: false,
+            iis_site_name: DEFAULT_IIS_SITE_NAME.to_string(),
+            iis_cert_thumbprint: String::new(),
             http_tls_cert: PathBuf::new(),
             http_tls_key: PathBuf::new(),
             http_tls_hosts: String::new(),
@@ -246,6 +295,14 @@ impl InstallConfig {
                 "SERVER_URL" => cfg.server_url = value.trim().to_string(),
                 "CA_CERT" => cfg.ca_cert = PathBuf::from(value.trim()),
                 "PUBLIC_URL" => cfg.public_url = value.trim().to_string(),
+                "PORTAL_MODE" => {
+                    if let Some(mode) = PortalMode::parse(value) {
+                        cfg.portal_mode = mode;
+                        cfg.portal_mode_explicit = true;
+                    }
+                }
+                "IIS_SITE_NAME" => cfg.iis_site_name = value.trim().to_string(),
+                "IIS_CERT_THUMBPRINT" => cfg.iis_cert_thumbprint = value.trim().to_string(),
                 "HTTP_TLS_CERT" => cfg.http_tls_cert = PathBuf::from(value.trim()),
                 "HTTP_TLS_KEY" => cfg.http_tls_key = PathBuf::from(value.trim()),
                 "HTTP_HOSTS" | "HTTP_TLS_HOSTS" => {
@@ -272,7 +329,55 @@ impl InstallConfig {
         if let Some(dir) = &args.data_dir {
             cfg.data_dir = dir.clone();
         }
+        if !cfg.portal_mode_explicit && cfg.role != InstallRole::Client {
+            cfg.portal_mode = derive_portal_mode(cfg.http_tls_enabled(), &cfg.public_url);
+        }
         cfg
+    }
+
+    pub fn effective_portal_mode(&self) -> PortalMode {
+        if self.role == InstallRole::Client {
+            return PortalMode::Local;
+        }
+        match self.portal_mode {
+            PortalMode::Local if !self.portal_mode_explicit => {
+                derive_portal_mode(self.http_tls_enabled(), &self.public_url)
+            }
+            other => other,
+        }
+    }
+
+    pub fn iis_physical_path(&self) -> PathBuf {
+        self.data_dir.join(IIS_SITE_DIR_NAME)
+    }
+
+    pub fn iis_app_pool(&self) -> String {
+        format!("{}{}", self.iis_site_name.trim(), IIS_POOL_SUFFIX)
+    }
+
+    /// Public host and port of an IIS HTTPS publication URL (443 implicit).
+    pub fn iis_public_endpoint(&self) -> Result<(String, u16), String> {
+        let url = self.public_url.trim();
+        if url.is_empty() {
+            return Err(i18n::t("platform_setup.validate.iis_public_url_required").to_string());
+        }
+        let Some((https, host, port)) = parse_http_url_parts(url) else {
+            return Err(i18n::t("platform_setup.validate.public_url_invalid").to_string());
+        };
+        if !https {
+            return Err(
+                i18n::t("platform_setup.validate.iis_public_url_https_required").to_string(),
+            );
+        }
+        if !is_valid_public_host(&host) {
+            return Err(
+                i18n::t_fmt(
+                    "platform_setup.validate.iis_public_host_invalid",
+                    &[("host", &host)],
+                ),
+            );
+        }
+        Ok((host, port.unwrap_or(443)))
     }
 
     pub fn http_tls_enabled(&self) -> bool {
@@ -323,36 +428,10 @@ impl InstallConfig {
                 {
                     return Err(i18n::t("platform_plan.validate.data_dir_required").to_string());
                 }
-                validate_http_tls_pair(&self.http_tls_cert, &self.http_tls_key)?;
-                if !self.http_tls_hosts.trim().is_empty() {
-                    validate_http_hosts(&self.http_tls_hosts)?;
-                }
-                if !self.public_url.trim().is_empty() {
-                    validate_public_url(&self.public_url, self.http_tls_enabled())?;
-                }
-                let bind = parse_bind_addr(&self.http_addr);
-                let loopback_bind = bind
-                    .as_ref()
-                    .is_some_and(|(host, _)| is_loopback_host(host));
-                if !loopback_bind {
-                    if !self.http_tls_enabled() {
-                        return Err(i18n::t_fmt(
-                            "platform_setup.validate.http_bind_tls_required",
-                            &[("addr", self.http_addr.trim())],
-                        ));
-                    }
-                    if self.public_url.trim().is_empty() {
-                        return Err(i18n::t(
-                            "platform_setup.validate.public_url_required_remote",
-                        )
-                        .to_string());
-                    }
-                    if !matches!(parse_http_url(self.public_url.trim()), Some((true, _))) {
-                        return Err(i18n::t(
-                            "platform_setup.validate.public_url_https_required",
-                        )
-                        .to_string());
-                    }
+                match self.effective_portal_mode() {
+                    PortalMode::Iis => self.validate_iis()?,
+                    PortalMode::Direct => self.validate_direct()?,
+                    PortalMode::Local => self.validate_local()?,
                 }
                 if !self.client_ca_cert.as_os_str().to_string_lossy().trim().is_empty() {
                     validate_ca_cert(&self.client_ca_cert)?;
@@ -363,6 +442,102 @@ impl InstallConfig {
             }
         }
         Ok(())
+    }
+
+    fn validate_direct(&self) -> Result<(), String> {
+        validate_http_tls_pair(&self.http_tls_cert, &self.http_tls_key)?;
+        if !self.http_tls_enabled() {
+            return Err(i18n::t("platform_setup.validate.direct_tls_required").to_string());
+        }
+        if !self.http_tls_hosts.trim().is_empty() {
+            validate_http_hosts(&self.http_tls_hosts)?;
+        }
+        if !self.public_url.trim().is_empty() {
+            validate_public_url(&self.public_url, true)?;
+        }
+        let loopback_bind = parse_bind_addr(&self.http_addr)
+            .as_ref()
+            .is_some_and(|(host, _)| is_loopback_host(host));
+        if !loopback_bind {
+            if self.public_url.trim().is_empty() {
+                return Err(i18n::t(
+                    "platform_setup.validate.public_url_required_remote",
+                )
+                .to_string());
+            }
+            if !matches!(parse_http_url(self.public_url.trim()), Some((true, _))) {
+                return Err(i18n::t(
+                    "platform_setup.validate.public_url_https_required",
+                )
+                .to_string());
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_local(&self) -> Result<(), String> {
+        if self.portal_mode_explicit && self.any_tls_paths_set() {
+            return Err(i18n::t("platform_setup.validate.local_tls_not_allowed").to_string());
+        }
+        validate_http_tls_pair(&self.http_tls_cert, &self.http_tls_key)?;
+        if !self.http_tls_hosts.trim().is_empty() {
+            validate_http_hosts(&self.http_tls_hosts)?;
+        }
+        if !self.public_url.trim().is_empty() {
+            validate_public_url(&self.public_url, self.http_tls_enabled())?;
+        }
+        let loopback_bind = parse_bind_addr(&self.http_addr)
+            .as_ref()
+            .is_some_and(|(host, _)| is_loopback_host(host));
+        if !loopback_bind {
+            if !self.http_tls_enabled() {
+                return Err(i18n::t_fmt(
+                    "platform_setup.validate.http_bind_tls_required",
+                    &[("addr", self.http_addr.trim())],
+                ));
+            }
+            if self.public_url.trim().is_empty() {
+                return Err(i18n::t(
+                    "platform_setup.validate.public_url_required_remote",
+                )
+                .to_string());
+            }
+            if !matches!(parse_http_url(self.public_url.trim()), Some((true, _))) {
+                return Err(i18n::t(
+                    "platform_setup.validate.public_url_https_required",
+                )
+                .to_string());
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_iis(&self) -> Result<(), String> {
+        if self.any_tls_paths_set() {
+            return Err(i18n::t("platform_setup.validate.iis_tls_not_allowed").to_string());
+        }
+        validate_thumbprint(&self.iis_cert_thumbprint)?;
+        validate_iis_site_name(&self.iis_site_name)?;
+        self.iis_public_endpoint()?;
+        let bind = parse_bind_addr(&self.http_addr);
+        let loopback_with_port = bind
+            .as_ref()
+            .is_some_and(|(host, port)| is_loopback_host(host) && port.is_some());
+        if !loopback_with_port {
+            return Err(i18n::t_fmt(
+                "platform_setup.validate.iis_http_loopback_required",
+                &[("addr", self.http_addr.trim())],
+            ));
+        }
+        if !self.http_tls_hosts.trim().is_empty() {
+            validate_http_hosts(&self.http_tls_hosts)?;
+        }
+        Ok(())
+    }
+
+    fn any_tls_paths_set(&self) -> bool {
+        !self.http_tls_cert.as_os_str().to_string_lossy().trim().is_empty()
+            || !self.http_tls_key.as_os_str().to_string_lossy().trim().is_empty()
     }
 
     pub fn agent_bin_dir(&self) -> PathBuf {
@@ -591,6 +766,10 @@ pub fn normalize_server_url(raw: &str) -> String {
 }
 
 fn parse_http_url(raw: &str) -> Option<(bool, String)> {
+    parse_http_url_parts(raw).map(|(https, host, _)| (https, host))
+}
+
+fn parse_http_url_parts(raw: &str) -> Option<(bool, String, Option<u16>)> {
     let url = raw.trim();
     if url.is_empty()
         || url
@@ -612,18 +791,20 @@ fn parse_http_url(raw: &str) -> Option<(bool, String)> {
         return None;
     }
     let host_port = authority;
-    let host = if let Some(rest) = host_port.strip_prefix('[') {
+    let (host, port) = if let Some(rest) = host_port.strip_prefix('[') {
         let end = rest.find(']')?;
         let host = &rest[..end];
         if host.is_empty() {
             return None;
         }
         let after = &rest[end + 1..];
-        if !after.is_empty() {
+        let port = if after.is_empty() {
+            None
+        } else {
             let port = after.strip_prefix(':')?;
-            validate_port(port)?;
-        }
-        host.to_string()
+            Some(validate_port(port)?)
+        };
+        (host.to_string(), port)
     } else {
         if host_port.matches(':').count() > 1 {
             return None;
@@ -633,18 +814,80 @@ fn parse_http_url(raw: &str) -> Option<(bool, String)> {
                 if host.is_empty() {
                     return None;
                 }
-                validate_port(port)?;
-                host.to_string()
+                (host.to_string(), Some(validate_port(port)?))
             }
             None => {
                 if host_port.is_empty() {
                     return None;
                 }
-                host_port.to_string()
+                (host_port.to_string(), None)
             }
         }
     };
-    Some((https, host.to_ascii_lowercase()))
+    Some((https, host.to_ascii_lowercase(), port))
+}
+
+fn is_valid_public_host(host: &str) -> bool {
+    let host = host.trim().trim_matches(['[', ']']);
+    if host.is_empty() || host.contains('*') || host.len() > 253 {
+        return false;
+    }
+    if host.parse::<std::net::Ipv4Addr>().is_ok()
+        || host.parse::<std::net::Ipv6Addr>().is_ok()
+    {
+        return true;
+    }
+    let host = host.strip_suffix('.').unwrap_or(host);
+    !host.is_empty()
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+}
+
+/// Normalizes a LocalMachine\My certificate thumbprint (SHA-1 or SHA-256).
+pub fn validate_thumbprint(raw: &str) -> Result<Option<String>, String> {
+    let compact: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != ':')
+        .collect();
+    if compact.is_empty() {
+        return Ok(None);
+    }
+    let normalized = compact.to_ascii_uppercase();
+    let valid_len = normalized.len() == 40 || normalized.len() == 64;
+    if valid_len && normalized.chars().all(|c| c.is_ascii_hexdigit()) {
+        Ok(Some(normalized))
+    } else {
+        Err(i18n::t_fmt(
+            "platform_setup.validate.iis_thumbprint_invalid",
+            &[("value", raw.trim())],
+        ))
+    }
+}
+
+pub fn validate_iis_site_name(raw: &str) -> Result<(), String> {
+    let name = raw.trim();
+    let valid = !name.is_empty()
+        && name.len() <= 64
+        && !matches!(name, "." | "..")
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'));
+    if valid {
+        Ok(())
+    } else {
+        Err(i18n::t_fmt(
+            "platform_setup.validate.iis_site_name_invalid",
+            &[("value", name)],
+        ))
+    }
 }
 
 fn validate_port(port: &str) -> Option<u16> {
@@ -984,6 +1227,17 @@ pub fn firewall_rule_for_bind(http_addr: &str, tls: bool) -> Option<FirewallRule
     })
 }
 
+pub fn portal_firewall_rule(cfg: &InstallConfig) -> Option<FirewallRule> {
+    if cfg.effective_portal_mode() == PortalMode::Iis {
+        let port = cfg.iis_public_endpoint().ok().map(|(_, port)| port).unwrap_or(443);
+        return Some(FirewallRule {
+            name: firewall_rule_name(port, true),
+            port,
+        });
+    }
+    firewall_rule_for_bind(&cfg.http_addr, cfg.http_tls_enabled())
+}
+
 pub fn firewall_add_args(rule: &FirewallRule) -> Vec<String> {
     vec![
         "advfirewall".to_string(),
@@ -1028,13 +1282,14 @@ pub fn install_service_args(cfg: &InstallConfig) -> Vec<String> {
         args.push("--advertise-addr".to_string());
         args.push(advertise.to_string());
     }
+    let tls_direct = cfg.effective_portal_mode() == PortalMode::Direct;
     let cert = cfg.http_tls_cert.as_os_str().to_string_lossy();
-    if !cert.trim().is_empty() {
+    if tls_direct && !cert.trim().is_empty() {
         args.push("--http-tls-cert".to_string());
         args.push(portal_tls_cert_path_in(&cfg.data_dir).display().to_string());
     }
     let key = cfg.http_tls_key.as_os_str().to_string_lossy();
-    if !key.trim().is_empty() {
+    if tls_direct && !key.trim().is_empty() {
         args.push("--http-tls-key".to_string());
         args.push(portal_tls_key_path_in(&cfg.data_dir).display().to_string());
     }
@@ -2206,6 +2461,203 @@ mod tests {
             console_url_with_tls("http://127.0.0.1:8080", true),
             "https://127.0.0.1:8080"
         );
+    }
+
+    #[test]
+    fn portal_mode_parses_aliases_and_round_trips() {
+        assert_eq!(PortalMode::default(), PortalMode::Local);
+        assert_eq!(PortalMode::parse("local"), Some(PortalMode::Local));
+        assert_eq!(PortalMode::parse(" SOLO-LOCAL "), Some(PortalMode::Local));
+        assert_eq!(PortalMode::parse("direct"), Some(PortalMode::Direct));
+        assert_eq!(PortalMode::parse("Directo"), Some(PortalMode::Direct));
+        assert_eq!(PortalMode::parse("iis"), Some(PortalMode::Iis));
+        assert_eq!(PortalMode::parse("IIS-PROXY"), Some(PortalMode::Iis));
+        assert_eq!(PortalMode::parse("nope"), None);
+        assert_eq!(PortalMode::Local.as_str(), "local");
+        assert_eq!(PortalMode::Direct.as_str(), "direct");
+        assert_eq!(PortalMode::Iis.as_str(), "iis");
+    }
+
+    #[test]
+    fn from_args_maps_portal_mode_and_iis_fields_with_existing_defaults() {
+        let local = InstallConfig::from_args(&args_with(&[]));
+        assert_eq!(local.effective_portal_mode(), PortalMode::Local);
+        assert!(!local.portal_mode_explicit);
+        assert_eq!(local.iis_site_name, DEFAULT_IIS_SITE_NAME);
+        assert_eq!(local.iis_cert_thumbprint, "");
+
+        let root = temp_dir("mode-direct");
+        let cert = root.join("http.crt");
+        let key = root.join("http.key");
+        std::fs::write(&cert, b"-----BEGIN CERTIFICATE-----\n").unwrap();
+        std::fs::write(&key, b"-----BEGIN PRIVATE KEY-----\n").unwrap();
+        let derived_direct = InstallConfig::from_args(&args_with(&[
+            ("PUBLIC_URL", "https://portal.example"),
+            ("HTTP_TLS_CERT", cert.to_str().unwrap()),
+            ("HTTP_TLS_KEY", key.to_str().unwrap()),
+        ]));
+        assert_eq!(derived_direct.effective_portal_mode(), PortalMode::Direct);
+        let https_public = InstallConfig::from_args(&args_with(&[(
+            "PUBLIC_URL",
+            "https://portal.example",
+        )]));
+        assert_eq!(https_public.effective_portal_mode(), PortalMode::Direct);
+
+        let iis = InstallConfig::from_args(&args_with(&[
+            ("PORTAL_MODE", "iis"),
+            ("PUBLIC_URL", "https://portal.example"),
+            ("IIS_SITE_NAME", "Custom Portal"),
+            ("IIS_CERT_THUMBPRINT", "abcdef0123456789abcdef0123456789abcdef01"),
+        ]));
+        assert_eq!(iis.effective_portal_mode(), PortalMode::Iis);
+        assert!(iis.portal_mode_explicit);
+        assert_eq!(iis.iis_site_name, "Custom Portal");
+        assert_eq!(
+            iis.iis_cert_thumbprint,
+            "abcdef0123456789abcdef0123456789abcdef01"
+        );
+        assert_eq!(iis.iis_app_pool(), "Custom Portal Pool");
+        assert_eq!(iis.iis_physical_path(), iis.data_dir.join("iis-site"));
+
+        let client = InstallConfig {
+            role: InstallRole::Client,
+            portal_mode: PortalMode::Iis,
+            portal_mode_explicit: true,
+            server_url: "https://ctl.example:9443".into(),
+            ..InstallConfig::default()
+        };
+        assert_eq!(client.effective_portal_mode(), PortalMode::Local);
+        assert_eq!(client.validate(), Ok(()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn iis_validation_requires_https_public_url_and_loopback_http_without_tls_flags() {
+        let base = InstallConfig {
+            portal_mode: PortalMode::Iis,
+            portal_mode_explicit: true,
+            public_url: "https://portal.example".into(),
+            ..InstallConfig::default()
+        };
+        assert_eq!(base.validate(), Ok(()));
+        assert_eq!(base.portal_url(), "https://portal.example");
+        assert_eq!(base.effective_http_hosts(), "portal.example");
+        assert_eq!(base.iis_public_endpoint().unwrap(), ("portal.example".into(), 443));
+
+        let custom_port = InstallConfig {
+            public_url: "https://portal.example:8443".into(),
+            ..base.clone()
+        };
+        assert_eq!(custom_port.validate(), Ok(()));
+        assert_eq!(custom_port.iis_public_endpoint().unwrap(), ("portal.example".into(), 8443));
+
+        for (public_url, want_err) in [
+            ("", true),
+            ("http://portal.example", true),
+            ("ftp://portal.example", true),
+            ("https://bad host.example", true),
+            ("https://*.example.com", true),
+            ("https://portal.example:99999", true),
+        ] {
+            let cfg = InstallConfig {
+                public_url: public_url.into(),
+                ..base.clone()
+            };
+            assert_eq!(cfg.validate().is_err(), want_err, "{public_url}");
+        }
+
+        let non_loopback = InstallConfig {
+            http_addr: "0.0.0.0:8080".into(),
+            ..base.clone()
+        };
+        let err = non_loopback.validate().unwrap_err();
+        assert!(err.contains("0.0.0.0:8080"), "{err}");
+        let custom_loopback = InstallConfig {
+            http_addr: "127.0.0.1:9090".into(),
+            ..base.clone()
+        };
+        assert_eq!(custom_loopback.validate(), Ok(()));
+
+        let with_tls = InstallConfig {
+            http_tls_cert: PathBuf::from("http.crt"),
+            http_tls_key: PathBuf::from("http.key"),
+            ..base.clone()
+        };
+        assert!(with_tls.validate().is_err());
+
+        let bad_site = InstallConfig {
+            iis_site_name: "bad/name".into(),
+            ..base.clone()
+        };
+        assert!(bad_site.validate().is_err());
+        let empty_site = InstallConfig {
+            iis_site_name: " ".into(),
+            ..base.clone()
+        };
+        assert!(empty_site.validate().is_err());
+        for bad_thumb in ["xyz", "1234", &"g".repeat(40)] {
+            let cfg = InstallConfig {
+                iis_cert_thumbprint: bad_thumb.into(),
+                ..base.clone()
+            };
+            assert!(cfg.validate().is_err(), "{bad_thumb}");
+        }
+        let spaced_thumb = InstallConfig {
+            iis_cert_thumbprint: "ab cd ef 01 23 45 67 89 ab cd ef 01 23 45 67 89 ab cd ef 01".into(),
+            ..base.clone()
+        };
+        assert_eq!(spaced_thumb.validate(), Ok(()));
+        assert_eq!(
+            validate_thumbprint(&spaced_thumb.iis_cert_thumbprint)
+                .unwrap()
+                .unwrap(),
+            "ABCDEF0123456789ABCDEF0123456789ABCDEF01"
+        );
+
+        let direct_without_tls = InstallConfig {
+            portal_mode: PortalMode::Direct,
+            portal_mode_explicit: true,
+            public_url: "https://portal.example".into(),
+            ..InstallConfig::default()
+        };
+        assert!(direct_without_tls.validate().is_err());
+        let local_with_tls = InstallConfig {
+            portal_mode: PortalMode::Local,
+            portal_mode_explicit: true,
+            http_tls_cert: PathBuf::from("http.crt"),
+            http_tls_key: PathBuf::from("http.key"),
+            ..InstallConfig::default()
+        };
+        assert!(local_with_tls.validate().is_err());
+    }
+
+    #[test]
+    fn iis_install_service_args_use_loopback_public_hosts_no_tls_and_firewall_public_port() {
+        let cfg = InstallConfig {
+            portal_mode: PortalMode::Iis,
+            portal_mode_explicit: true,
+            http_addr: "127.0.0.1:8080".into(),
+            public_url: "https://portal.example".into(),
+            http_tls_hosts: "extra.example".into(),
+            ..InstallConfig::default()
+        };
+        let args = install_service_args(&cfg);
+        let pos = |flag: &str| args.iter().position(|a| a == flag).unwrap();
+        assert_eq!(args[pos("--http-addr") + 1], "127.0.0.1:8080");
+        assert_eq!(args[pos("--http-hosts") + 1], "extra.example,portal.example");
+        assert!(!args.iter().any(|a| a == "--http-tls-cert"));
+        assert!(!args.iter().any(|a| a == "--http-tls-key"));
+        let rule = portal_firewall_rule(&cfg).unwrap();
+        assert_eq!(rule.port, 443);
+        assert!(rule.name.contains("HTTPS") && rule.name.contains("443"));
+        assert!(firewall_add_args(&rule).contains(&"localport=443".to_string()));
+
+        let custom = InstallConfig {
+            public_url: "https://portal.example:8443".into(),
+            ..cfg
+        };
+        assert_eq!(portal_firewall_rule(&custom).unwrap().port, 8443);
+        assert_eq!(portal_firewall_rule(&InstallConfig::default()), None);
     }
 
     #[test]

@@ -142,6 +142,9 @@ enum Item {
     RoleFull,
     RoleServer,
     RoleClient,
+    PortalModeLocal,
+    PortalModeDirect,
+    PortalModeIis,
     Http,
     Grpc,
     InstallDir,
@@ -150,6 +153,8 @@ enum Item {
     ServerUrl,
     CaCert,
     PublicUrl,
+    IisSiteName,
+    IisCertThumbprint,
     TlsCert,
     TlsKey,
     TlsHosts,
@@ -162,6 +167,10 @@ enum Item {
 struct Form {
     role: InstallRole,
     role_explicit: bool,
+    portal_mode: plan::PortalMode,
+    portal_mode_explicit: bool,
+    iis_site_name: String,
+    iis_cert_thumbprint: String,
     http_addr: String,
     grpc_addr: String,
     install_dir: String,
@@ -183,6 +192,10 @@ impl Form {
         let mut form = Form {
             role: cfg.role,
             role_explicit: cfg.role_explicit,
+            portal_mode: cfg.effective_portal_mode(),
+            portal_mode_explicit: cfg.portal_mode_explicit,
+            iis_site_name: cfg.iis_site_name.clone(),
+            iis_cert_thumbprint: cfg.iis_cert_thumbprint.clone(),
             http_addr: cfg.http_addr.clone(),
             grpc_addr: cfg.grpc_addr.clone(),
             install_dir: cfg.install_dir.display().to_string(),
@@ -202,9 +215,58 @@ impl Form {
         form
     }
 
+    /// Effective portal mode for the wizard fields.
+    fn effective_mode(&self) -> plan::PortalMode {
+        if self.role == InstallRole::Client {
+            return plan::PortalMode::Local;
+        }
+        match self.portal_mode {
+            plan::PortalMode::Local if !self.portal_mode_explicit => {
+                let tls = !self.http_tls_cert.trim().is_empty()
+                    && !self.http_tls_key.trim().is_empty();
+                plan::derive_portal_mode(tls, &self.public_url)
+            }
+            other => other,
+        }
+    }
+
+    fn select_portal_mode(&mut self, mode: plan::PortalMode) {
+        self.portal_mode = mode;
+        self.portal_mode_explicit = true;
+        match mode {
+            plan::PortalMode::Iis => {
+                self.http_tls_cert.clear();
+                self.http_tls_key.clear();
+                self.client_ca_cert.clear();
+                if matches!(
+                    self.http_addr.trim(),
+                    plan::DEFAULT_HTTP_ADDR | plan::DEFAULT_HTTPS_ADDR
+                ) {
+                    self.http_addr = plan::DEFAULT_HTTP_ADDR.to_string();
+                }
+            }
+            plan::PortalMode::Direct => {
+                if matches!(
+                    self.http_addr.trim(),
+                    plan::DEFAULT_HTTP_ADDR | plan::DEFAULT_HTTPS_ADDR
+                ) {
+                    self.http_addr = plan::DEFAULT_HTTPS_ADDR.to_string();
+                }
+            }
+            plan::PortalMode::Local => {
+                if self.http_addr.trim() == plan::DEFAULT_HTTPS_ADDR {
+                    self.http_addr = plan::DEFAULT_HTTP_ADDR.to_string();
+                }
+            }
+        }
+    }
+
     /// Moves the untouched default HTTP bind to the default HTTPS bind when
     /// an HTTPS public URL or a TLS path is set; custom binds are kept.
     fn sync_https_bind(&mut self) {
+        if self.effective_mode() == plan::PortalMode::Iis {
+            return;
+        }
         let requested = plan::https_requested(
             &self.public_url,
             &self.http_tls_cert,
@@ -250,6 +312,10 @@ impl Form {
         InstallConfig {
             role: self.role,
             role_explicit: self.role_explicit,
+            portal_mode: self.portal_mode,
+            portal_mode_explicit: self.portal_mode_explicit,
+            iis_site_name: self.iis_site_name.trim().to_string(),
+            iis_cert_thumbprint: self.iis_cert_thumbprint.trim().to_string(),
             http_addr: self.http_addr.trim().to_string(),
             grpc_addr: self.grpc_addr.trim().to_string(),
             install_dir: PathBuf::from(self.install_dir.trim()),
@@ -281,6 +347,8 @@ impl Form {
             Item::ServerUrl => Some(&mut self.server_url),
             Item::CaCert => Some(&mut self.ca_cert),
             Item::PublicUrl => Some(&mut self.public_url),
+            Item::IisSiteName => Some(&mut self.iis_site_name),
+            Item::IisCertThumbprint => Some(&mut self.iis_cert_thumbprint),
             Item::TlsCert => Some(&mut self.http_tls_cert),
             Item::TlsKey => Some(&mut self.http_tls_key),
             Item::TlsHosts => Some(&mut self.http_tls_hosts),
@@ -299,6 +367,8 @@ impl Form {
             Item::ServerUrl => self.server_url.clone(),
             Item::CaCert => self.ca_cert.clone(),
             Item::PublicUrl => self.public_url.clone(),
+            Item::IisSiteName => self.iis_site_name.clone(),
+            Item::IisCertThumbprint => self.iis_cert_thumbprint.clone(),
             Item::TlsCert => self.http_tls_cert.clone(),
             Item::TlsKey => self.http_tls_key.clone(),
             Item::TlsHosts => self.http_tls_hosts.clone(),
@@ -316,18 +386,30 @@ impl Form {
             }
             InstallRole::Full | InstallRole::Server => {
                 items.extend([
+                    Item::PortalModeLocal,
+                    Item::PortalModeDirect,
+                    Item::PortalModeIis,
                     Item::Http,
                     Item::Grpc,
                     Item::InstallDir,
                     Item::DataDir,
                     Item::Advertise,
                     Item::PublicUrl,
-                    Item::TlsCert,
-                    Item::TlsKey,
-                    Item::TlsHosts,
-                    Item::ClientCaCert,
-                    Item::Timezone,
                 ]);
+                match self.effective_mode() {
+                    plan::PortalMode::Iis => {
+                        items.extend([Item::IisSiteName, Item::IisCertThumbprint]);
+                    }
+                    plan::PortalMode::Local | plan::PortalMode::Direct => {
+                        items.extend([
+                            Item::TlsCert,
+                            Item::TlsKey,
+                            Item::TlsHosts,
+                            Item::ClientCaCert,
+                        ]);
+                    }
+                }
+                items.push(Item::Timezone);
                 if self.role == InstallRole::Full {
                     items.push(Item::Launch);
                 }
@@ -909,6 +991,9 @@ impl Wizard {
                 self.form.role = InstallRole::Client;
                 self.form.role_explicit = true;
             }
+            Item::PortalModeLocal => self.form.select_portal_mode(plan::PortalMode::Local),
+            Item::PortalModeDirect => self.form.select_portal_mode(plan::PortalMode::Direct),
+            Item::PortalModeIis => self.form.select_portal_mode(plan::PortalMode::Iis),
             Item::Launch => self.form.launch = !self.form.launch,
             _ => {}
         }
@@ -1357,6 +1442,37 @@ impl Wizard {
                         set_role_client,
                     )),
             ));
+        if f.role != InstallRole::Client {
+            let mode = f.effective_mode();
+            col = col.child(self.row(
+                i18n::t("platform_setup.ui.portal_mode"),
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.0))
+                    .child(self.option(
+                        Item::PortalModeLocal,
+                        i18n::t("platform_setup.ui.portal_mode_local"),
+                        mode == plan::PortalMode::Local,
+                        cx,
+                        set_portal_mode_local,
+                    ))
+                    .child(self.option(
+                        Item::PortalModeDirect,
+                        i18n::t("platform_setup.ui.portal_mode_direct"),
+                        mode == plan::PortalMode::Direct,
+                        cx,
+                        set_portal_mode_direct,
+                    ))
+                    .child(self.option(
+                        Item::PortalModeIis,
+                        i18n::t("platform_setup.ui.portal_mode_iis"),
+                        mode == plan::PortalMode::Iis,
+                        cx,
+                        set_portal_mode_iis,
+                    )),
+            ));
+        }
         match f.role {
             InstallRole::Client => {
                 col = col
@@ -1437,32 +1553,58 @@ impl Wizard {
                         div()
                             .text_color(rgb(FAINT))
                             .child(i18n::t("platform_setup.ui.public_url_hint")),
-                    )
-                    .child(self.text_field(
-                        i18n::t("platform_setup.ui.http_tls_cert"),
-                        Item::TlsCert,
-                        cx,
-                    ))
-                    .child(self.text_field(
-                        i18n::t("platform_setup.ui.http_tls_key"),
-                        Item::TlsKey,
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .text_color(rgb(FAINT))
-                            .child(i18n::t("platform_setup.ui.tls_hint")),
-                    )
-                    .child(self.text_field(
-                        i18n::t("platform_setup.ui.http_hosts"),
-                        Item::TlsHosts,
-                        cx,
-                    ))
-                    .child(self.text_field(
-                        i18n::t("platform_setup.ui.client_ca_cert"),
-                        Item::ClientCaCert,
-                        cx,
-                    ))
+                    );
+                if f.effective_mode() == plan::PortalMode::Iis {
+                    col = col
+                        .child(self.text_field(
+                            i18n::t("platform_setup.ui.iis_site_name"),
+                            Item::IisSiteName,
+                            cx,
+                        ))
+                        .child(self.text_field(
+                            i18n::t("platform_setup.ui.iis_cert_thumbprint"),
+                            Item::IisCertThumbprint,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .text_color(rgb(FAINT))
+                                .child(i18n::t("platform_setup.ui.iis_cert_note")),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(FAINT))
+                                .child(i18n::t("platform_setup.ui.iis_preflight_note")),
+                        );
+                } else {
+                    col = col
+                        .child(self.text_field(
+                            i18n::t("platform_setup.ui.http_tls_cert"),
+                            Item::TlsCert,
+                            cx,
+                        ))
+                        .child(self.text_field(
+                            i18n::t("platform_setup.ui.http_tls_key"),
+                            Item::TlsKey,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .text_color(rgb(FAINT))
+                                .child(i18n::t("platform_setup.ui.tls_hint")),
+                        )
+                        .child(self.text_field(
+                            i18n::t("platform_setup.ui.http_hosts"),
+                            Item::TlsHosts,
+                            cx,
+                        ))
+                        .child(self.text_field(
+                            i18n::t("platform_setup.ui.client_ca_cert"),
+                            Item::ClientCaCert,
+                            cx,
+                        ));
+                }
+                col = col
                     .child(self.timezone_field(cx))
                     .child(
                         div()
@@ -1769,6 +1911,11 @@ fn info_key(item: Item) -> Option<&'static str> {
         Item::DataDir => Some("platform_setup.ui.data_dir_info"),
         Item::Advertise => Some("platform_setup.ui.advertise_info"),
         Item::PublicUrl => Some("platform_setup.ui.public_url_info"),
+        Item::IisSiteName => Some("platform_setup.ui.iis_site_name_info"),
+        Item::IisCertThumbprint => Some("platform_setup.ui.iis_cert_thumbprint_info"),
+        Item::PortalModeLocal => Some("platform_setup.ui.portal_mode_local_info"),
+        Item::PortalModeDirect => Some("platform_setup.ui.portal_mode_direct_info"),
+        Item::PortalModeIis => Some("platform_setup.ui.portal_mode_iis_info"),
         Item::TlsCert => Some("platform_setup.ui.tls_cert_info"),
         Item::TlsKey => Some("platform_setup.ui.tls_key_info"),
         Item::TlsHosts => Some("platform_setup.ui.tls_hosts_info"),
@@ -1799,6 +1946,18 @@ fn set_role_server(w: &mut Wizard) {
 fn set_role_client(w: &mut Wizard) {
     w.form.role = InstallRole::Client;
     w.form.role_explicit = true;
+}
+
+fn set_portal_mode_local(w: &mut Wizard) {
+    w.form.select_portal_mode(plan::PortalMode::Local);
+}
+
+fn set_portal_mode_direct(w: &mut Wizard) {
+    w.form.select_portal_mode(plan::PortalMode::Direct);
+}
+
+fn set_portal_mode_iis(w: &mut Wizard) {
+    w.form.select_portal_mode(plan::PortalMode::Iis);
 }
 
 fn open_log_action(_w: &mut Wizard, _cx: &mut Context<Wizard>) {
@@ -1999,6 +2158,10 @@ mod tests {
         Form {
             role: InstallRole::Full,
             role_explicit: false,
+            portal_mode: plan::PortalMode::Local,
+            portal_mode_explicit: false,
+            iis_site_name: plan::DEFAULT_IIS_SITE_NAME.to_string(),
+            iis_cert_thumbprint: String::new(),
             http_addr: String::new(),
             grpc_addr: String::new(),
             install_dir: String::new(),
@@ -2166,6 +2329,104 @@ mod tests {
             assert!(!i18n::t(key).trim().is_empty(), "{key} ES empty");
         }
         assert!(info_key(Item::RoleFull).is_none());
+    }
+
+    #[test]
+    fn wizard_iis_mode_shows_iis_fields_hides_direct_tls_and_validates() {
+        let _locale = crate::test_locale(Lang::En);
+        let mut form = Form::from_config(&InstallConfig::default());
+        assert!(form.items().contains(&Item::PortalModeIis));
+        form.select_portal_mode(plan::PortalMode::Iis);
+        form.public_url = "https://portal.example".into();
+        form.http_tls_cert = "stale.crt".into();
+        form.http_tls_key = "stale.key".into();
+        form.client_ca_cert = "stale-ca.pem".into();
+        form.select_portal_mode(plan::PortalMode::Iis);
+        assert_eq!(form.http_tls_cert, "");
+        assert_eq!(form.http_tls_key, "");
+        assert_eq!(form.client_ca_cert, "");
+        assert_eq!(form.http_addr, plan::DEFAULT_HTTP_ADDR);
+        let items = form.items();
+        assert!(items.contains(&Item::PortalModeLocal));
+        assert!(items.contains(&Item::PortalModeDirect));
+        assert!(items.contains(&Item::PortalModeIis));
+        assert!(items.contains(&Item::PublicUrl));
+        assert!(items.contains(&Item::IisSiteName));
+        assert!(items.contains(&Item::IisCertThumbprint));
+        assert!(!items.contains(&Item::TlsCert));
+        assert!(!items.contains(&Item::TlsKey));
+        assert!(!items.contains(&Item::TlsHosts));
+        assert!(!items.contains(&Item::ClientCaCert));
+        assert_eq!(form.validate(), Ok(()));
+
+        form.http_addr = "0.0.0.0:8080".into();
+        let err = form.validate().unwrap_err();
+        assert!(err.contains("0.0.0.0:8080"), "{err}");
+        form.select_portal_mode(plan::PortalMode::Iis);
+        assert_eq!(form.http_addr, "0.0.0.0:8080");
+        assert!(form.validate().is_err());
+        form.http_addr = plan::DEFAULT_HTTP_ADDR.into();
+        form.public_url = "http://portal.example".into();
+        assert!(form.validate().is_err());
+        form.public_url = "https://portal.example".into();
+        form.iis_site_name = "bad/name".into();
+        assert!(form.validate().is_err());
+
+        let mut direct = Form::from_config(&InstallConfig::default());
+        direct.select_portal_mode(plan::PortalMode::Direct);
+        assert_eq!(direct.http_addr, plan::DEFAULT_HTTPS_ADDR);
+        let direct_items = direct.items();
+        assert!(direct_items.contains(&Item::TlsCert));
+        assert!(direct_items.contains(&Item::TlsKey));
+        assert!(!direct_items.contains(&Item::IisSiteName));
+        assert!(!direct_items.contains(&Item::IisCertThumbprint));
+        direct.public_url = "https://portal.example".into();
+        let tmp = std::env::temp_dir().join(format!(
+            "sqlaudit-ui-direct-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let cert = tmp.join("http.crt");
+        let key = tmp.join("http.key");
+        std::fs::write(&cert, b"-----BEGIN CERTIFICATE-----\n").unwrap();
+        std::fs::write(&key, b"-----BEGIN PRIVATE KEY-----\n").unwrap();
+        direct.http_tls_cert = cert.display().to_string();
+        direct.http_tls_key = key.display().to_string();
+        assert_eq!(direct.validate(), Ok(()));
+        assert_eq!(direct.apply().effective_portal_mode(), plan::PortalMode::Direct);
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let mut client = Form::from_config(&InstallConfig::default());
+        client.role = InstallRole::Client;
+        client.portal_mode = plan::PortalMode::Iis;
+        assert!(!client.items().contains(&Item::PortalModeIis));
+        assert!(!client.items().contains(&Item::IisSiteName));
+
+        for item in [
+            Item::PortalModeLocal,
+            Item::PortalModeDirect,
+            Item::PortalModeIis,
+            Item::IisSiteName,
+            Item::IisCertThumbprint,
+        ] {
+            let key = info_key(item).expect("new field has info key");
+            assert!(!i18n::t(key).trim().is_empty(), "{key}");
+        }
+        crate::apply_language(Lang::Es);
+        for item in [
+            Item::PortalModeLocal,
+            Item::PortalModeDirect,
+            Item::PortalModeIis,
+            Item::IisSiteName,
+            Item::IisCertThumbprint,
+        ] {
+            let key = info_key(item).expect("new field has info key");
+            assert!(!i18n::t(key).trim().is_empty(), "{key}");
+        }
     }
 
     #[test]

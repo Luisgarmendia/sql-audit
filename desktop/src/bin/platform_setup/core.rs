@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 
 use sql_audit_desktop::i18n;
 
+use crate::iis;
 use crate::log;
 use crate::payload;
 use crate::plan::{
-    self, InstallConfig, InstallRole, UninstallConfig, ADMIN_TOKEN_NAME, AGENT_BIN_DIR,
+    self, InstallConfig, InstallRole, PortalMode, UninstallConfig, ADMIN_TOKEN_NAME, AGENT_BIN_DIR,
     CONTROLD_EXE_NAME, DESKTOP_EXE_NAME, INSTALLER_EXE_NAME, TUI_EXE_NAME,
 };
 use crate::sys;
@@ -75,6 +76,14 @@ pub fn log_install_config(cfg: &InstallConfig) {
             ("http_hosts", &cfg.http_tls_hosts),
             ("client_ca", &cfg.client_ca_cert.display().to_string()),
             ("timezone", &cfg.platform_timezone),
+        ],
+    ));
+    log::info(i18n::t_fmt(
+        "platform_setup.core.config_install_portal",
+        &[
+            ("portal_mode", cfg.effective_portal_mode().as_str()),
+            ("site_name", &cfg.iis_site_name),
+            ("thumbprint", &cfg.iis_cert_thumbprint),
         ],
     ));
 }
@@ -1332,7 +1341,7 @@ fn configure_firewall(cfg: &InstallConfig, on_line: &mut dyn FnMut(String)) {
     if no_elevate() {
         return;
     }
-    let Some(rule) = plan::firewall_rule_for_bind(&cfg.http_addr, cfg.http_tls_enabled()) else {
+    let Some(rule) = plan::portal_firewall_rule(cfg) else {
         return;
     };
     match sys::open_firewall_port(&rule) {
@@ -1467,6 +1476,14 @@ pub fn install(
     let resolved = resolve_install_config(cfg)?;
     let cfg = &resolved;
     validate_payload_for_role(&session.dir, cfg.role)?;
+    let portal_mode = cfg.effective_portal_mode();
+    let prior_install_state = iis::read_install_state(&cfg.install_dir);
+    // Full IIS preflight runs before stopping services, copying files or changing config.
+    let iis_preflight = if cfg.role != InstallRole::Client && portal_mode == PortalMode::Iis {
+        Some(iis::preflight_for_install(cfg, on_line)?)
+    } else {
+        None
+    };
     log::info(i18n::t("platform_setup.core.starting_install"));
     on_line(i18n::t_fmt(
         "platform_setup.core.installing_to",
@@ -1539,8 +1556,13 @@ pub fn install(
         }
     }
 
+    let mut iis_ownership = None;
     let service_cfg = if cfg.role != InstallRole::Client {
-        let prepared_cfg = prepare_http_tls_config(cfg, on_line)?;
+        let prepared_cfg = if portal_mode == PortalMode::Direct {
+            prepare_http_tls_config(cfg, on_line)?
+        } else {
+            cfg.clone()
+        };
         let args = plan::install_service_args(&prepared_cfg);
         run_process(
             &prepared_cfg.controld_exe(),
@@ -1549,6 +1571,12 @@ pub fn install(
             on_line,
         )?;
         on_line(i18n::t("platform_setup.core.service_installed").to_string());
+        if let Some(pre) = iis_preflight.as_ref() {
+            let prior_iis = prior_install_state
+                .as_ref()
+                .and_then(|state| state.iis.as_ref());
+            iis_ownership = Some(iis::provision_iis(&prepared_cfg, pre, prior_iis, on_line)?);
+        }
         configure_firewall(&prepared_cfg, on_line);
         apply_platform_timezone(&prepared_cfg, on_line);
         Some(prepared_cfg)
@@ -1643,6 +1671,10 @@ pub fn install(
         ));
     }
     write_recorded_role(&cfg.install_dir, cfg.role, on_line)?;
+    if cfg.role != InstallRole::Client {
+        let state = iis::build_install_state(portal_mode, cfg, iis_ownership);
+        iis::write_install_state(&cfg.install_dir, &state, on_line)?;
+    }
 
     let console_url = match cfg.role {
         InstallRole::Client => server_url_out.clone().unwrap_or_default(),
@@ -1934,8 +1966,12 @@ pub fn uninstall(cfg: &UninstallConfig, on_line: &mut dyn FnMut(String)) -> Resu
     }
 
     let scope = plan::uninstall_scope(cfg.role);
+    let install_state = iis::read_install_state(&cfg.install_dir);
     if scope.service {
         remove_service_if_present(cfg, on_line)?;
+        if let Some(state) = &install_state {
+            iis::uninstall_iis(state, on_line)?;
+        }
     }
 
     if !scope.appdata {

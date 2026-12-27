@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use sql_audit_desktop::i18n::{self, Lang};
 
-use crate::plan::InstallRole;
+use crate::plan::{InstallRole, PortalMode};
 
-pub const OVERRIDE_KEYS: [&str; 15] = [
+pub const OVERRIDE_KEYS: [&str; 18] = [
     "HTTP_ADDR",
     "GRPC_ADDR",
     "INSTALL_DIR",
@@ -18,6 +18,9 @@ pub const OVERRIDE_KEYS: [&str; 15] = [
     "SERVER_URL",
     "CA_CERT",
     "PUBLIC_URL",
+    "PORTAL_MODE",
+    "IIS_SITE_NAME",
+    "IIS_CERT_THUMBPRINT",
     "HTTP_TLS_CERT",
     "HTTP_TLS_KEY",
     "HTTP_TLS_HOSTS",
@@ -237,7 +240,16 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
                             ));
                         }
                     }
-                    "ADVERTISE_ADDR" => {}
+                    "PORTAL_MODE" => {
+                        if PortalMode::parse(value).is_none() {
+                            let shown: String = value.trim().chars().take(32).collect();
+                            return Err(i18n::t_fmt(
+                                "platform_setup.args.portal_mode_invalid",
+                                &[("value", &shown)],
+                            ));
+                        }
+                    }
+                    "ADVERTISE_ADDR" | "IIS_CERT_THUMBPRINT" => {}
                     _ if value.trim().is_empty() => {
                         return Err(i18n::t_fmt(
                             "platform_setup.args.value_empty",
@@ -506,6 +518,54 @@ mod tests {
             &["ROLE="],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn portal_mode_and_iis_override_keys_parse_and_validate() {
+        for (value, mode) in [
+            ("local", crate::plan::PortalMode::Local),
+            ("solo-local", crate::plan::PortalMode::Local),
+            ("direct", crate::plan::PortalMode::Direct),
+            ("directo", crate::plan::PortalMode::Direct),
+            ("iis", crate::plan::PortalMode::Iis),
+            ("IIS-PROXY", crate::plan::PortalMode::Iis),
+        ] {
+            let parsed = p(&["/quiet", &format!("PORTAL_MODE={value}")]).unwrap();
+            assert_eq!(
+                parsed.overrides,
+                vec![("PORTAL_MODE".into(), value.into())]
+            );
+            assert_eq!(crate::plan::PortalMode::parse(value), Some(mode));
+        }
+        for bad in ["PORTAL_MODE=", "PORTAL_MODE=bogus", "PORTAL_MODE=reverse"] {
+            assert!(p(&[bad]).is_err(), "{bad}");
+        }
+        let parsed = p(&[
+            "/quiet",
+            "PORTAL_MODE=iis",
+            "PUBLIC_URL=https://portal.example",
+            "IIS_SITE_NAME=SQL Audit Platform",
+            "IIS_CERT_THUMBPRINT=",
+        ])
+        .unwrap();
+        let keys: Vec<&str> = parsed.overrides.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["PORTAL_MODE", "PUBLIC_URL", "IIS_SITE_NAME", "IIS_CERT_THUMBPRINT"]);
+        assert!(p(&["IIS_SITE_NAME="]).is_err());
+        assert!(p(&["IIS_CERT_THUMBPRINT=nothex"]).is_ok());
+    }
+
+    #[test]
+    fn help_usage_documents_portal_modes_and_iis_keys() {
+        let _locale = crate::test_locale(Lang::Es);
+        let spanish = usage();
+        for needle in ["PORTAL_MODE", "IIS_SITE_NAME", "IIS_CERT_THUMBPRINT", "iis"] {
+            assert!(spanish.contains(needle), "{spanish}");
+        }
+        crate::apply_language(Lang::En);
+        let english = usage();
+        for needle in ["PORTAL_MODE", "IIS_SITE_NAME", "IIS_CERT_THUMBPRINT", "iis"] {
+            assert!(english.contains(needle), "{english}");
         }
     }
 
