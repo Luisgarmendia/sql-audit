@@ -1,0 +1,24 @@
+# Direct-mode portal TLS certificate renewal (v0.1.76)
+
+## Specs
+- S1 User request (verbatim): "esque si no es con iis hay que ver la forma de actualizar ese certificado" (after IIS mode plan: in direct controld HTTPS mode there must be a way to renew/update the portal TLS certificate).
+- S2 Backend (`controld`) dynamic certificate management:
+  - Hot reload: when controld serves HTTPS with configured `--http-tls-cert/--http-tls-key` files, reload certificate/key automatically when the files change (poll stat mtime/size every ≤15s or throttle-check in TLS handshake; atomic swap via `tls.Config.GetCertificate`), no restart needed. Invalid/partial replacement keeps the previous valid certificate and logs a clear error (no key material logged). External tools (win-acme/Let's Encrypt/certbot/cert-manager scripts) writing to the configured paths are picked up automatically. Startup with invalid cert/key still fails as today.
+  - API (admin-only, existing auth/roles): `GET /api/settings/tls` returns `{managed: bool, reason?: string, certificate?: {subject, issuer, dns_names: [], not_before, not_after, fingerprint_sha256, days_remaining}}`; `managed=true` only when controld itself terminates TLS (HTTP TLS enabled); when plain HTTP loopback/IIS mode return `managed:false` with `reason:"controld does not terminate TLS"`.
+  - `PUT /api/settings/tls` (admin, application/json, body ≤256 KiB) accepts `{cert_pem, key_pem}` (full chain PEM + private key PEM). Validates PEM parse, cert+key match (`tls.X509KeyPair`), leaf NotBefore/NotAfter (reject expired/not-yet-valid), and hostname: for non-loopback request Host verify certificate matches host; for loopback admin request skip hostname check but return `host_matches`/warning if mismatch; rejects with clear errors (400 `invalid certificate`/`invalid private key`/`certificate and key do not match`/`certificate is expired`/`certificate is not yet valid`/`certificate does not match host <host>`, 409 `portal tls is not managed by controld`, 415/400 conventions). On success atomically replace configured cert/key files with rollback if write fails (keep old files/cert), update live TLS immediately, return 200 `{ok:true, certificate:{...}}`, record admin audit action (e.g. `settings.portal_tls.update`, no secrets), never return/log key material.
+  - CLI/ops optional: `controld` local certificate check/reload logging; no new database migration.
+- S3 Installer (`platform_setup` direct mode): copy/import the chosen TLS certificate chain and private key into stable managed paths under the data dir (e.g. `portal-tls.crt` public, `portal-tls.key` restricted ACL Administrators/SYSTEM/service; reject invalid pair/expired before install) and pass those managed paths to `controld install-service` instead of arbitrary source paths; store direct-mode metadata as needed. Document that replacing those files (or API upload) renews the active cert via hot reload. Keep quiet args/source files behavior compatible; don't break existing direct installs (API writes configured paths even if outside data dir; hot reload watches configured paths). IIS mode excluded (certificate managed by IIS; planned v0.1.77).
+- S4 Consoles:
+  - Web Settings: new "Certificado TLS del portal / Portal TLS certificate" panel (fetch GET /api/settings/tls): if managed show subject/issuer/SANs/expiry/days-left badge/fingerprint; upload/paste new cert chain PEM + private key PEM (file pickers reading text) + "Actualizar certificado" -> PUT; success/error states, key never echoed/stored in browser state after submit; if not managed show clear note (IIS/local HTTP). ES/EN i18n, responsive, tests (helpers/parser/SSR/i18n).
+  - Desktop Settings › Servidor: new section "Certificado del portal": same metadata/expiry; fields cert path + key path (read files locally) + actualizar button -> PUT body; refresh metadata after success; if not managed note; errors localized; tests pure/API parser/i18n; optional browse if easy.
+- S5 Release v0.1.76: docs (operations remote-deployment/config/runbook, API http.md endpoint, security data-classification: key PEM in JSON request over TLS not logged; errors), CHANGELOG notes/bump, bundle web, closure suites, CI, tag, Release 9 assets. IIS mode remains v0.1.77 (odd/tasks/iis-deployment.md).
+
+## Tasks
+- T1 (S2) Go backend hot reload + GET/PUT /api/settings/tls + validation/audit/tests. Writer Go (`control-plane/internal/**`, `cmd/controld/**`).
+- T2 (S3) platform_setup direct mode managed cert/key copy + ACL + install-service args + tests. Writer platform_setup.
+- T3 (S4 web) Settings TLS panel + upload/update + tests/i18n. Writer web.
+- T4 (S4 desktop) Settings › Servidor TLS panel + update + tests/i18n. Writer desktop.
+- T5 (S5) Docs/notes/bump/build/suites/publish. Parent.
+
+## Log
+- L1 User request S1; scope S2-S5; IIS mode deferred to v0.1.77 per spec iis-deployment.md.
