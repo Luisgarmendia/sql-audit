@@ -9,9 +9,11 @@ sources:
   - control-plane/internal/factory/*.go
   - control-plane/internal/packhost/*.go
   - control-plane/internal/store/*.go
+  - control-plane/internal/stream/**
+  - control-plane/internal/api/stream.go
   - desktop/src/bin/**
   - agent/crates/agent-bin/src/*.rs
-verified: 1769dc3
+verified: 3de4b57
 status: current
 ---
 
@@ -90,6 +92,14 @@ set; `--insecure` serves plaintext gRPC without agent authentication
 (`control-plane/internal/config/config.go`, `control-plane/cmd/controld/main.go`). The HTTP
 API protects `/api` with a bearer token; the static UI is public
 (`control-plane/internal/api/handler.go` `NewHandler`).
+
+The same HTTP listener serves `GET /api/stream`, the Server-Sent Events channel the web and
+desktop consoles use for reactive updates. Its event hub is in-process and best-effort
+(`control-plane/internal/stream`), which matches the single-node embedded deployment; it is
+not shared across control-plane processes. If a reverse proxy sits in front of the API, it
+must not buffer responses and must allow idle connections longer than the 20-second
+heartbeat; the server sends `X-Accel-Buffering: no`, but honoring idle timeouts is up to the
+proxy. No additional port or firewall rule is opened for the stream.
 
 ## Host installer
 

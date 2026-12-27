@@ -10,7 +10,7 @@ sources:
   - agent/crates/agent-bin/src/*.rs
   - desktop/src/api.rs
   - desktop/src/i18n/tables/api.rs
-verified: c748dff
+verified: 3de4b57
 status: current
 ---
 
@@ -72,6 +72,18 @@ Non-`/api` paths skip authentication and go straight to the static file handler
 | 400 | `offset must be a non-negative integer` | `offset` is not an integer greater than or equal to zero | `control-plane/internal/api/handler.go:handleEvents` |
 | 404 | `event not found` | `store.ErrEventNotFound` for `GET /api/events/{id}` | `control-plane/internal/api/handler.go:handleEventByID` |
 | 500 | `internal server error` | any store failure in `/api/events`, `/api/events/{id}`, `/api/instances`, `/api/databases`, `/api/agents`, `/api/overview`; the real cause is logged with `slog`, never returned | `control-plane/internal/api/handler.go` |
+
+### Real-time stream (SSE)
+
+`GET /api/stream` answers with the JSON error envelope (and normal middleware) until the stream opens; after the `200 text/event-stream` response starts, failures end the connection and the client reconnects.
+
+| HTTP | Message | Cause | Raised in |
+|---|---|---|---|
+| 401 | `unauthorized` | missing, malformed, expired or revoked bearer credential (existing authentication, before the handler) | `control-plane/internal/api/auth.go:authenticate` |
+| 403 | `forbidden` | viewer sending a non-GET method to the read-only route | `control-plane/internal/api/auth.go:authenticate` |
+| 405 | `method not allowed` | method other than GET (admin; `Allow: GET`) | `control-plane/internal/api/handler.go:requireGET`, `control-plane/internal/api/stream.go:handleStream` |
+| 503 | `too many stream subscribers` | the hub already has 64 live subscribers | `control-plane/internal/api/stream.go:handleStream` (`stream.ErrTooManySubscribers`) |
+| 503 | `event stream unavailable` | the event hub is closed or unavailable | `control-plane/internal/api/stream.go:handleStream` |
 
 ### Instances and agent bundles
 

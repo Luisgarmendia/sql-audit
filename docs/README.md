@@ -8,7 +8,7 @@ sources:
   - docs/operations/**
   - docs/api/**
   - docs/features/**
-verified: c748dff
+verified: 3de4b57
 status: current
 ---
 
@@ -143,6 +143,10 @@ wire entities), `flows.md` and `states.md` (lifecycles).
 ### Dashboard and attention
 
 - [Dashboard and attention](features/dashboard-attention/README.md) - dashboard panels and filters, the additive `attention` object and «Requiere atención» band, widgets and the web and desktop Integridad views.
+
+### Real-time updates
+
+- [Reactive real-time updates](features/realtime/README.md) - the in-process event hub behind `GET /api/stream` (SSE) and how the web and desktop consoles refresh views, show live status and toasts, reconnect with replay/resync and keep fallback polling.
 
 ### Instances and certificates
 

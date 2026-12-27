@@ -7,7 +7,9 @@ sources:
   - control-plane/internal/store/migrations/0008_auth_sessions.sql
   - control-plane/internal/store/migrations/0009_certificates.sql
   - control-plane/internal/store/migrations/0013_event_statement.sql
-verified: db5df24
+  - control-plane/internal/stream/**
+  - control-plane/internal/api/stream.go
+verified: 3de4b57
 status: current
 ---
 
@@ -75,6 +77,10 @@ The instance categories (**Instancias**) are pushed to the agent in `FetchConfig
 - `GET /api/update` (viewer allowed) returns the cached update-check result: `current_version`, `latest_version`, `update_available`, `checked_at` and `error` (plus `last_apply` when the host installer recorded one). The check fetches the signed `latest.json` descriptor from the GitHub release download URL, verifies its ed25519 signature with the embedded release key before parsing it, and never exposes the installer name, hash or URL in this response.
 - `POST /api/update/check` (admin only; viewers get 403) forces a fresh check and returns the same body as `GET /api/update`. A check that finishes less than 30 s after the previous real one returns the cached status without calling GitHub, and concurrent calls share one in-flight check. `GET /api/update` never triggers a check.
 - `GET /api/update/installer` (admin only; viewers get 403) streams the platform installer of that verified release as `application/octet-stream` with `Content-Disposition: attachment; filename="sqlaudit-platform-setup-<version>.exe"`. It resolves the asset from the cached status (the `sqlaudit-platform-setup-*.exe` name signed in the descriptor), follows GitHub redirects only over https to GitHub or its asset hosts (`*.githubusercontent.com`) with a 5 minute overall timeout, and aborts at a 256 MiB cap instead of buffering more. It never writes the installer to disk and holds only a fixed copy buffer. No update or no installer asset answers 404 `{"error":"no update available"}`; an upstream error, timeout or unsafe redirect answers 502 `{"error":"update download failed"}` without internal details. The request context cancels the upstream download when the client disconnects. Logs carry only version, asset name, size and status, never the admin token, signed URLs or the body.
+
+## Reactive updates (SSE)
+
+`GET /api/stream` is a Server-Sent Events channel on the same authenticated HTTP listener (HTTPS or loopback HTTP); it uses the existing bearer credentials and role policy and opens no extra port. Events fan out from an in-process hub in `controld` (`control-plane/internal/stream`), which keeps the last 512 events for `Last-Event-ID` replay, bounds each subscriber to 64 queued events and the hub to 64 subscribers, and never blocks publishers on a slow client (the client gets a `resync`). Publishing is best-effort and after the successful state change in the existing mutation paths (ingest, incidents, backups, reports, archive, integrity, settings, security, agents); accepted audit events are coalesced about every 500 ms per instance and wake the alarm evaluator after a short debounce. The hub is process-local, so it assumes the single-node embedded deployment; reverse proxies must disable response buffering (the server sends `X-Accel-Buffering: no`) and keep idle connections open beyond the 20-second heartbeat. Event payloads carry ids, statuses, counts and short errors, never secrets or statement text. The web and desktop consoles consume the stream for reactive refreshes, live status and toasts, keeping a 60-second fallback poll while live and 15 seconds while disconnected. Full contract: [HTTP API](api/http.md) and [Reactive real-time updates](features/realtime/README.md).
 
 ## Authentication and roles
 

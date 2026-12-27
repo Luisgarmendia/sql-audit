@@ -6,6 +6,8 @@ sources:
   - control-plane/internal/api/auth.go
   - control-plane/internal/api/login.go
   - control-plane/internal/api/handler.go
+  - control-plane/internal/api/stream.go
+  - control-plane/internal/stream/**
   - control-plane/internal/api/admin_security.go
   - control-plane/internal/api/mfa.go
   - control-plane/internal/api/evidence.go
@@ -38,7 +40,7 @@ sources:
   - desktop/src/app/auth_view.rs
   - desktop/src/app/security_view.rs
   - proto/audit/v1/audit.proto
-verified: c748dff
+verified: 3de4b57
 status: current
 ---
 
@@ -213,7 +215,7 @@ Every route declares an `access` policy in `(*server).routes` (`control-plane/in
 |---|---|---|---|---|
 | `/api/auth/login` | POST | `accessPublic` | yes | yes (anonymous) |
 | `/api/auth/me`, `/api/auth/logout`, `/api/auth/mfa`, `/api/auth/mfa/enroll`, `/api/auth/mfa/confirm`, `/api/auth/mfa/disable` | GET, POST | `accessAnyRole` | yes | yes (MFA routes additionally need a directory session) |
-| `/api/session`, `/api/events`, `/api/events/`, `/api/instances`, `/api/databases`, `/api/inventories/databases`, `/api/inventories/tables`, `/api/followed-tables`, `/api/followed-tables/summary`, `/api/agents`, `/api/overview`, `/api/dashboard`, `/api/alarm-rules`, `/api/alarm-rules/`, `/api/incidents`, `/api/incidents/`, `/api/exclusions`, `/api/exclusions/`, `/api/storage` | GET | `accessReadOnly` | yes | yes |
+| `/api/session`, `/api/stream`, `/api/events`, `/api/events/`, `/api/instances`, `/api/databases`, `/api/inventories/databases`, `/api/inventories/tables`, `/api/followed-tables`, `/api/followed-tables/summary`, `/api/agents`, `/api/overview`, `/api/dashboard`, `/api/alarm-rules`, `/api/alarm-rules/`, `/api/incidents`, `/api/incidents/`, `/api/exclusions`, `/api/exclusions/`, `/api/storage` | GET | `accessReadOnly` | yes | yes |
 | the same patterns | non-GET | `accessReadOnly` | yes | no |
 | `/api/instances/` | GET without sub-path, or `.../scripts` | `accessInstances` | yes | yes |
 | `/api/instances/` | GET other sub-paths (agent bundle, installer), any non-GET | `accessInstances` | yes | no |
@@ -221,6 +223,8 @@ Every route declares an `access` policy in `(*server).routes` (`control-plane/in
 | `/api`, `/api/` | any | `accessAnyRole` | 404 | 404 |
 
 `accessReadOnly` lets a viewer make only `GET` requests; a viewer's `POST`, `PUT`, `PATCH` or `DELETE` is answered `403`. `accessInstances` additionally hides agent bundles and installers from viewers. There is no per-instance or per-database authorization: a viewer can read every instance and every stored event.
+
+**Real-time stream.** `GET /api/stream` (SSE) uses the same bearer authentication and `accessReadOnly` policy: any authenticated `admin` or `viewer` may subscribe, unauthenticated callers get `401 unauthorized`, and no separate token, cookie or port is introduced. Authentication happens when the connection opens; a token or session revoked or expired afterwards is refused on the next reconnect, but an already-open stream is not closed proactively by session revocation. Event payloads contain only identifiers, names, statuses, counts, timestamps and short error strings; they never include passwords, bearer or session tokens, token hashes, statement text or raw SQL.
 
 ## Admin action audit trail
 
@@ -253,7 +257,7 @@ Agent self-update descriptors and installers are signed at release time with the
 
 ## Secrets
 
-The admin token is an environment value or a `0600` file; session tokens and scoped API token secrets exist in clear only on the client (sessionStorage or memory, and only at creation/rotation for API tokens) and as SHA-256 at rest; the LDAP bind password is sealed with the master key. Session management exposes only a 16-hex digest-derived id, and `admin_audit` stores no query string, body or secret. The TOTP secret is sealed with the master key (AAD `sqlaudit-mfa-secret-v1:<username>`) and is returned in clear only once by `POST /api/auth/mfa/enroll`; the 10 recovery codes are returned only by that same response and stored only as keyed HMAC-SHA256 hashes (legacy unkeyed hashes verify once and are upgraded); `mfa_enrollments` and every other row are included in `.sqlbackup` archives. The complete inventory of secrets and their storage is in [data classification](data-classification.md); transport and exposure risks are in the [threat model](threat-model.md).
+The admin token is an environment value or a `0600` file; session tokens and scoped API token secrets exist in clear only on the client (sessionStorage or memory, and only at creation/rotation for API tokens) and as SHA-256 at rest; the LDAP bind password is sealed with the master key. Session management exposes only a 16-hex digest-derived id, and `admin_audit` stores no query string, body or secret. The TOTP secret is sealed with the master key (AAD `sqlaudit-mfa-secret-v1:<username>`) and is returned in clear only once by `POST /api/auth/mfa/enroll`; the 10 recovery codes are returned only by that same response and stored only as keyed HMAC-SHA256 hashes (legacy unkeyed hashes verify once and are upgraded); `mfa_enrollments` and every other row are included in `.sqlbackup` archives. The real-time SSE stream (`GET /api/stream`) reuses the same bearer credential and exposes only non-secret event metadata (ids, statuses, counts and short errors), never credentials or statement text. The complete inventory of secrets and their storage is in [data classification](data-classification.md); transport and exposure risks are in the [threat model](threat-model.md).
 
 ## Not implemented
 

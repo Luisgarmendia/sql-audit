@@ -3,7 +3,7 @@ title: Control-plane HTTP API
 owner: TBD
 sources:
   - control-plane/internal/api/**
-verified: c748dff
+verified: 3de4b57
 status: current
 ---
 
@@ -2025,6 +2025,92 @@ suppression. A window matches when `instance_id` is null, when the rule filter
 group value. An unscoped rule (no instance filter and no `instance_id` group)
 matches only a global window. Health notices are not affected; after the window
 ends behaviour returns to normal and `silence_minutes` is unchanged.
+
+### Real-time stream (SSE)
+
+| Method | Path | Access | Handler |
+|---|---|---|---|
+| GET | `/api/stream` | read-only (viewer GET, admin always) | `handler.go:336` → `stream.go:92` `handleStream` |
+
+`GET /api/stream` is a Server-Sent Events stream carrying in-process, best-effort
+state-change notifications for the web and desktop consoles. It shares the
+existing HTTP listener, bearer authentication and route policy: any
+authenticated principal (admin token, scoped API token or directory session) may
+subscribe with `GET`. A missing, malformed, expired or revoked credential is
+`401 {"error":"unauthorized"}` before the stream opens; another method is `405`
+with `Allow: GET`; the static UI and every other API route are unchanged.
+
+**Query and replay headers.**
+
+| Input | Meaning |
+|---|---|
+| `topics=a,b` | Optional comma-separated topic filter (trimmed, empty entries ignored). Absent or empty means all topics; the topics are `audit`, `alarms`, `agents`, `backups`, `reports`, `archive`, `integrity`, `settings` and `security`; an unknown topic matches no events. `ready` and `resync` are always delivered. |
+| `Last-Event-ID` header | Optional numeric id of the last received event; replay starts after it when it is still inside the ring. Takes precedence over `last_event_id`. |
+| `last_event_id` query | Optional replay id used when the header is absent. A non-numeric value triggers `resync` with `last_event_id_expired`. |
+
+**Response headers and frames.** Success is `200` with
+`Content-Type: text/event-stream; charset=utf-8`,
+`Cache-Control: no-cache, no-transform`, `Connection: keep-alive` and
+`X-Accel-Buffering: no`, flushed after every frame. A heartbeat comment
+`: ping\n\n` is written every 20 seconds (`defaultStreamHeartbeat`). Frames carry
+`id: <uint>`, `event: <type>`, `data: <one-line JSON>` and a blank line; the
+first frame also carries `retry: 3000`:
+
+- `ready` on connect: `data` is `{"id":<head>,"ts":"<RFC3339>"}` (no envelope).
+- Event frames: `data` is the envelope `{"id":<uint>,"type":"<type>","ts":"<RFC3339 UTC>","data":{...}}`.
+- `resync` (always delivered): an envelope with `type: "resync"` and `data` `{"reason":"last_event_id_expired"|"slow_consumer"}`.
+
+**Event types and topics.**
+
+| Type | Topic | `data` |
+|---|---|---|
+| `audit.events` | `audit` | `{"instance_id":"...","count":N}` (`instance_id` omitted when empty); coalesced about every 500 ms per instance |
+| `incident.opened`, `incident.updated`, `incident.acknowledged`, `incident.closed` | `alarms` | `{"incident_id","rule_id","rule_name","status","event_count"}`; `status` is `open`, `ack` or `resolved` |
+| `agent.status` | `agents` | `{"agent_id","instance_id","status"}`; forced updates add `order_state`/`order_id` or `reason` (`cert_renewed`) |
+| `backup.started`, `backup.finished`, `backup.failed` | `backups` | `{"status","file","last_run_at"}` plus `error` on failure; `status` is `running`, `ok` or `error` |
+| `report.generated` | `reports` | `{"schedule_id","format"}` (scheduled reports only) |
+| `archive.updated` | `archive` | `{"date"}` (`YYYY-MM-DD`) |
+| `integrity.seal_created`, `integrity.seal_failed` | `integrity` | `{"count"}` or `{"error"}`, plus `instance_id` when the manual seal targeted one instance |
+| `settings.changed` | `settings` | `{"scope"}`; emitted scopes: `timezone`, `smtp`, `backup`, `archive`, `report`, `health`, `channels`, `ldap`, `delivery` |
+| `security.changed` | `security` | `{"scope","action"}`; `token` created/updated/revoked, `session` created/revoked, `mfa` created/updated/deleted, `ldap` updated |
+| `resync` | — | `{"reason"}` |
+
+Payloads never include passwords, tokens, session hashes, statement text or raw
+SQL. Events are published after the successful state change; preflight failures
+of `POST /api/backup/run` also publish `backup.failed`.
+
+**Replay, capacity and slow consumers.** The hub is in-process and keeps a ring
+of the last 512 events. Replay after a `Last-Event-ID` works while the id is
+inside the ring; if the id is ahead of the head, older than the ring or
+non-numeric, the server sends `ready` then `resync` (`last_event_id_expired`) and
+continues live. Each subscriber has a bounded queue of 64 events and the hub
+admits up to 64 concurrent subscribers. When a subscriber falls behind, the
+server drains its queue, sends `resync` (`slow_consumer`) and keeps the live
+stream; publishers never block. The 65th subscriber gets `503
+{"error":"too many stream subscribers"}` before the stream opens; a closed hub
+answers `503 {"error":"event stream unavailable"}`. The connection closes on
+client disconnect, hub close or write failure.
+
+**Publication notes.** Hooks exist for ingest, rules/baseline incidents,
+acknowledge/close/notes, authentication and security mutations, settings,
+backup scheduler and run-now, scheduled reports, archive runs, integrity seals
+and agent status/order/renewal/revocation. Not published today: an agent
+going offline is not synthesized on disconnect (status is `online` on first
+heartbeat/accepted event/transition, plus forced order, renewal and revocation
+events); manual report export is not hooked (scheduler only); a concurrent
+backup conflict (`a backup is already running`, 409) does not publish; the
+offline `controld mfa-reset` CLI cannot publish; and there is no password-change
+HTTP route (LDAP bind password updates publish `security.changed` with scope
+`ldap`, action `updated`).
+
+**Errors and proxies.** Before the stream opens, errors use the normal JSON
+envelope: `401 unauthorized`, `403 forbidden`, `405 method not allowed` with
+`Allow: GET`, and the 503 cases above. Once a stream started, failures end the
+connection and the client reconnects. The server sends `X-Accel-Buffering: no`,
+but a reverse proxy in front of the API must not buffer responses and must keep
+idle connections open longer than the 20-second heartbeat; otherwise events
+arrive late and clients reconnect repeatedly. No extra port is opened: the
+stream rides the existing HTTPS or loopback HTTP listener.
 
 ### Catch-all
 
