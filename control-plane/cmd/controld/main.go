@@ -252,6 +252,16 @@ func isLoopbackListenAddr(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// updateTrustDirName is the directory under the controld data directory that
+// holds an accepted signed next_key (next-key.json, 0600, created on demand).
+const updateTrustDirName = "update-trust"
+
+// newUpdateChecker builds the update checker with the trusted-key directory
+// under the controld data directory so a rotated key survives a restart.
+func newUpdateChecker(dataDir string) update.Checker {
+	return update.Checker{TrustDir: filepath.Join(dataDir, updateTrustDirName)}
+}
+
 func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if cfg.Insecure {
 		if err := checkInsecureListenAddrs(cfg.GRPCAddr, cfg.HTTPAddr); err != nil {
@@ -319,8 +329,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// The update status is refreshed once at startup and hourly; the API and
 	// the agent update RPCs only read the cached, verified descriptor, so a
 	// slow or unreachable release host never blocks requests.
+	checker := newUpdateChecker(cfg.DataDir)
 	updateCache := update.NewCache(func(ctx context.Context) update.Status {
-		status := update.Checker{}.Check(ctx)
+		status := checker.Check(ctx)
 		if status.Err != "" {
 			log.Warn("update check failed", "error", status.Err)
 		}

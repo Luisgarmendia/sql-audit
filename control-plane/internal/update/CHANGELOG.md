@@ -51,6 +51,10 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 - Las respuestas que llevan secretos (token de inicio de sesión, secreto y códigos de
   recuperación de MFA, secreto de token de API y CSV de incidentes) se marcan con
   `Cache-Control: no-store`.
+- `latest.json` incorpora una caducidad firmada (30 días por defecto) y una `next_key`
+  opcional para la rotación de la clave de publicación en dos fases: el servidor, el
+  agente y la consola rechazan los descriptores vencidos, ignoran `next_key` si la firma
+  no es válida y guardan la clave aceptada para verificar las publicaciones posteriores.
 
 ### Correcciones
 
