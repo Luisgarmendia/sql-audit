@@ -3,6 +3,55 @@
 Cambios que notan quienes usan el producto, versión por versión. Cada versión
 agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
+## [0.1.71] - 2026-12-27
+
+### Antes de actualizar
+
+- Haga una copia de seguridad antes de actualizar.
+- Actualice el instalador y la consola de escritorio juntos ejecutando el instalador de la
+  plataforma, aunque el servidor no cambie, para que se escriba el archivo
+  `%APPDATA%\SQL Audit Platform\api-base.txt` con la dirección del API definida en la
+  instalación. Volver a ejecutar el instalador sobre una instalación existente conserva los
+  datos.
+- El servidor y la consola web no cambian en esta versión.
+- Si no usa el instalador (por ejemplo, un equipo de desarrollo), indique la dirección del
+  API al abrir la consola con `--api` o con la variable `SQLAUDIT_API`, por ejemplo
+  `--api http://127.0.0.1:8080`.
+
+### Novedades
+
+- El instalador de la plataforma guarda la dirección del API definida por la instalación
+  (la dirección HTTP configurada, por defecto `127.0.0.1:8080`) en
+  `%APPDATA%\SQL Audit Platform\api-base.txt`.
+- La consola de escritorio usa esa dirección cuando no se indica `--api` ni
+  `SQLAUDIT_API`.
+- La consola de terminal (TUI) propone esa dirección como URL cuando no hay `--url`,
+  variable de entorno ni URL guardada en el perfil.
+- Desinstalar la plataforma elimina `api-base.txt` antes de retirar la carpeta de datos del
+  usuario.
+
+### Mejoras
+
+- La consola de escritorio resuelve la dirección del API con este orden: argumento
+  `--api`, variable `SQLAUDIT_API`, archivo `api-base.txt` escrito por el instalador y, por
+  último, `https://127.0.0.1:8080`.
+- La dirección leída del archivo del instalador se recorta, debe comenzar por `http://` o
+  `https://` y los valores vacíos, inválidos o ilegibles se ignoran y caen al valor por
+  defecto; `--api` y `SQLAUDIT_API` nunca se reemplazan por el archivo.
+- La dirección guardada por el instalador respeta el puerto local personalizado y convierte
+  las direcciones de escucha generales en loopback (`0.0.0.0` a `127.0.0.1` y `[::]` a
+  `[::1]`); si la dirección ya incluye esquema, se conserva tal cual.
+
+### Correcciones
+
+- Se corrige el error de la consola de escritorio de la versión 0.1.70 que mostraba
+  «sin conexión» con `https://127.0.0.1:8080` y el detalle
+  `tls connection init failed: received corrupt message of type InvalidContentType`
+  cuando el servicio estaba activo en `http://127.0.0.1:8080`; ahora la consola usa
+  automáticamente la dirección definida por la instalación.
+- La consola de escritorio sigue rechazando enviar el token por `http://` a un host que no
+  sea loopback.
+
 ## [0.1.70] - 2026-12-26
 
 ### Antes de actualizar
