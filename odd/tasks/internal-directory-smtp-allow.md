@@ -13,3 +13,5 @@
 
 ## Log
 - L1 Live failure S1, root cause S2, policy S3-S5.
+
+- L2 v0.1.73 published: commit 9970713 (netguard service policy LDAP/SMTP), notes/bump/docs 4385947; CI green on 4385947; tag v0.1.73; Release success 16m41s; gh release v0.1.73 9 assets verified. Stale docs line data-classification.md:101 noted for next docs pass.
