@@ -23,3 +23,5 @@
 ## Log
 - L1 User request/backlog + reference to Gentle Shell installer (browser Node wizard computed-plan; SQL Audit chooses native GPUI role selector); scope S2-S5.
 - L2 Addendum (user portal-deployment requirements): installer Full/Server roles configure portal deployment completely: PUBLIC_URL, HTTP_ADDR bind, HTTP_HOSTS, TLS server certificate chain + private key (PEM or DER cert converted to PEM), optional client CA trust bundle, HTTPS required for non-loopback and host listed in HTTP_HOSTS, pass TLS flags to install-service, copy local client trust config for Full, open firewall port for non-loopback portal, optional initial PLATFORM_TIMEZONE applied via API after service starts; Client role keeps server URL + CA. Unsupported PKCS#12 bundles get guidance to export cert+key PEM.
+
+- L3 v0.1.74 published: commits 949e20b (desktop remote server.conf/CA/settings/loopback token + TUI CA), f37c951 (installer roles Full/Server/Client + portal TLS/CA/firewall/timezone), dc78166/5086e6a/c544336 (notes/bump/docs+runbook); CI green on c544336; tag v0.1.74; Release success 16m11s; gh release v0.1.74 9 assets verified.
