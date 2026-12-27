@@ -2,15 +2,15 @@ pub static ES: &[(&str, &str)] = &[
     // api base
     (
         "platform_setup.core.api_base_written",
-        "[OK] API base {url} written to {path}",
+        "[OK] base de API {url} escrita en {path}",
     ),
     (
         "platform_setup.core.cannot_write_api_base",
-        "cannot write API base file {path}: {error}",
+        "no se pudo escribir el archivo de base de API {path}: {error}",
     ),
     (
         "platform_setup.core.removed_api_base",
-        "[OK] removed API base file {path}",
+        "[OK] archivo de base de API eliminado {path}",
     ),
     // args
     ("platform_setup.args.unrecognised", "<unrecognised>"),

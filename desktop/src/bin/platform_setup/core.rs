@@ -1373,6 +1373,7 @@ mod tests {
 
     #[test]
     fn api_base_file_is_removed_when_present_and_missing_is_safe() {
+        let _locale = crate::test_locale(sql_audit_desktop::i18n::Lang::Es);
         let root = temp_root("api-base-remove");
         let path = plan::user_api_base_path_in(&root);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1384,9 +1385,10 @@ mod tests {
         assert!(!path.exists());
         assert_eq!(lines.len(), 1);
         assert!(
-            lines[0].starts_with("[OK] removed API base file"),
+            lines[0].starts_with("[OK] archivo de base de API eliminado"),
             "{lines:?}"
         );
+        assert!(lines[0].contains(&path.display().to_string()), "{lines:?}");
         assert!(std::fs::remove_dir(path.parent().unwrap()).is_ok());
         let _ = std::fs::remove_dir_all(&root);
     }
