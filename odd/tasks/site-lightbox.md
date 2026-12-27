@@ -13,3 +13,5 @@
 
 ## Log
 - L1 User request S1; scope S2-S5; task T1-T2.
+
+- L2 Lightbox deployed: commit c859238 (site/assets/lightbox.js + CSS + script includes); CDP 420 checks 0 failures EN/ES 1280/390; Pages deploy 52144247221 success; live lightbox.js 200 (13904 bytes), landing includes script. Scratch temp outside repo.
