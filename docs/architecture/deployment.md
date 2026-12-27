@@ -25,6 +25,9 @@ The platform ships two ways from the same Go daemon: a modular Windows installer
 install a full host (`full`, including desktop/TUI), a headless server (`server`), or only
 the desktop client on an operator workstation (`client`), or `controld install-service` on a
 Linux host, which writes a systemd unit (`control-plane/internal/svc/platform_unix.go`).
+Full/Server installs choose a portal publication mode: `local` (loopback HTTP), `direct`
+(`controld` HTTPS with a staged PEM certificate/key) or `iis` (IIS terminates HTTPS with an
+IIS/Windows-store certificate and reverse-proxies to loopback `controld`).
 Agents are provisioned per SQL Server from the running control plane and installed on the
 database server (`control-plane/internal/factory`). The remote server + workstation
 procedure is in [Remote deployment](../operations/remote-deployment.md).
@@ -42,11 +45,14 @@ flowchart TB
         ph --> installer["dist/sqlaudit-platform-setup-&lt;version&gt;.exe<br/>+ .sha256 + .manifest.json"]
     end
     subgraph host["Control-plane host"]
-        setup["Setup stub<br/>roles: full, server, client"]
+        setup["Setup stub<br/>roles: full, server, client<br/>portal modes: local, direct, iis"]
+        iis["IIS reverse proxy :443 HTTPS<br/>(portal mode iis, IIS/Windows-store cert)"]
         svc["Service SqlAuditPlatformControl<br/>(systemd: sql-audit-platform.service)"]
-        controld["controld<br/>gRPC :9443, HTTP(S) :8080/:8443"]
-        data[("DATA_DIR<br/>controld.db, CA, master key, admin.token")]
+        controld["controld<br/>gRPC :9443, HTTP loopback :8080<br/>or HTTPS :443 direct"]
+        data[("DATA_DIR<br/>controld.db, CA, master key, admin.token,<br/>portal-tls.* (direct), iis-site (iis)")]
         setup -->|"full/server: controld install-service"| svc
+        setup -.->|"iis mode: site/pool/binding + ARR"| iis
+        iis -->|"HTTP 127.0.0.1:8080"| controld
         svc --> controld
         controld --> data
     end
@@ -59,7 +65,8 @@ flowchart TB
     installer --> setup
     controld -->|"generated bundle / installer"| agent
     agent -->|"gRPC + mTLS"| controld
-    desk -->|"HTTPS /api + CA (or loopback)"| controld
+    desk -->|"HTTPS /api via IIS (iis)"| iis
+    desk -->|"loopback HTTP or HTTPS :443 direct"| controld
 ```
 
 ## Where it runs
@@ -73,6 +80,7 @@ flowchart TB
 | Embedded database | `<data-dir>/controld.db` for the service; `controld.db` in the working directory for a foreground run | SQLite, WAL | `control-plane/internal/config/config.go` `load` (`serviceDB`); `control-plane/internal/store/store.go` `Open` |
 | Agent installation (Windows) | `C:\Program Files\SQL Audit Platform\agent` | `SqlAuditPlatformAgent` service | `agent/crates/agent-bin/src/plan.rs` `WINDOWS_DEFAULT_DIR`, `SERVICE_NAME` |
 | Agent installation (Linux) | `/opt/sql-audit-platform/agent` | `sqlaudit-platform-agent.service` | `agent/crates/agent-bin/src/plan.rs` `UNIX_DEFAULT_DIR`, `UNIT_NAME` |
+| IIS site / app pool (Windows, portal mode `iis`) | site `SQL Audit Platform`, pool `SQL Audit Platform Pool`, physical directory `<data-dir>\iis-site` | anonymous authentication, `IIS_IUSRS` read; HTTPS binding `*:<port>:<public-host>` with SNI | `desktop/src/bin/platform_setup/iis.rs`, `plan.rs` (`IIS_SITE_NAME`, `IIS_SITE_DIR_NAME`, `IIS_POOL_SUFFIX`) |
 
 `--data-dir`/`CONTROLD_DATA_DIR` and `--db-path`/`CONTROLD_DB_PATH` override the paths
 (`control-plane/internal/config/config.go`). The Windows service data directory is also the
@@ -83,12 +91,13 @@ one `controld issue-agent` uses by default (`control-plane/cmd/controld/main.go`
 | Setting | Default | Notes | Source |
 |---|---|---|---|
 | gRPC listen | `127.0.0.1:9443` (foreground), `0.0.0.0:9443` (service) | Agent-facing mTLS endpoint | `control-plane/internal/config/config.go:105`; `control-plane/internal/svc/plan.go:28` |
-| HTTP listen | `127.0.0.1:8080` | JSON API plus embedded web UI | `control-plane/internal/config/config.go:106`; `control-plane/internal/svc/plan.go:26` |
+| HTTP listen | `127.0.0.1:8080` | JSON API plus embedded web UI; in portal mode `iis` it stays loopback HTTP as the IIS backend | `control-plane/internal/config/config.go:106`; `control-plane/internal/svc/plan.go:26` |
+| Portal publication mode | `local` | Setup `PORTAL_MODE`: `local` (loopback HTTP), `direct` (`controld` HTTPS with staged PEM cert/key at `<data-dir>/portal-tls.crt`/`.key`) or `iis` (IIS owns HTTPS :443 with an IIS/Windows-store certificate and reverse-proxies all paths to `http://127.0.0.1:<port>/{R:1}`; `controld` gets no TLS flags and `--http-hosts` includes the public host) | `desktop/src/bin/platform_setup/plan.rs:PortalMode`; `desktop/src/bin/platform_setup/iis.rs` |
 | Advertise address | `https://<host>:<grpc-port>` | Must be an `https://host:port` URL; passed to agents as `CONTROLD_ADDR` | `control-plane/internal/config/config.go` `DeriveAdvertiseAddr`, `ValidateAdvertiseAddr` |
 | mTLS server files | `<data-dir>/server.crt`, `server.key`, `ca.crt` | `--tls-cert`, `--tls-key`, `--tls-ca` override | `control-plane/internal/config/config.go` `load` |
-| HTTP TLS | off | `--http-tls-cert`/`--http-tls-key`; a non-loopback HTTP bind refuses to start without them, and an invalid initial pair fails startup. Served through `api.PortalTLS`/`tls.Config.GetCertificate`; changed files hot-reload (15 s background poll plus handshake stat check at most once per second, mtime+size), keeping the previous certificate on an invalid/partial replacement. The Windows installer stages the portal pair from `HTTP_TLS_CERT`/`HTTP_TLS_KEY` (PEM chain or DER certificate converted to PEM; key PEM) at `<data-dir>/portal-tls.crt` and `<data-dir>/portal-tls.key` (restricted key ACL; rollback on copy/ACL failure) and passes those managed paths to `install-service` | `control-plane/internal/config/config.go` `ValidateHTTPConfig`; `control-plane/internal/api/portal_tls.go`; `desktop/src/bin/platform_setup/core.rs:prepare_http_tls_config`; `desktop/src/bin/platform_setup/plan.rs` `install_service_args` |
-| HTTP Host allowlist | loopback only | `--http-hosts` adds names/IPs; the Windows installer also appends the non-loopback `PUBLIC_URL` host; other `Host` headers get `403 host not allowed` | `control-plane/internal/api/handler.go` `requireAllowedHosts`; `desktop/src/bin/platform_setup/plan.rs` `effective_http_hosts` |
-| Windows firewall | inbound TCP on the gRPC port (and portal port when the installer binds non-loopback) | gRPC rule `SQL Audit Platform agents (gRPC <port>)`; portal rule `SQL Audit Platform portal (HTTPS\|HTTP <port>)` added by the setup when elevated | `control-plane/internal/svc/plan.go` `FirewallRuleNameForPort`; `desktop/src/bin/platform_setup/plan.rs` `firewall_rule_for_bind` |
+| HTTP TLS | off | Direct mode only: `--http-tls-cert`/`--http-tls-key`; a non-loopback HTTP bind refuses to start without them, and an invalid initial pair fails startup. Served through `api.PortalTLS`/`tls.Config.GetCertificate`; changed files hot-reload (15 s background poll plus handshake stat check at most once per second, mtime+size), keeping the previous certificate on an invalid/partial replacement. The Windows installer stages the portal pair from `HTTP_TLS_CERT`/`HTTP_TLS_KEY` (PEM chain or DER certificate converted to PEM; key PEM) at `<data-dir>/portal-tls.crt` and `<data-dir>/portal-tls.key` (restricted key ACL; rollback on copy/ACL failure) and passes those managed paths to `install-service`; IIS mode rejects these keys and leaves TLS termination to IIS | `control-plane/internal/config/config.go` `ValidateHTTPConfig`; `control-plane/internal/api/portal_tls.go`; `desktop/src/bin/platform_setup/core.rs:prepare_http_tls_config`; `desktop/src/bin/platform_setup/plan.rs` `install_service_args` |
+| HTTP Host allowlist | loopback only | `--http-hosts` adds names/IPs; the Windows installer also appends the non-loopback `PUBLIC_URL` host (including the IIS public host); other `Host` headers get `403 host not allowed` | `control-plane/internal/api/handler.go` `requireAllowedHosts`; `desktop/src/bin/platform_setup/plan.rs` `effective_http_hosts` |
+| Windows firewall | inbound TCP on the gRPC port, plus the portal port when applicable | gRPC rule `SQL Audit Platform agents (gRPC <port>)`; portal rule `SQL Audit Platform portal (HTTPS\|HTTP <port>)` added by the setup when elevated for a non-loopback Direct bind or, in IIS mode, the public HTTPS port (443 by default even though `HTTP_ADDR` is loopback) | `control-plane/internal/svc/plan.rs` `FirewallRuleNameForPort`; `desktop/src/bin/platform_setup/plan.rs` `firewall_rule_for_bind`, `portal_firewall_rule` |
 
 The portal TLS certificate is served by the live `api.PortalTLS` holder: admin-only
 `GET/PUT /api/settings/tls` reports its metadata (or `managed:false` when controld does not
@@ -103,13 +112,28 @@ set; `--insecure` serves plaintext gRPC without agent authentication
 API protects `/api` with a bearer token; the static UI is public
 (`control-plane/internal/api/handler.go` `NewHandler`).
 
+IIS reverse-proxy topology (portal mode `iis`): IIS owns the public HTTPS binding
+`*:<port>:<host>` with SNI and a certificate in the Windows `LocalMachine\My` store, and
+rewrites every path to `http://127.0.0.1:<port>/{R:1}` on the loopback `controld` listener.
+The installer preflights IIS, W3SVC, URL Rewrite, ARR, ownership and the certificate before
+any change, creates an owned app pool (`No Managed Code`) and site with `web.config`,
+enables ARR proxy with `preserveHostHeader=true` and `responseBufferLimit=0` (recording the
+prior ARR values to restore on uninstall), opens the public HTTPS firewall port, and stores
+ownership/ARR state in `<install-dir>\install-state.txt`. The certificate private key never
+reaches `controld`; `GET /api/settings/tls` reports `managed:false` and certificate renewal
+happens in IIS/the Windows store. Uninstall removes only installer-owned IIS objects and the
+SSL binding it created, restores the prior ARR state, removes the IIS portal firewall rule
+and leaves the certificate and unrelated IIS sites in place. Reinstalling an IIS install in
+`local`/`direct` mode does not remove the old IIS objects.
+
 The same HTTP listener serves `GET /api/stream`, the Server-Sent Events channel the web and
 desktop consoles use for reactive updates. Its event hub is in-process and best-effort
 (`control-plane/internal/stream`), which matches the single-node embedded deployment; it is
 not shared across control-plane processes. If a reverse proxy sits in front of the API, it
 must not buffer responses and must allow idle connections longer than the 20-second
 heartbeat; the server sends `X-Accel-Buffering: no`, but honoring idle timeouts is up to the
-proxy. No additional port or firewall rule is opened for the stream.
+proxy (IIS mode sets ARR `responseBufferLimit=0` for this). No additional port or firewall
+rule is opened for the stream.
 
 ## Host installer
 
@@ -135,25 +159,33 @@ reopen the console in the user session after the installer finishes
 The setup stub accepts `/quiet`, `/role=full|server|client` (also `/server`, `/client`,
 `ROLE=...`), `/installdir=<dir>`, `/datadir=<dir>`, `/extract=<dir>`, `/uninstall`,
 `/keepdata`, `--lang`, and `KEY=VALUE` overrides for `HTTP_ADDR`, `GRPC_ADDR`, `INSTALL_DIR`,
-`DATA_DIR`, `ADVERTISE_ADDR`, `LAUNCH`, `SERVER_URL`, `CA_CERT`, `PUBLIC_URL`, `HTTP_HOSTS`
-(`HTTP_TLS_HOSTS`), `HTTP_TLS_CERT`, `HTTP_TLS_KEY`, `CLIENT_CA_CERT` and `PLATFORM_TIMEZONE`
-(`desktop/src/bin/platform_setup/args.rs`, `plan.rs`). Role behaviour (`desktop/src/bin/platform_setup/core.rs`):
+`DATA_DIR`, `ADVERTISE_ADDR`, `LAUNCH`, `SERVER_URL`, `CA_CERT`, `PUBLIC_URL`,
+`PORTAL_MODE` (`local|direct|iis` plus aliases), `IIS_SITE_NAME`, `IIS_CERT_THUMBPRINT`,
+`HTTP_HOSTS` (`HTTP_TLS_HOSTS`), `HTTP_TLS_CERT`, `HTTP_TLS_KEY`, `CLIENT_CA_CERT` and
+`PLATFORM_TIMEZONE` (`desktop/src/bin/platform_setup/args.rs`, `plan.rs`). Role behaviour
+(`desktop/src/bin/platform_setup/core.rs`):
 
 - `full` (default; legacy installs): service + agent factory + desktop + TUI; copies the
   admin token and writes `api-base.txt` and `server.conf` under
-  `%APPDATA%\SQL Audit Platform`, creates shortcuts and the TUI `PATH` entry.
+  `%APPDATA%\SQL Audit Platform`, creates shortcuts and the TUI `PATH` entry. In IIS mode it
+  also provisions the IIS site/pool/binding and writes the IIS `PUBLIC_URL` to the local
+  client configuration.
 - `server`: service + agent factory in the data directory; the admin token stays in
   `<data-dir>\admin.token`; no desktop/TUI copies, shortcuts, `PATH` entry or `%APPDATA%`
   files. Portal fields validate and stage the certificate/key at
   `<data-dir>/portal-tls.crt` and `<data-dir>/portal-tls.key` (key ACL restricted, rollback on
-  failure) and pass those managed paths plus `--http-hosts` to `install-service
+  failure) in Direct mode and pass those managed paths plus `--http-hosts` to `install-service
   --http-addr`; a non-loopback bind requires TLS and an `https://` `PUBLIC_URL`; the setup
   opens the portal firewall port when elevated and applies `PLATFORM_TIMEZONE` best-effort
-  after start. `PUBLIC_URL` is written to client outputs and not passed to `controld` as
+  after start. In IIS mode `HTTP_ADDR` must be loopback, no TLS flags are passed, the public
+  host is added to `--http-hosts`, and the IIS site/pool/HTTPS binding/ARR/rewrite
+  configuration is provisioned after service installation; the public HTTPS firewall port is
+  opened. `PUBLIC_URL` is written to client outputs and not passed to `controld` as
   `--public-url`.
 - `client`: desktop + TUI + shortcuts/commands only, with no service, data directory or
   admin token requirement; requires `SERVER_URL` (https remote, http loopback) and optional
-  `CA_CERT` (copied to `server-ca.pem`), and writes `server.conf` and `api-base.txt`.
+  `CA_CERT` (copied to `server-ca.pem`), and writes `server.conf` and `api-base.txt`; it
+  ignores the portal publication mode and records no IIS state.
 
 The installed role is recorded in `install-role.txt`; an upgrade without an explicit role
 keeps it and an explicit different role on an existing installation is rejected. During
@@ -215,7 +247,9 @@ starts the service; the data directory contents are left in place (the installer
 creates the directory and re-applies its ACL) (`control-plane/internal/svc/platform_windows.go`
 `installPlatform`, which checks `OwnsWindowsCommand` first). Direct HTTPS installs stage the
 certificate/key at the managed `portal-tls.crt`/`portal-tls.key` paths and reapply the key
-ACL; existing custom `--http-tls-cert`/`--http-tls-key` paths keep hot-reloading. The installer also rewrites
+ACL; existing custom `--http-tls-cert`/`--http-tls-key` paths keep hot-reloading. IIS mode
+upgrades read `<install-dir>\install-state.txt`, re-run preflight and update the owned
+site/pool/certificate binding idempotently, preserving ARR settings. The installer also rewrites
 `api-base.txt` and `server.conf` with the effective portal/server URL for `full` and
 `client`. The agent is upgraded the same way from a freshly generated installer, or by
 replacing the service through `agent-bin install`.
@@ -238,8 +272,13 @@ shortcuts, TUI `PATH` entry, `%APPDATA%` `admin.token`, `api-base.txt`, `server.
 `PATH` entry, `server.conf`, `server-ca.pem` and `api-base.txt` but leaves the data directory
 and any local `admin.token`. Without `/keepdata`, `full` and `server` remove the data
 directory, including the database, CA key, master key and admin token
-(`control-plane/internal/svc/commands.go` `uninstallServiceWith`). The portal firewall rule
-is not removed on uninstall.
+(`control-plane/internal/svc/commands.go` `uninstallServiceWith`). With a recorded IIS
+install state, `full`/`server` also remove only installer-owned IIS objects (owned site,
+app pool, HTTP.sys SSL binding it created, `<DATA_DIR>\iis-site`), restore the recorded prior
+ARR state and remove the IIS portal firewall rule, leaving the certificate in the Windows
+store and unrelated IIS sites untouched; reinstalling an IIS install in `local`/`direct`
+mode does not perform that cleanup. For Local/Direct installs the portal firewall rule is
+not removed on uninstall.
 
 **Data rollback.** Take an encrypted backup before upgrading (`POST /api/backup`, which returns
 `sqlaudit-backup-<UTC yyyyMMdd-HHmmss>.sqlbackup`), then restore it with:

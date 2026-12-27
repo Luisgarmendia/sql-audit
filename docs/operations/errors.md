@@ -12,6 +12,7 @@ sources:
   - desktop/src/i18n/tables/api.rs
   - desktop/src/bin/platform_setup/args.rs
   - desktop/src/bin/platform_setup/plan.rs
+  - desktop/src/bin/platform_setup/iis.rs
   - desktop/src/i18n/tables/platform_setup.rs
 verified: f37c951
 status: current
@@ -655,7 +656,7 @@ arguments or configuration were rejected.
 | Invalid client server URL | `La URL del servidor debe ser una URL http:// o https:// válida` | `Server URL must be a valid http:// or https:// URL` |
 | Plaintext HTTP remote client/public URL | `HTTP sin cifrar solo se permite para servidores locales (loopback); use https:// para servidores remotos` | `Plain http is only allowed for loopback servers; use https:// for remote hosts` |
 | Invalid `PUBLIC_URL` | `PUBLIC_URL debe ser una URL http:// o https:// válida` | `PUBLIC_URL must be a valid http:// or https:// URL` |
-| `https` `PUBLIC_URL` without TLS pair | `PUBLIC_URL usa https; indique HTTP_TLS_CERT y HTTP_TLS_KEY` | `PUBLIC_URL uses https; provide HTTP_TLS_CERT and HTTP_TLS_KEY` |
+| `https` `PUBLIC_URL` without TLS pair (Local/Direct) | `PUBLIC_URL usa https; indique HTTP_TLS_CERT y HTTP_TLS_KEY` | `PUBLIC_URL uses https; provide HTTP_TLS_CERT and HTTP_TLS_KEY` |
 | Non-loopback bind without `PUBLIC_URL` | `PUBLIC_URL es obligatoria cuando HTTP_ADDR enlaza una dirección no local` | `PUBLIC_URL is required when HTTP_ADDR binds a non-loopback address` |
 | Non-loopback bind with non-`https` `PUBLIC_URL` | `PUBLIC_URL debe ser https cuando HTTP_ADDR enlaza una dirección no local` | `PUBLIC_URL must be https when HTTP_ADDR binds a non-loopback address` |
 | Non-loopback bind without TLS | `HTTP_ADDR {addr} no es local; indique HTTP_TLS_CERT y HTTP_TLS_KEY o enlace 127.0.0.1` | `HTTP_ADDR {addr} is not loopback; provide HTTP_TLS_CERT and HTTP_TLS_KEY or bind 127.0.0.1` |
@@ -665,6 +666,16 @@ arguments or configuration were rejected.
 | Unreadable TLS certificate/key | `No se puede leer el certificado TLS: {path}` / `No se puede leer la clave TLS: {path}` | `TLS certificate is not readable: {path}` / `TLS key is not readable: {path}` |
 | Unsupported certificate bytes | `Certificado TLS no válido (use PEM o DER .cer/.crt): {path}` | `Invalid TLS certificate (use PEM or DER .cer/.crt): {path}` |
 | Key not PEM | `La clave TLS debe estar en formato PEM: {path}` | `TLS key must be PEM: {path}` |
+| Direct mode without TLS pair | `El modo Directo requiere HTTP_TLS_CERT y HTTP_TLS_KEY` | `Direct mode requires HTTP_TLS_CERT and HTTP_TLS_KEY` |
+| Local mode with TLS paths | `El modo Solo local no usa HTTP_TLS_CERT ni HTTP_TLS_KEY; use Directo o IIS` | `Local-only mode does not use HTTP_TLS_CERT or HTTP_TLS_KEY; use Direct or IIS` |
+| Invalid `PORTAL_MODE` | `modo de publicación inválido: {value} (use local, direct o iis)` | `invalid publication mode: {value} (use local, direct or iis)` |
+| IIS missing `PUBLIC_URL` | `El modo IIS requiere PUBLIC_URL con https://` | `IIS mode requires PUBLIC_URL with https://` |
+| IIS non-`https` `PUBLIC_URL` | `PUBLIC_URL debe ser una URL https:// en modo IIS` | `PUBLIC_URL must be an https:// URL in IIS mode` |
+| Invalid IIS public host | `Host público no válido en PUBLIC_URL: {host}` | `Invalid public host in PUBLIC_URL: {host}` |
+| IIS with `HTTP_TLS_CERT`/`HTTP_TLS_KEY` | `El modo IIS gestiona el certificado en IIS; no indique HTTP_TLS_CERT ni HTTP_TLS_KEY` | `IIS mode manages the certificate in IIS; do not set HTTP_TLS_CERT or HTTP_TLS_KEY` |
+| IIS non-loopback `HTTP_ADDR` | `En modo IIS, HTTP_ADDR debe escuchar solo en loopback (por ejemplo 127.0.0.1:8080), no {addr}` | `In IIS mode, HTTP_ADDR must listen on loopback only (for example 127.0.0.1:8080), not {addr}` |
+| Invalid IIS certificate thumbprint | `Huella de certificado IIS inválida (se esperan 40 o 64 hex): {value}` | `Invalid IIS certificate thumbprint (expected 40 or 64 hex): {value}` |
+| Invalid IIS site name | `Nombre de sitio IIS inválido: {value}` | `Invalid IIS site name: {value}` |
 | Managed certificate staging failure | `no se pudo escribir el certificado TLS administrado {path}: {error}` | `cannot write managed TLS certificate {path}: {error}` |
 | Managed key staging failure | `no se pudo escribir la clave TLS administrada {path}: {error}` | `cannot write managed TLS key {path}: {error}` |
 | Managed TLS rollback failure | `no se pudo restaurar un archivo TLS anterior: {error}` | `could not restore previous TLS file: {error}` |
@@ -672,6 +683,46 @@ arguments or configuration were rejected.
 | Invalid time zone name | `Zona horaria IANA inválida: {value}` | `Invalid IANA time zone: {value}` |
 | File picker failed to open | `No se pudo abrir el selector de archivos: {error}` | `Could not open the file picker: {error}` |
 | File picker unavailable (non-Windows) | `El selector de archivos solo está disponible en Windows` | `File picker is only available on Windows` |
+
+IIS mode preflight runs at install start before stopping services, copying files or changing
+configuration; every preflight error below leaves the server unchanged and appends `No se
+realizaron cambios.` / `No changes were made.` (the ownership/conflict messages include it
+too). In `/quiet` mode configuration/argument validation exits with code 2 and prints
+`sqlaudit-platform-setup: <message>` and writes the setup log; a preflight or provisioning
+failure exits with code 1 and is also written to `%TEMP%\sqlaudit-platform-setup.log` and,
+for `full`/`server`, `<DATA_DIR>\logs\platform-setup.log`.
+
+| Condition (`iis.rs` / `platform_setup.iis.*`) | Spanish (default) | English (`SQLAUDIT_LANG=en`) |
+|---|---|---|
+| `appcmd.exe` missing or IIS config unreadable | `IIS no está disponible: no se pudo ejecutar appcmd.exe. Instale IIS (Características de Windows) y vuelva a intentarlo. No se realizaron cambios.` | `IIS is not available: appcmd.exe could not be run. Install IIS (Windows Features) and try again. No changes were made.` |
+| W3SVC missing/not responding | `El servicio IIS (W3SVC) no está instalado o no responde. Habilite IIS y vuelva a intentarlo. No se realizaron cambios.` | `The IIS service (W3SVC) is not installed or not responding. Enable IIS and try again. No changes were made.` |
+| URL Rewrite missing | `Falta el módulo URL Rewrite de IIS (RewriteModule o sección system.webServer/rewrite). Instálelo y vuelva a intentarlo. No se realizaron cambios.` | `IIS URL Rewrite is missing (RewriteModule module or system.webServer/rewrite section). Install it and try again. No changes were made.` |
+| ARR missing | `Falta Application Request Routing (ARR) de IIS (ApplicationRequestRouting o sección system.webServer/proxy). Instálelo y vuelva a intentarlo. No se realizaron cambios.` | `IIS Application Request Routing (ARR) is missing (ApplicationRequestRouting module or system.webServer/proxy section). Install it and try again. No changes were made.` |
+| Existing site not owned | `El sitio IIS {site} ya existe pero no pertenece a este instalador (falta la marca de propiedad). No se modificó; use otro IIS_SITE_NAME o elimínelo manualmente. No se realizaron cambios.` | `IIS site {site} already exists but is not owned by this installer (missing ownership marker). It was not modified; use another IIS_SITE_NAME or remove it manually. No changes were made.` |
+| Existing app pool not owned | `El grupo de aplicaciones IIS {pool} ya existe y no pertenece a este instalador. No se realizaron cambios.` | `IIS application pool {pool} already exists and is not owned by this installer. No changes were made.` |
+| No existing binding and no `IIS_CERT_THUMBPRINT` | `No hay un enlace HTTPS existente para {host}:{port} y no se indicó IIS_CERT_THUMBPRINT. Instale o seleccione un certificado en IIS (LocalMachine\My con clave privada) o indique su huella. No se realizaron cambios.` | `There is no existing HTTPS binding for {host}:{port} and IIS_CERT_THUMBPRINT was not set. Install or select a certificate in IIS (LocalMachine\My with private key) or provide its thumbprint. No changes were made.` |
+| Existing binding certificate differs from thumbprint | `El enlace HTTPS existente para {host}:{port} usa el certificado {existing}, distinto de {requested}. Use la huella existente o cambie el enlace en IIS. No se realizaron cambios.` | `The existing HTTPS binding for {host}:{port} uses certificate {existing}, different from {requested}. Use the existing thumbprint or change the binding in IIS. No changes were made.` |
+| PowerShell missing | `No se pudo ejecutar PowerShell para inspeccionar el certificado. No se realizaron cambios.` | `PowerShell could not be run to inspect the certificate. No changes were made.` |
+| Certificate probe failed | `No se pudo consultar el certificado {thumbprint}: {error}. No se realizaron cambios.` | `Could not inspect certificate {thumbprint}: {error}. No changes were made.` |
+| Certificate not found in `LocalMachine\My` | `El certificado {thumbprint} no existe en LocalMachine\My. No se realizaron cambios.` | `Certificate {thumbprint} does not exist in LocalMachine\My. No changes were made.` |
+| Returned thumbprint mismatch | `El certificado devuelto no coincide con la huella solicitada {thumbprint}. No se realizaron cambios.` | `The returned certificate does not match the requested thumbprint {thumbprint}. No changes were made.` |
+| Certificate without private key | `El certificado {thumbprint} no tiene clave privada en LocalMachine\My. No se realizaron cambios.` | `Certificate {thumbprint} has no private key in LocalMachine\My. No changes were made.` |
+| Certificate expired | `El certificado {thumbprint} está vencido (venció {not_after}). No se realizaron cambios.` | `Certificate {thumbprint} is expired (expired {not_after}). No changes were made.` |
+| Certificate not yet valid | `El certificado {thumbprint} aún no es válido (válido desde {not_before}). No se realizaron cambios.` | `Certificate {thumbprint} is not valid yet (valid from {not_before}). No changes were made.` |
+| Invalid certificate dates | `El certificado {thumbprint} tiene fechas inválidas. No se realizaron cambios.` | `Certificate {thumbprint} has invalid validity dates. No changes were made.` |
+| Missing `serverAuth` EKU | `El certificado {thumbprint} no permite autenticación de servidor (serverAuth). No se realizaron cambios.` | `Certificate {thumbprint} does not allow server authentication (serverAuth). No changes were made.` |
+| SAN/CN host mismatch | `El certificado {thumbprint} no coincide con el host {host} (SAN/CN). No se realizaron cambios.` | `Certificate {thumbprint} does not match host {host} (SAN/CN). No changes were made.` |
+| Provisioning step failed (runtime, rolls back created IIS objects and restores ARR) | `Error en el paso IIS {step}: {error}. Se revirtieron los cambios IIS creados en este intento.` | `IIS provisioning step {step} failed: {error}. IIS changes created in this attempt were rolled back.` |
+| Rollback warning | `[WARN] no se pudo revertir el paso IIS {step}: {error}` | `[WARN] could not roll back IIS step {step}: {error}` |
+| Install state write failure | `no se pudo escribir el estado de instalación {path}: {error}` | `could not write install state {path}: {error}` |
+| Uninstall cleanup step warning | `[WARN] no se pudo ejecutar la limpieza IIS {step}: {error}` | `[WARN] IIS cleanup step {step} failed: {error}` |
+
+Localized IIS `{step}` labels are `iniciar W3SVC`, `configurar ARR`, `grupo de aplicaciones
+IIS`, `sitio IIS`, `certificado SSL de IIS`, `autenticación del sitio IIS`, `permisos
+IIS_IUSRS`, `directorio web IIS`, `marca de propiedad IIS` and `web.config de proxy IIS`
+(`start W3SVC`, `configure ARR`, `IIS application pool`, `IIS site`, `IIS SSL certificate
+binding`, `IIS site authentication`, `IIS_IUSRS permissions`, `IIS web directory`, `IIS
+ownership marker`, `IIS proxy web.config` in English).
 
 The wizard selects the platform time zone from a dropdown (419 IANA zones plus **Mantener
 la actual** / **Keep current**), so the invalid-name error only applies to `/quiet`

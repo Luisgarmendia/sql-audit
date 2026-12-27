@@ -53,7 +53,7 @@ stateDiagram-v2
 make host-installer
 ```
 
-`VERSION` defaults to `0.1.76` (`Makefile` `VERSION ?= 0.1.76`) and is stamped into the Go binary
+`VERSION` defaults to `0.1.77` (`Makefile` `VERSION ?= 0.1.77`) and is stamped into the Go binary
 (`GO_VERSION_LDFLAGS`) and into every output name. The target builds `controld.exe`, the
 desktop console, the TUI panel, the platform and agent setup stubs and the release agent
 binary, then runs `packhost` (`Makefile`). Outputs in `dist/` (`README.md`;
@@ -110,7 +110,7 @@ equivalent spellings):
 | `/uninstall` | uninstall using the recorded role |
 | `/keepdata` | with `/uninstall`: keep the data directory |
 | `/lang=<es\|en>` (`--lang`, `-lang`) | installer language: `es` (default) or `en`; `SQLAUDIT_LANG` applies when the flag is absent, and invalid values fall back to `es` |
-| `KEY=VALUE` | overrides: `HTTP_ADDR`, `GRPC_ADDR`, `INSTALL_DIR`, `DATA_DIR`, `ADVERTISE_ADDR`, `LAUNCH` (`0` or `1`), `SERVER_URL`, `CA_CERT`, `PUBLIC_URL`, `HTTP_HOSTS` (alias `HTTP_TLS_HOSTS`), `HTTP_TLS_CERT`, `HTTP_TLS_KEY`, `CLIENT_CA_CERT`, `PLATFORM_TIMEZONE` |
+| `KEY=VALUE` | overrides: `HTTP_ADDR`, `GRPC_ADDR`, `INSTALL_DIR`, `DATA_DIR`, `ADVERTISE_ADDR`, `LAUNCH` (`0` or `1`), `SERVER_URL`, `CA_CERT`, `PUBLIC_URL`, `PORTAL_MODE` (`local\|direct\|iis` plus aliases), `IIS_SITE_NAME`, `IIS_CERT_THUMBPRINT`, `HTTP_HOSTS` (alias `HTTP_TLS_HOSTS`), `HTTP_TLS_CERT`, `HTTP_TLS_KEY`, `CLIENT_CA_CERT`, `PLATFORM_TIMEZONE` |
 
 Defaults come from `desktop/src/bin/platform_setup/plan.rs:InstallConfig::default`
 (`HTTP_ADDR=127.0.0.1:8080`, `GRPC_ADDR=0.0.0.0:9443`); `/installdir` and `/datadir` win over
@@ -145,48 +145,77 @@ installation is rejected with `Cannot change this installation from <current> to
 
 ### Portal fields (Full and Server)
 
+Full and Server choose a portal publication mode (`plan.rs:PortalMode`): `local` (default,
+loopback HTTP), `direct` (`controld` terminates HTTPS with a PEM certificate/key) or `iis`
+(IIS publishes HTTPS with its own certificate and reverse-proxies to loopback `controld`).
+The Client role ignores the publication mode. The IIS prerequisites, preflight and manual
+verification are in [Publish the portal through IIS](remote-deployment.md#publish-the-portal-through-iis-proxy-mode)
+in [Remote deployment](remote-deployment.md).
+
+- `PORTAL_MODE`: `local`, `direct` or `iis` (case-insensitive; aliases `solo-local`,
+  `solo local`, `solo_local`, `local-only`; `directo`, `direct-tls`, `direct_tls`;
+  `iis-proxy`, `iis_proxy`, `iis-proxy-https`). When unset it is derived: `direct` when
+  `HTTP_TLS_CERT`/`HTTP_TLS_KEY` are set or `PUBLIC_URL` starts with `https://`, otherwise
+  `local`. An unknown value is rejected before install. Explicit `local` rejects TLS
+  paths; `direct` requires the TLS pair; `iis` rejects `HTTP_TLS_CERT`/`HTTP_TLS_KEY`.
 - `PUBLIC_URL`: public console URL, for example `https://host` (port 443 implicit; a custom
-  port is written explicitly). Required and `https://` when `HTTP_ADDR` is non-loopback;
-  used for the printed console URL and the local client configuration (`server.conf`,
-  `api-base.txt`). It is not passed to `controld`; incident links use the daemon's
-  `--public-url` separately.
+  port is written explicitly). Required and `https://` when `HTTP_ADDR` is non-loopback
+  (Local/Direct) and required with `https://` in IIS mode. Used for the printed console URL
+  and the local client configuration (`server.conf`, `api-base.txt`). It is not passed to
+  `controld`; incident links use the daemon's `--public-url` separately.
 - `HTTP_ADDR`: portal bind address, passed to `install-service --http-addr`. A non-loopback
-  bind requires TLS and an `https://` `PUBLIC_URL`. In the wizard an `https://` `PUBLIC_URL`
-  or a TLS certificate/key switches an untouched default `127.0.0.1:8080` to `0.0.0.0:443`;
-  custom binds are never overwritten.
+  bind requires TLS and an `https://` `PUBLIC_URL`. In IIS mode it must be loopback with an
+  explicit port (`127.0.0.1:8080` default) and becomes the backend URL in the IIS rewrite
+  rule. In the wizard an `https://` `PUBLIC_URL` or a TLS certificate/key switches an
+  untouched default `127.0.0.1:8080` to `0.0.0.0:443`; custom binds are never overwritten
+  (selecting IIS restores loopback `127.0.0.1:8080` when the bind was still a default).
+- `IIS_SITE_NAME`: default `SQL Audit Platform`; site name created/updated in IIS mode, with
+  app pool `<IIS_SITE_NAME> Pool`. An existing site/pool not owned by this installer is
+  refused.
+- `IIS_CERT_THUMBPRINT`: optional SHA-1 (40 hex) or SHA-256 (64 hex) thumbprint of a
+  certificate in `LocalMachine\My` with private key; spaces and `:` accepted. In IIS mode,
+  when empty the certificate of an existing IIS HTTPS binding for the public host/port is
+  reused. The certificate is never imported, copied or exported.
 - `HTTP_HOSTS` (alias `HTTP_TLS_HOSTS`): comma-separated allowed `Host` names/IPs passed as
-  `--http-hosts`; the non-loopback `PUBLIC_URL` host is added automatically.
-- `HTTP_TLS_CERT` / `HTTP_TLS_KEY`: required together. The certificate may be a PEM chain or a
-  DER certificate converted to PEM; the key must be PEM. The installer stages them at the
-  managed paths `<data-dir>\portal-tls.crt` and `<data-dir>\portal-tls.key`, gives the key a
-  restricted ACL (current user, Administrators, SYSTEM), rolls back on a copy or ACL failure,
-  and passes those managed paths to `install-service` (`--http-tls-cert`,
-  `--http-tls-key`). Repeated installs/upgrades are safe. PKCS#12/PFX bundles are rejected
-  with guidance to export PEM. In the wizard both fields offer an **Examinar…** /
-  **Browse…** button (native Windows file picker filtered to PEM/CRT/CER/KEY); cancelling
-  keeps the current path and non-Windows reports that the picker is unavailable. Typed or
-  pasted paths remain accepted. Replacing the managed files or updating from the consoles/API
-  renews the served certificate through hot reload without reinstalling; existing direct
-  installs configured with other `--http-tls-cert`/`--http-tls-key` paths also hot-reload
-  those files.
+  `--http-hosts`; the non-loopback `PUBLIC_URL` host (including the IIS public host) is added
+  automatically.
+- `HTTP_TLS_CERT` / `HTTP_TLS_KEY`: Direct mode only; required together and rejected in IIS
+  mode. The certificate may be a PEM chain or a DER certificate converted to PEM; the key
+  must be PEM. The installer stages them at the managed paths `<data-dir>\portal-tls.crt`
+  and `<data-dir>\portal-tls.key`, gives the key a restricted ACL (current user,
+  Administrators, SYSTEM), rolls back on a copy or ACL failure, and passes those managed
+  paths to `install-service` (`--http-tls-cert`, `--http-tls-key`). Repeated
+  installs/upgrades are safe. PKCS#12/PFX bundles are rejected with guidance to export PEM.
+  In the wizard both fields offer an **Examinar…** / **Browse…** button (native Windows file
+  picker filtered to PEM/CRT/CER/KEY); cancelling keeps the current path and non-Windows
+  reports that the picker is unavailable. Typed or pasted paths remain accepted. Replacing
+  the managed files or updating from the consoles/API renews the served certificate through
+  hot reload without reinstalling; existing direct installs configured with other
+  `--http-tls-cert`/`--http-tls-key` paths also hot-reload those files.
 - `CLIENT_CA_CERT`: readable CA bundle. `full` copies it to `%APPDATA%\SQL Audit Platform\server-ca.pem`
-  and writes `ca_cert=server-ca.pem` in `server.conf`; `server` only validates the path and
-  does not configure `controld` trust or copy it.
+  and writes `ca_cert=server-ca.pem` in `server.conf` (also accepted in IIS mode with
+  `/quiet` for a corporate CA on the local desktop; the IIS wizard hides the Direct TLS
+  block); `server` only validates the path and does not configure `controld` trust or copy
+  it.
 - `PLATFORM_TIMEZONE`: optional IANA time zone applied best-effort after the service starts
   via `PUT /api/settings/timezone` using `<data-dir>\admin.token`; failures are warnings and
   blank leaves the stored default. In the wizard it is selected from a dropdown of 419 IANA
   zones plus **Mantener la actual** / **Keep current** (no free-text editing). In `/quiet`
   `PLATFORM_TIMEZONE` is unchanged and validated with the existing IANA name check.
 
-When elevated and `HTTP_ADDR` is non-loopback, the installer opens the Windows Firewall TCP
-port for the portal with `netsh` (best effort; a failure is logged), using the port of
-`HTTP_ADDR` (443 with the default HTTPS bind). `install-service` opens the gRPC firewall
-rule. The end-to-end remote procedure is in [Remote deployment](remote-deployment.md).
+When elevated, the installer opens the Windows Firewall TCP port when applicable: the port
+of a non-loopback `HTTP_ADDR` in Direct mode (443 with the default HTTPS bind), or the public
+HTTPS port in IIS mode (443 by default or the explicit `PUBLIC_URL` port) with `netsh` (best
+effort; a failure is logged). `install-service` opens the gRPC firewall rule. The end-to-end
+remote procedure is in [Remote deployment](remote-deployment.md).
 
 What an install does (`desktop/src/bin/platform_setup/core.rs:install`):
 
-1. Resolves and validates the role and config, then checks the payload for the role
-   (`full`: `controld` + desktop + TUI; `server`: `controld`; `client`: desktop + TUI).
+1. Resolves and validates the role and config, checks the payload for the role
+   (`full`: `controld` + desktop + TUI; `server`: `controld`; `client`: desktop + TUI) and,
+   in IIS mode, runs the full IIS preflight before stopping services, copying files or
+   changing configuration (`iis.rs:preflight_for_install`). Any preflight failure aborts with
+   no changes.
 2. For `full` and `server`, stops an existing `SqlAuditPlatformControl` service only when its
    binary is under the install directory (or the legacy one); a service owned by another
    product fails the install (`plan.rs:service_decision`,
@@ -200,8 +229,10 @@ What an install does (`desktop/src/bin/platform_setup/core.rs:install`):
    files and aborts the install). It then runs `controld.exe install-service --install-dir ...
    --data-dir ... --http-addr ... --grpc-addr ... --agent-binary-dir ... [--advertise-addr ...]
    [--http-tls-cert ... --http-tls-key ...] [--http-hosts ...]` (`plan.rs:install_service_args`)
-   with the managed TLS paths, adds the portal firewall rule when applicable and applies
-   `PLATFORM_TIMEZONE`.
+   with the managed TLS paths in Direct mode only; in IIS mode no TLS flags are passed and
+   `--http-hosts` includes the public IIS host. It then provisions IIS in IIS mode (site,
+   pool, HTTPS/SSL binding, `web.config`, ARR settings, auth, ACL; rollback on failure), adds
+   the portal firewall rule when applicable and applies `PLATFORM_TIMEZONE`.
 5. Writes the role's client/provisioning files: `full` copies the admin token to
    `%APPDATA%\SQL Audit Platform\admin.token`, writes `api-base.txt` and `server.conf` from
    the portal URL (plus the `CLIENT_CA_CERT` copy), and creates shortcuts and the TUI command;
@@ -210,7 +241,9 @@ What an install does (`desktop/src/bin/platform_setup/core.rs:install`):
    creates shortcuts and the TUI command.
 6. Copies the setup executable into the install directory for uninstall, registers
    `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\SqlAuditPlatform`
-   (`plan.rs:REG_SUBKEY`) and writes `install-role.txt`.
+   (`plan.rs:REG_SUBKEY`), writes `install-role.txt` and, for `full`/`server`, writes
+   `<INSTALL_DIR>\install-state.txt` with the portal mode and IIS ownership/prior ARR state
+   (`iis.rs:write_install_state`).
 
 The run log is `%TEMP%\sqlaudit-platform-setup.log`; for `full` and `server` it is also
 copied to `<DATA_DIR>\logs\platform-setup.log` (`desktop/src/bin/platform_setup/quiet.rs`,
@@ -222,7 +255,11 @@ replaces the binaries and recreates and starts the service, leaving the data dir
 place (`core.rs:prepare_existing_install`, `core.rs:install`). For `full` and `client` it also
 rewrites `%APPDATA%\SQL Audit Platform\api-base.txt` (and `server.conf`) with the effective
 URL, so a changed custom port, `PUBLIC_URL` or `SERVER_URL` reaches the desktop console and
-TUI. The embedded SQLite schema is migrated when `controld` next opens the database
+TUI. In IIS mode an upgrade reads `<INSTALL_DIR>\install-state.txt`, re-runs the IIS preflight
+and updates the owned site/pool/binding idempotently, preserving the certificate binding and
+ARR settings; reinstalling an IIS installation in Local or Direct mode does not remove the
+old IIS site/pool/binding (uninstall first or clean up manually). The embedded SQLite schema
+is migrated when `controld` next opens the database
 (`control-plane/internal/store/store.go:Open` runs `migrate`).
 
 ### First start after an upgrade: index build
@@ -337,17 +374,22 @@ installs count as `full`) and branches (`plan.rs:uninstall_scope`,
 - `full`: calls `controld uninstall-service`, removes the Start Menu shortcuts and TUI
   `PATH` entry, `%APPDATA%\SQL Audit Platform\admin.token`, `api-base.txt`, `server.conf`,
   `server-ca.pem`, the Add/Remove Programs entry and the install directory, and removes the
-  data directory unless `/keepdata` is passed.
+  data directory unless `/keepdata` is passed. With a recorded IIS install state it also
+  removes only installer-owned IIS objects (site, app pool, HTTP.sys SSL binding it created,
+  `<DATA_DIR>\iis-site`), restores the prior ARR proxy settings and removes the IIS portal
+  firewall rule, leaving the certificate in the Windows store and unrelated IIS sites intact.
 - `server`: calls `controld uninstall-service`, removes the data directory unless `/keepdata`
   is passed, the Add/Remove Programs entry and the install directory; `%APPDATA%` is left
-  untouched.
+  untouched. It applies the same IIS cleanup as `full` when IIS state is recorded.
 - `client`: removes the shortcuts, TUI `PATH` entry, `server.conf`, `server-ca.pem`,
   `api-base.txt`, the Add/Remove Programs entry and the install directory; the data
-  directory and any local `admin.token` are left untouched.
+  directory and any local `admin.token` are left untouched. No IIS state is recorded for
+  clients.
 
-The portal firewall rule added by the setup is not removed on uninstall; `controld
-uninstall-service` removes the gRPC rule. The install directory is removed file by file, so
-a running `sqlaudit-tui.exe` (like any other locked executable there) can block it with
+For Local and Direct installs the portal firewall rule added by the setup is not removed on
+uninstall; IIS mode removes the IIS portal rule during uninstall. `controld uninstall-service`
+removes the gRPC rule. The install directory is removed file by file, so a running
+`sqlaudit-tui.exe` (like any other locked executable there) can block it with
 `[FAIL] cannot remove <path>`: close the TUI panel before uninstalling.
 
 ### Reset a directory user's MFA enrollment
@@ -510,8 +552,8 @@ controld restore-backup <file> --data-dir <dir> --force
 | Command / role | Removes | `--keep-data` / `/keepdata` keeps |
 |---|---|---|
 | `controld uninstall-service` | service or unit, Windows firewall rule, data directory | data directory (database, CA key, master key, admin token) |
-| platform setup `/uninstall` (`full`) | the above plus install directory, Start Menu shortcuts, TUI `PATH` entry, `%APPDATA%\SQL Audit Platform\admin.token`, `api-base.txt`, `server.conf`, `server-ca.pem`, Add/Remove Programs entry | data directory |
-| platform setup `/uninstall` (`server`) | service, data directory, install directory, Add/Remove Programs entry; leaves `%APPDATA%` untouched | data directory |
+| platform setup `/uninstall` (`full`) | the above plus install directory, Start Menu shortcuts, TUI `PATH` entry, `%APPDATA%\SQL Audit Platform\admin.token`, `api-base.txt`, `server.conf`, `server-ca.pem`, Add/Remove Programs entry; in IIS mode installer-owned IIS site/pool/SSL binding/physical dir, ARR prior state restored and IIS portal firewall rule removed | data directory; in IIS mode certificate in the Windows store and unrelated IIS sites |
+| platform setup `/uninstall` (`server`) | service, data directory, install directory, Add/Remove Programs entry; leaves `%APPDATA%` untouched; in IIS mode installer-owned IIS site/pool/SSL binding/physical dir, ARR prior state restored and IIS portal firewall rule removed | data directory; in IIS mode certificate in the Windows store and unrelated IIS sites |
 | platform setup `/uninstall` (`client`) | install directory, shortcuts, TUI `PATH` entry, `server.conf`, `server-ca.pem`, `api-base.txt`, Add/Remove Programs entry; leaves data directory and `admin.token` | no data directory is created or removed |
 | `agent-bin uninstall` | agent service, install directory (binary, `agent.conf`, certificates, logs) | buffer, cursor and `.tmp` files |
 
@@ -525,6 +567,12 @@ controld restore-backup <file> --data-dir <dir> --force
 - Installer logs: `%TEMP%\sqlaudit-platform-setup.log` and
   `<DATA_DIR>\logs\platform-setup.log` for the host; `%TEMP%\sqlaudit-agent-setup.log` and
   `<INSTALL_DIR>\logs\agent-setup.log` for an agent.
+- In IIS mode, `appcmd list site "SQL Audit Platform"` and `appcmd list apppool "SQL Audit
+  Platform Pool"` show the owned objects, `netsh http show sslcert
+  hostnameport=<public-host>:443` shows the certificate binding, `appcmd list config
+  -section:system.webServer/proxy` shows ARR settings, and `curl.exe -i
+  https://<public-host>/api/session` should answer `401` (or `200`); the full checklist is in
+  [Remote deployment](remote-deployment.md#verify-the-iis-deployment).
 
 ## Open questions
 

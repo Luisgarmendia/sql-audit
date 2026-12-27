@@ -223,6 +223,12 @@ In the wizard, the platform time zone is chosen from a dropdown of 419 IANA zone
 editable text/file field label and the time zone have an **i** info tooltip. Entering an
 `https://` `PUBLIC_URL` or a TLS pair switches an untouched default bind to `0.0.0.0:443`
 (port 443 implicit in `https://`; custom ports remain allowed and are never overwritten).
+Full and Server roles also choose a portal publication mode: **Solo local** (loopback HTTP,
+default), **Directo** (`controld` HTTPS with a PEM certificate/key) or **IIS** (HTTPS reverse
+proxy with the certificate managed by IIS/the Windows certificate store and `controld` on
+loopback HTTP); IIS requires IIS, URL Rewrite, ARR and a certificate in `LocalMachine\My`
+already installed on the server. See
+[Publish the portal through IIS](remote-deployment.md#publish-the-portal-through-iis-proxy-mode).
 
 Settings (`desktop/src/api.rs`):
 

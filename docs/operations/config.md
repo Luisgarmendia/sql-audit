@@ -300,8 +300,32 @@ precedence is `--ca-cert` > `SQLAUDIT_CA_CERT` > profile `ca=` > `server.conf:ca
 
 The Windows platform setup wizard reads the same portal and client fields described in
 [deploy-and-rollback.md](deploy-and-rollback.md) and [remote-deployment.md](remote-deployment.md).
+
+Full and Server roles choose a portal publication mode (`plan.rs:PortalMode`): `local`
+(default; `controld` loopback HTTP), `direct` (`controld` HTTPS with the staged PEM
+certificate/key) or `iis` (IIS owns HTTPS with its own certificate and reverse-proxies to
+loopback `controld`). Client ignores the mode.
+
+| Setting | Default | Meaning | Read at |
+|---|---|---|---|
+| `PORTAL_MODE` | `local` (or `direct` derived when `HTTP_TLS_CERT`/`HTTP_TLS_KEY` or an `https://` `PUBLIC_URL` is set without an explicit mode) | Publication mode: `local`, `direct` or `iis`; case-insensitive aliases `solo-local`, `solo local`, `solo_local`, `local-only`; `directo`, `direct-tls`, `direct_tls`; `iis-proxy`, `iis_proxy`, `iis-proxy-https`. Unknown values fail argument parsing; explicit `local` rejects TLS paths, `direct` requires the TLS pair, `iis` rejects TLS cert/key paths | `desktop/src/bin/platform_setup/plan.rs:PortalMode::parse`; `args.rs`; `quiet` KEY=VALUE overrides |
+| `IIS_SITE_NAME` | `SQL Audit Platform` | IIS site created/updated in `iis` mode; app pool is `<IIS_SITE_NAME> Pool`. Must be at most 64 characters without control chars or `\ / : * ? " < > \|`; an existing site/pool not owned by the installer is refused | `desktop/src/bin/platform_setup/plan.rs`; `iis.rs` |
+| `IIS_CERT_THUMBPRINT` | unset | Optional SHA-1 (40 hex) or SHA-256 (64 hex) thumbprint of a certificate in `LocalMachine\My` with private key (spaces and `:` accepted). In `iis` mode, when unset, the certificate of an existing IIS HTTPS binding for the public host/port is reused; it is validated for existence, private key, validity, `serverAuth` EKU (if present) and SAN/CN host match. The certificate is never imported or copied | `desktop/src/bin/platform_setup/plan.rs:validate_thumbprint`; `iis.rs:preflight_iis`, `validate_cert_probe` |
+| `PUBLIC_URL` | empty (required with `https://` in `iis`; required for non-loopback binds in Local/Direct) | Public portal URL; in `full` written to `server.conf` and `api-base.txt`; port 443 implicit, explicit custom ports supported | `plan.rs:InstallConfig::portal_url`, `iis_public_endpoint` |
+| `HTTP_ADDR` | `127.0.0.1:8080` | Portal bind address passed to `install-service --http-addr`; in `iis` mode must be loopback with an explicit port (`127.0.0.1:<port>`) and is the backend target of the IIS rewrite rule; in Direct a non-loopback bind requires TLS and `https://` `PUBLIC_URL` | `plan.rs:validate`, `install_service_args` |
+| `HTTP_HOSTS` (`HTTP_TLS_HOSTS`) | unset | Additional allowed `Host` names passed as `--http-hosts`; the non-loopback `PUBLIC_URL` host (including the IIS public host) is appended automatically | `plan.rs:effective_http_hosts` |
+| `HTTP_TLS_CERT` / `HTTP_TLS_KEY` | unset | Direct mode only: PEM certificate chain (or DER converted to PEM) and PEM key staged at `<DATA_DIR>\portal-tls.crt`/`.key` (key ACL restricted) and passed to `install-service`; rejected in `iis` mode | `plan.rs`; `core.rs:prepare_http_tls_config` |
+| `CLIENT_CA_CERT` | unset | Readable CA bundle for the local `full` client (`server-ca.pem`/`server.conf`); still accepted in `iis` mode with `/quiet`; `server` validates only | `plan.rs`; `core.rs` |
+| `PLATFORM_TIMEZONE` | unset | Optional IANA time zone applied best-effort after service start | `plan.rs:validate_iana_timezone` |
+
 In the wizard:
 
+- Full and Server show the **Modo de publicación** / **Publication mode** selector with
+  **Solo local**, **Directo (controld HTTPS)** and **IIS (proxy inverso HTTPS)**. Selecting
+  IIS clears and hides the Direct TLS certificate/key block, restores the loopback default
+  bind when it was still a default, and shows `IIS_SITE_NAME` and `IIS_CERT_THUMBPRINT` with
+  info tooltips. In IIS mode the wizard does not show `CLIENT_CA_CERT`; use `/quiet` for that
+  local-desktop trust option.
 - The platform time zone (Full and Server roles) is selected from a dropdown of 419 IANA
   zones plus **Mantener la actual** / **Keep current**; it cannot be typed. Unattended
   `/quiet` mode is unchanged: `PLATFORM_TIMEZONE=...` is still accepted and validated with
@@ -314,13 +338,23 @@ In the wizard:
 - Every editable text/file field label and the time zone label show an **i** icon whose
   tooltip explains the expected value, in Spanish and English.
 - Entering an `https://` `PUBLIC_URL` or a TLS certificate/key switches an untouched default
-  `HTTP_ADDR` from `127.0.0.1:8080` to `0.0.0.0:443`; a custom bind is never overwritten and
-  the portal firewall rule uses the resulting port. `/quiet` defaults stay unchanged.
+  `HTTP_ADDR` from `127.0.0.1:8080` to `0.0.0.0:443` (except in IIS mode); a custom bind is
+  never overwritten and the portal firewall rule uses the resulting port. `/quiet` defaults
+  stay unchanged.
 - Direct HTTPS installs stage the certificate chain (DER converted to PEM) and private key at
   `<DATA_DIR>\portal-tls.crt` and `<DATA_DIR>\portal-tls.key`; the key gets a restricted ACL
   (current user, Administrators, SYSTEM) and a copy/ACL failure rolls the staged files back
   and fails the install. `install-service` receives those managed paths. Replacing the files
   or updating through the consoles/API renews the served certificate without reinstalling.
+- IIS mode runs its preflight at install start (before stopping services, copying files or
+  changing configuration) and fails with no changes if `appcmd.exe`, W3SVC, URL Rewrite, ARR
+  or the certificate checks fail. Provisioning creates the owned app pool/site (`*:443:<host>`
+  HTTPS binding with SNI and certificate in `LocalMachine\My`), rewrites all paths to the
+  loopback `HTTP_ADDR`, sets ARR `preserveHostHeader=true`/`responseBufferLimit=0`, opens the
+  public HTTPS firewall port, creates `<DATA_DIR>\iis-site`, and records ownership/prior ARR
+  state in `<INSTALL_DIR>\install-state.txt`. The installer does not install IIS/URL Rewrite/
+  ARR or import certificates or private keys; see
+  [Remote deployment](remote-deployment.md#publish-the-portal-through-iis-proxy-mode).
 
 ## Web UI
 
