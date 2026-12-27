@@ -3,6 +3,35 @@
 Cambios que notan quienes usan el producto, versión por versión. Cada versión
 agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
+## [0.1.78] - 2026-12-27
+
+### Antes de actualizar
+
+- Haga una copia de seguridad antes de actualizar.
+- Actualice el instalador y las consolas web y de escritorio juntos; la actualización no
+  requiere migración de la base de datos.
+
+### Novedades
+
+- Los campos de texto y ruta del instalador ahora se editan como un campo de texto
+  normal: cursor con flechas, Inicio/Fin, Ctrl+flechas por palabra, selección con Shift,
+  Ctrl+A, copiar/cortar/pegar, Suprimir/Retroceso, reemplazo de selección y
+  deshacer/rehacer; también se puede colocar el cursor con el mouse y arrastrar para
+  seleccionar.
+
+### Mejoras
+
+- Los campos de texto y ruta del instalador se editan de forma coherente con el teclado
+  y el mouse, también después de usar Examinar.
+
+### Correcciones
+
+- Al pulsar Examinar en el instalador ya no aparece ninguna ventana de PowerShell; solo se
+  muestra el diálogo nativo de archivos de Windows.
+- Al volver del diálogo el foco regresa al instalador y el campo de ruta queda listo para
+  escribir o pegar de inmediato; las rutas pueden editarse aunque se haya usado Examinar
+  antes.
+
 ## [0.1.77] - 2026-12-27
 
 ### Antes de actualizar

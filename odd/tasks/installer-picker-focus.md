@@ -13,3 +13,5 @@
 
 ## Log
 - L1 User report S1; fixes S2; release S3.
+- L2 (T1) completed by worker: hidden PowerShell picker and focus/text editing fixes; tests 158 passed in platform_setup, 445 passed in lib; change committed c0fc461.
+- L3 (T2) notes and version bump v0.1.78 prepared; parent handles sign, suites, commit, push, tag and Release.
