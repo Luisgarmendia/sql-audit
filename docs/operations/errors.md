@@ -565,6 +565,14 @@ redacted ureq error. A real connection failure keeps the unreachable message and
 lines. Audit event list reads (flat, grouped and snapshot events) use a 20 s timeout
 (`AUDIT_READ_TIMEOUT`); other desktop calls keep their existing timeouts.
 
+If the log shows `API {method} {path} -> sin conexión: ... tls connection init failed:
+received corrupt message of type InvalidContentType` while the service is running on
+loopback, the desktop was using `https://127.0.0.1:8080` against the plain-HTTP service
+installed on `http://127.0.0.1:8080` (the v0.1.70 default). Since v0.1.71 the desktop reads
+the effective URL written by the platform installer to `%APPDATA%\SQL Audit Platform\api-base.txt`;
+rerun the platform installer to write that file, or pass `--api http://127.0.0.1:8080` (or
+set `SQLAUDIT_API`) explicitly.
+
 ## Open questions
 
 - Document owner: TBD (owner: SQL Audit Platform maintainers).

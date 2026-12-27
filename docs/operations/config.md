@@ -30,7 +30,8 @@ Precedence differs per program:
   environment (flags win)").
 - `agent-bin`: flags > `SQLAUDIT_*` environment > `agent.conf` > defaults
   (`agent/crates/agent-bin/src/config.rs`, module documentation).
-- desktop console: `--api` flag > `SQLAUDIT_API` environment > built-in default
+- desktop console: `--api` flag > `SQLAUDIT_API` environment > installer config
+  file (`api-base.txt`) > built-in default `https://127.0.0.1:8080`
   (`desktop/src/api.rs:resolve_api_base`).
 
 ## controld
@@ -232,12 +233,18 @@ subcommands `service`, `install`, `uninstall`, `status`
 
 | Setting | Default | Meaning | Read at |
 |---|---|---|---|
-| `--api <url>` / `--api=<url>` | `http://127.0.0.1:8080` (`desktop/src/api.rs:DEFAULT_API_BASE`) | control-plane API base URL; trailing `/` characters are trimmed | `desktop/src/api.rs:resolve_api_base` |
-| `SQLAUDIT_API` | unset | same setting when no `--api` flag is given; blank values are ignored | `desktop/src/api.rs:resolve_api_base` |
+| `--api <url>` / `--api=<url>` | `https://127.0.0.1:8080` (`desktop/src/api.rs:DEFAULT_API_BASE`) | control-plane API base URL; trailing `/` characters are trimmed; wins over the installer file | `desktop/src/api.rs:resolve_api_base` |
+| `SQLAUDIT_API` | unset | same setting when no `--api` flag is given; blank values are ignored; wins over the installer file | `desktop/src/api.rs:resolve_api_base` |
+| installer `api-base.txt` | unset | control-plane API base URL written by the platform installer; read only when it starts with `http://` or `https://` after trimming, otherwise ignored | `desktop/src/api.rs:read_api_base_config` |
+
+The installer config file is `%APPDATA%\SQL Audit Platform\api-base.txt` on Windows and
+`$XDG_CONFIG_HOME/sql-audit/api-base.txt` (falling back to
+`$HOME/.config/sql-audit/api-base.txt`) on Unix (`desktop/src/api.rs:api_base_config_path_for`).
 
 The terminal console `sqlaudit-tui` is configured separately (`--url`,
 `--token-file`, `--insecure`, `SQLAUDIT_URL`, `SQLAUDIT_TOKEN_FILE` and the
-`tui.conf` profile): see [TUI panel](tui-panel.md).
+`tui.conf` profile) and uses the same installer `api-base.txt` as a URL fallback after the
+profile: see [TUI panel](tui-panel.md).
 
 ## Web UI
 

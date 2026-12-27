@@ -125,9 +125,12 @@ What an install does (`desktop/src/bin/platform_setup/core.rs:install`):
 3. Runs `controld.exe install-service --install-dir ... --data-dir ... --http-addr ...
    --grpc-addr ... --agent-binary-dir ... [--advertise-addr ...]`
    (`plan.rs:install_service_args`).
-4. Copies the admin token to `%APPDATA%\SQL Audit Platform\admin.token`, creates the Start
-   Menu shortcut, copies the setup executable into the install directory for uninstall, and
-   registers `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\SqlAuditPlatform`
+4. Writes the effective API base URL derived from `HTTP_ADDR` (`plan.rs:console_url`, e.g.
+   `http://127.0.0.1:8080` for the default plain-HTTP service) to
+   `%APPDATA%\SQL Audit Platform\api-base.txt`, copies the admin token to
+   `%APPDATA%\SQL Audit Platform\admin.token`, creates the Start Menu shortcut, copies the
+   setup executable into the install directory for uninstall, and registers
+   `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\SqlAuditPlatform`
    (`plan.rs:REG_SUBKEY`).
 
 The run log is `%TEMP%\sqlaudit-platform-setup.log`, then copied to
@@ -137,8 +140,10 @@ The run log is `%TEMP%\sqlaudit-platform-setup.log`, then copied to
 **Upgrade** means running the new installer over the installation: it detects the existing
 owned service, stops it, replaces the binaries and recreates and starts the service, leaving
 the data directory in place (`core.rs:prepare_existing_install`, `core.rs:install`). The
-embedded SQLite schema is migrated when `controld` next opens the database
-(`control-plane/internal/store/store.go:Open` runs `migrate`).
+installer also overwrites `%APPDATA%\SQL Audit Platform\api-base.txt` with the effective
+`HTTP_ADDR` of the installation, so a changed custom port or host mapping reaches the
+desktop console and TUI. The embedded SQLite schema is migrated when `controld` next opens
+the database (`control-plane/internal/store/store.go:Open` runs `migrate`).
 
 ### First start after an upgrade: index build
 
@@ -237,12 +242,12 @@ controld service --data-dir <dir> ...
   command line is not this installation (`svc.OwnsWindowsCommand`, `svc.OwnsUnixCommand`).
 
 The platform setup's `/uninstall` goes further: it calls `controld uninstall-service`,
-removes the Start Menu shortcut, `%APPDATA%\SQL Audit Platform\admin.token`, the
-Add/Remove Programs entry and the install directory, and removes the data directory unless
-`/keepdata` is passed (`desktop/src/bin/platform_setup/core.rs:uninstall`). The install
-directory is removed file by file, so a running `sqlaudit-tui.exe` (like any other locked
-executable there) can block it with `[FAIL] cannot remove <path>`: close the TUI panel
-before uninstalling.
+removes the Start Menu shortcut, `%APPDATA%\SQL Audit Platform\admin.token`,
+`%APPDATA%\SQL Audit Platform\api-base.txt`, the Add/Remove Programs entry and the install
+directory, and removes the data directory unless `/keepdata` is passed
+(`desktop/src/bin/platform_setup/core.rs:uninstall`). The install directory is removed file
+by file, so a running `sqlaudit-tui.exe` (like any other locked executable there) can block
+it with `[FAIL] cannot remove <path>`: close the TUI panel before uninstalling.
 
 ### Reset a directory user's MFA enrollment
 
@@ -404,7 +409,7 @@ controld restore-backup <file> --data-dir <dir> --force
 | Command | Removes | `--keep-data` / `/keepdata` keeps |
 |---|---|---|
 | `controld uninstall-service` | service or unit, Windows firewall rule, data directory | data directory (database, CA key, master key, admin token) |
-| platform setup `/uninstall` | the above plus install directory, Start Menu shortcut, `%APPDATA%\SQL Audit Platform\admin.token`, Add/Remove Programs entry | data directory |
+| platform setup `/uninstall` | the above plus install directory, Start Menu shortcut, `%APPDATA%\SQL Audit Platform\admin.token`, `%APPDATA%\SQL Audit Platform\api-base.txt`, Add/Remove Programs entry | data directory |
 | `agent-bin uninstall` | agent service, install directory (binary, `agent.conf`, certificates, logs) | buffer, cursor and `.tmp` files |
 
 ## Verify after a deploy

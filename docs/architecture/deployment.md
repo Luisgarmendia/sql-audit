@@ -116,6 +116,12 @@ user session after the installer finishes ([apply a host update](../operations/r
 `controld install-service` with the resolved paths (`desktop/src/bin/platform_setup/plan.rs`
 `install_service_args`).
 
+During install and upgrade the setup also writes the effective API base URL derived from
+`HTTP_ADDR` (`plan.rs:console_url`, e.g. `http://127.0.0.1:8080` for the default plain-HTTP
+service) to `%APPDATA%\SQL Audit Platform\api-base.txt`, next to the copied `admin.token`.
+The desktop console and the TUI read it when no explicit flag or environment URL is given;
+uninstall removes it.
+
 ## Service lifecycle
 
 - `controld install-service` creates and starts the service: `sc.exe create
@@ -165,7 +171,8 @@ service belongs to this installation, the installer stops and deletes it, copies
 binaries and recreates and starts the service; the data directory contents are left in
 place (the installer only creates the directory and re-applies its ACL)
 (`control-plane/internal/svc/platform_windows.go` `installPlatform`, which checks
-`OwnsWindowsCommand` first). The agent is upgraded the same way from a freshly generated
+`OwnsWindowsCommand` first). The installer also rewrites `api-base.txt` with the effective
+`HTTP_ADDR` of the installation. The agent is upgraded the same way from a freshly generated
 installer, or by replacing the service through `agent-bin install`.
 
 **Binary rollback.** Keep the data, remove the service, reinstall the previous version:
@@ -179,9 +186,10 @@ sqlaudit-platform-setup-<previous>.exe
 > rollback command of its own, it only uninstalls and installs.
 
 `/uninstall /keepdata` calls `controld uninstall-service --data-dir <dir> --keep-data`
-(`desktop/src/bin/platform_setup/plan.rs` `uninstall_service_args`). Without `/keepdata` the
-uninstall removes the data directory, including the database, CA key, master key and admin
-token (`control-plane/internal/svc/commands.go` `uninstallServiceWith`).
+(`desktop/src/bin/platform_setup/plan.rs` `uninstall_service_args`). The setup also removes
+`%APPDATA%\SQL Audit Platform\api-base.txt` along with the copied `admin.token`. Without
+`/keepdata` the uninstall removes the data directory, including the database, CA key, master
+key and admin token (`control-plane/internal/svc/commands.go` `uninstallServiceWith`).
 
 **Data rollback.** Take an encrypted backup before upgrading (`POST /api/backup`, which returns
 `sqlaudit-backup-<UTC yyyyMMdd-HHmmss>.sqlbackup`), then restore it with:

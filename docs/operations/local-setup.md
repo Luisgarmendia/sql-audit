@@ -192,12 +192,19 @@ cargo run -- --api http://127.0.0.1:9000
 The crate declares three binaries (`desktop/Cargo.toml`): `sql-audit-desktop`,
 `sqlaudit-agent-setup` and `sqlaudit-platform-setup`; `sql-audit-desktop` is the console.
 
+The Windows platform installer registers a plain-HTTP service on `127.0.0.1:8080` by
+default (`HTTP_ADDR`, see [deploy-and-rollback.md](deploy-and-rollback.md)) and writes the
+effective URL to `%APPDATA%\SQL Audit Platform\api-base.txt`. The desktop console reads
+that file when no `--api` flag or `SQLAUDIT_API` environment value is given, so an
+installed console reaches the installed service without extra flags.
+
 Settings (`desktop/src/api.rs`):
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `--api <url>` / `--api=<url>` | `http://127.0.0.1:8080` (`DEFAULT_API_BASE`) | API base URL, trailing `/` trimmed (`resolve_api_base`) |
-| `SQLAUDIT_API` | unset | same setting when no `--api` is given |
+| `--api <url>` / `--api=<url>` | `https://127.0.0.1:8080` (`DEFAULT_API_BASE`), or the installer `api-base.txt` when present | API base URL, trailing `/` trimmed (`resolve_api_base`) |
+| `SQLAUDIT_API` | unset | same setting when no `--api` is given; wins over the installer file |
+| installer `api-base.txt` | `%APPDATA%\SQL Audit Platform\api-base.txt` on Windows; `$XDG_CONFIG_HOME/sql-audit/api-base.txt` (fallback `$HOME/.config/sql-audit/api-base.txt`) on Unix | API base URL written by the platform installer; missing, empty, unreadable or non-`http(s)://` values are ignored |
 | `--token`, `SQLAUDIT_TOKEN`, `--token-file`, `SQLAUDIT_TOKEN_FILE` | `controld-data/admin.token`, then platform install paths | admin bearer token (`resolve_token`) |
 | `--ca-cert`, `SQLAUDIT_CA_CERT` | unset | extra CA bundle for an HTTPS API whose certificate is not system-trusted (`resolve_ca_cert`) |
 

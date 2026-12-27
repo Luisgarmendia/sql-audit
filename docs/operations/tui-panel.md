@@ -61,10 +61,15 @@ It needs an interactive terminal (80x24 minimum). `NO_COLOR` disables colors.
 | `--incident <id>` | — | open the audit log on that incident |
 | `--lang <es\|en>` | `SQLAUDIT_LANG` | interface language: `es` (default) or `en`; invalid values fall back to `es` |
 
-Precedence: flags, then environment, then the saved profile. The language uses
-the same precedence (`--lang` > `SQLAUDIT_LANG` > `lang` in the profile > `es`).
-Without enough settings (or when the login fails) the connection screen appears:
-URL, token (hidden), a save-profile option and "Probar", which shows the
+Precedence: flags, then environment, then the saved profile, then the installer
+API base file, then blank. The language uses the same precedence (`--lang` >
+`SQLAUDIT_LANG` > `lang` in the profile > `es`). The installer file is
+`%APPDATA%\SQL Audit Platform\api-base.txt` on Windows and
+`$XDG_CONFIG_HOME/sql-audit/api-base.txt` (falling back to
+`$HOME/.config/sql-audit/api-base.txt`) on Unix; when `--url`, `SQLAUDIT_URL` and the
+profile have no URL, a valid `http://` or `https://` value from that file prefills the
+connection URL. Without enough settings (or when the login fails) the connection screen
+appears: URL, token (hidden), a save-profile option and "Probar", which shows the
 control-plane version and the login result in plain language.
 
 The token is never shown or logged: the connection screen masks it and the
