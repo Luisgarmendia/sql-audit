@@ -15,3 +15,5 @@
 
 ## Log
 - L1 Symptom S1 and user correction S2; contract S3-S6; WIP patch for an earlier scheme-fallback experiment preserved outside the repo at `/tmp/api_scheme_fallback_wip.patch` and reverted before this work.
+
+- L2 v0.1.71 published: commits 7b6649b (installer api-base.txt), ec51cc4 (desktop/TUI resolver), da14189/dc9bd1a/1eb4b65 (notes/bump/docs), ed94d5a (ES i18n + test locale); CI green on ed94d5a; tag v0.1.71; Release success 16m09s; gh release v0.1.71 9 assets verified.
