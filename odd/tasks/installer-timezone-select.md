@@ -13,3 +13,5 @@
 ## Log
 - L1 User request S1; scope S2-S4.
 - L2 Addendum (same release v0.1.75): file fields in the wizard (TLS cert, TLS key, client CA, server CA) must be selectable via a Browse/Examinar button (native Windows file picker, filters for PEM/CRT/CER/KEY; typed/pasted path still allowed; non-Windows fallback clear message); all text/file fields show an info icon (i) with description of what belongs there (tooltip and/or clickable hint, ES/EN); HTTPS default port becomes 443 (not 8443): wizard default/auto HTTPS bind `0.0.0.0:443`, PUBLIC_URL examples `https://host` (port 443 implicit), firewall opens 443; custom ports remain allowed when explicitly entered; docs/examples updated from :8443 to 443.
+
+- L3 v0.1.75 published: commit 2e6f9b8 (timezone select, browse, info, 443) + notes/bump/docs cb7baa1/1124459/d96aa5b; CI green on d96aa5b; tag v0.1.75; Release success 16m11s; gh release v0.1.75 9 assets verified.
