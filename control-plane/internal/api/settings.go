@@ -39,7 +39,7 @@ const errSMTPUnavailable = "smtp settings unavailable; restart controld after fi
 
 // smtpTargetCheck resolves and vets the configured SMTP host. Package tests
 // replace it through a test-only helper to keep loopback fixtures working.
-var smtpTargetCheck = netguard.ValidateHost
+var smtpTargetCheck = netguard.ValidateHostForService
 
 type smtpPutRequest struct {
 	Host     *string `json:"host"`

@@ -45,7 +45,7 @@ func ValidateURL(raw string, startTLS bool) error {
 	default:
 		return errors.New("url must be ldaps://host[:port] or ldap://host[:port] with start_tls")
 	}
-	return netguard.ValidateStaticHost(u.Hostname())
+	return netguard.ValidateStaticHostForService(u.Hostname())
 }
 
 // LDAP is the real Directory, speaking LDAP over LDAPS or StartTLS only.
@@ -75,7 +75,7 @@ func dial(cfg Config) (*ldap.Conn, error) {
 	if err != nil {
 		return nil, &DirectoryError{Code: CodeTLS, Err: err}
 	}
-	opts := []ldap.DialOpt{ldap.DialWithDialer(netguard.NewDialer(ldapTimeout))}
+	opts := []ldap.DialOpt{ldap.DialWithDialer(netguard.NewDialerForService(ldapTimeout))}
 	if strings.EqualFold(u.Scheme, "ldaps") {
 		opts = append(opts, ldap.DialWithTLSConfig(tc))
 	}

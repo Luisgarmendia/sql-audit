@@ -268,12 +268,28 @@ func TestSMTPSettingsClearDisablesEmailRules(t *testing.T) {
 	}
 }
 
-func TestSMTPSettingsRejectInternalTargets(t *testing.T) {
+func TestSMTPSettingsTargetPolicy(t *testing.T) {
 	for _, host := range []string{
-		"127.0.0.1", "10.0.0.5", "172.16.0.5", "192.168.1.5", "169.254.169.254",
-		"224.0.0.1", "0.0.0.0", "::1", "fc00::1", "fe80::1", "localhost",
+		"127.0.0.1", "10.0.0.5", "172.16.0.5", "192.168.1.5", "::1", "fc00::1", "localhost",
 	} {
-		t.Run(host, func(t *testing.T) {
+		t.Run("accept "+host, func(t *testing.T) {
+			sh := newSMTPHarnessGuarded(t)
+			body := fmt.Sprintf(`{"host":"%s","port":587,"from":"f@x.com","tls":"none"}`, host)
+			code, got := putSMTP(sh.h, body)
+			if code != http.StatusOK {
+				t.Fatalf("PUT = %d %s, want 200", code, got)
+			}
+			stored, ok, err := sh.st.LoadSMTP(context.Background(), smtpTestKey)
+			if err != nil || !ok || stored.Host != host {
+				t.Fatalf("stored = %+v ok=%v err=%v", stored, ok, err)
+			}
+			if live := sh.live.Get(); live.Host != host {
+				t.Fatalf("live = %+v, want host %s", live, host)
+			}
+		})
+	}
+	for _, host := range []string{"169.254.169.254", "224.0.0.1", "0.0.0.0", "fe80::1", "ff02::1", "::"} {
+		t.Run("reject "+host, func(t *testing.T) {
 			sh := newSMTPHarnessGuarded(t)
 			body := fmt.Sprintf(`{"host":"%s","port":587,"from":"f@x.com","tls":"none"}`, host)
 			code, got := putSMTP(sh.h, body)
@@ -290,17 +306,31 @@ func TestSMTPSettingsRejectInternalTargets(t *testing.T) {
 	}
 }
 
-func TestSMTPTestEndpointRejectsInternalHost(t *testing.T) {
-	t.Cleanup(api.SetSMTPTargetCheckForTest(nil))
-	f := startFakeSMTP(t, false)
-	st := mustStore(t)
-	live := rules.NewSMTPSettings(rules.SMTPConfig{Host: f.host, Port: f.port, From: "f@x.com", TLS: "none"})
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	h := withToken(api.NewHandler(st, log, testAdminToken, api.WithSMTPSettings(live, smtpTestKey)))
-	w := alarmReq(h, "POST", "/api/settings/smtp/test", `{"to":"ops@x.com"}`)
-	if w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"SMTP host is not an allowed outbound target"}` {
-		t.Fatalf("test = %d %s, want 400 not allowed", w.Code, w.Body)
-	}
+func TestSMTPTestEndpointServiceTargetPolicy(t *testing.T) {
+	t.Run("loopback accepted", func(t *testing.T) {
+		t.Cleanup(api.SetSMTPTargetCheckForTest(nil))
+		f := startFakeSMTP(t, false)
+		st := mustStore(t)
+		live := rules.NewSMTPSettings(rules.SMTPConfig{Host: f.host, Port: f.port, From: "f@x.com", TLS: "none"})
+		log := slog.New(slog.NewTextHandler(io.Discard, nil))
+		h := withToken(api.NewHandler(st, log, testAdminToken, api.WithSMTPSettings(live, smtpTestKey)))
+		w := alarmReq(h, "POST", "/api/settings/smtp/test", `{"to":"ops@x.com"}`)
+		if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"ok":true}` {
+			t.Fatalf("test = %d %s, want 200 ok", w.Code, w.Body)
+		}
+		f.wait(t)
+	})
+	t.Run("link-local rejected", func(t *testing.T) {
+		t.Cleanup(api.SetSMTPTargetCheckForTest(nil))
+		st := mustStore(t)
+		live := rules.NewSMTPSettings(rules.SMTPConfig{Host: "169.254.169.254", Port: 587, From: "f@x.com", TLS: "none"})
+		log := slog.New(slog.NewTextHandler(io.Discard, nil))
+		h := withToken(api.NewHandler(st, log, testAdminToken, api.WithSMTPSettings(live, smtpTestKey)))
+		w := alarmReq(h, "POST", "/api/settings/smtp/test", `{"to":"ops@x.com"}`)
+		if w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"SMTP host is not an allowed outbound target"}` {
+			t.Fatalf("test = %d %s, want 400 not allowed", w.Code, w.Body)
+		}
+	})
 }
 
 func TestSMTPTestEndpoint(t *testing.T) {

@@ -22,7 +22,7 @@ func init() {
 func SetLDAPTargetCheckForTest(check func(context.Context, string) error) (restore func()) {
 	old := ldapTargetCheck
 	if check == nil {
-		check = netguard.ValidateHost
+		check = netguard.ValidateHostForService
 	}
 	ldapTargetCheck = check
 	return func() { ldapTargetCheck = old }
@@ -31,7 +31,7 @@ func SetLDAPTargetCheckForTest(check func(context.Context, string) error) (resto
 func SetSMTPTargetCheckForTest(check func(context.Context, string) error) (restore func()) {
 	old := smtpTargetCheck
 	if check == nil {
-		check = netguard.ValidateHost
+		check = netguard.ValidateHostForService
 	}
 	smtpTargetCheck = check
 	return func() { smtpTargetCheck = old }

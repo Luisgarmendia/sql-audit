@@ -835,13 +835,16 @@ func sendMail(ctx context.Context, cfg SMTPConfig, recipients []string, build fu
 	ctx, cancel := boundedContext(ctx, smtpTimeout)
 	defer cancel()
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	if err := netguard.ValidateStaticHostForService(host); err != nil {
+		return smtpFail("connection failed", fmt.Errorf("dial smtp %s: %w", addr, err))
+	}
 	tlsCfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 	var conn net.Conn
 	if tlsMode == "tls" {
-		dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: smtpTimeout}, Config: tlsCfg}
+		dialer := &tls.Dialer{NetDialer: netguard.NewDialerForService(smtpTimeout), Config: tlsCfg}
 		conn, err = dialer.DialContext(ctx, "tcp", addr)
 	} else {
-		var dialer net.Dialer
+		dialer := netguard.NewDialerForService(smtpTimeout)
 		conn, err = dialer.DialContext(ctx, "tcp", addr)
 	}
 	if err != nil {

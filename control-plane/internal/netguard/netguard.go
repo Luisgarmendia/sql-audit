@@ -1,6 +1,13 @@
-// Package netguard vets administrator-configured outbound targets so the
-// control plane cannot be used to reach loopback, private, link-local,
-// multicast or unspecified addresses.
+// Package netguard vets administrator-configured outbound targets.
+//
+// The strict helpers (Blocked, ValidateStaticHost, ValidateHost, ValidateURL,
+// NewClient and NewDialer) keep public notification channels (webhooks, Slack
+// and Teams) from reaching loopback, private RFC1918/ULA, link-local,
+// multicast or unspecified addresses. The *ForService helpers allow loopback
+// and private RFC1918/ULA targets for administrator-configured internal
+// services (LDAP/AD directories and SMTP relays) while still rejecting nil,
+// unspecified, link-local (169.254.0.0/16, fe80::/10 and metadata) and
+// multicast addresses.
 package netguard
 
 import (
@@ -34,6 +41,21 @@ func Blocked(ip net.IP) bool {
 	}
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
 		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified()
+}
+
+// BlockedForService reports whether ip is forbidden as the target of an
+// administrator-configured internal service such as LDAP/AD or SMTP. Loopback
+// and private RFC1918/ULA addresses are allowed; nil, unspecified, link-local
+// unicast/multicast and multicast addresses are blocked.
+func BlockedForService(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	return ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsMulticast() || ip.IsUnspecified()
 }
 
 func normalizeHost(host string) string {
@@ -77,6 +99,49 @@ func ValidateStaticHost(host string) error {
 	return err
 }
 
+func localhostName(host string) bool {
+	return host == "localhost" || strings.HasSuffix(host, ".localhost")
+}
+
+func staticHostForService(host string) (string, net.IP, error) {
+	h := normalizeHost(host)
+	if h == "" {
+		return "", nil, errors.New("target host is empty")
+	}
+	if ip := parseIP(h); ip != nil {
+		if BlockedForService(ip) {
+			return "", nil, fmt.Errorf("%w: %s", ErrForbiddenAddress, h)
+		}
+		return h, ip, nil
+	}
+	return h, nil, nil
+}
+
+// ValidateStaticHostForService is the save-time check for administrator-
+// configured internal services (LDAP/AD and SMTP). It allows loopback and
+// private RFC1918/ULA literals (and localhost names) without DNS I/O while
+// refusing link-local, multicast and unspecified addresses.
+func ValidateStaticHostForService(host string) error {
+	_, _, err := staticHostForService(host)
+	return err
+}
+
+func resolveAndCheck(ctx context.Context, host string, blocked func(net.IP) bool) error {
+	addrs, err := lookupIPAddr(ctx, host)
+	if err != nil {
+		return fmt.Errorf("resolve %s: %w", host, err)
+	}
+	if len(addrs) == 0 {
+		return fmt.Errorf("resolve %s: no addresses", host)
+	}
+	for _, a := range addrs {
+		if blocked(a.IP) {
+			return fmt.Errorf("%w: %s resolves to %s", ErrForbiddenAddress, host, a.IP)
+		}
+	}
+	return nil
+}
+
 // ValidateHost rejects host when it is (or resolves to) a blocked address.
 // Hostnames must resolve; resolution failures are refused.
 func ValidateHost(ctx context.Context, host string) error {
@@ -84,19 +149,22 @@ func ValidateHost(ctx context.Context, host string) error {
 	if err != nil || ip != nil {
 		return err
 	}
-	addrs, err := lookupIPAddr(ctx, h)
-	if err != nil {
-		return fmt.Errorf("resolve %s: %w", h, err)
+	return resolveAndCheck(ctx, h, Blocked)
+}
+
+// ValidateHostForService resolves an internal service host (LDAP/AD or SMTP)
+// and rejects it only when it is or resolves to a link-local, multicast or
+// unspecified address. Loopback and private RFC1918/ULA addresses are allowed;
+// resolution failures are refused.
+func ValidateHostForService(ctx context.Context, host string) error {
+	h, ip, err := staticHostForService(host)
+	if err != nil || ip != nil {
+		return err
 	}
-	if len(addrs) == 0 {
-		return fmt.Errorf("resolve %s: no addresses", h)
+	if localhostName(h) {
+		return nil
 	}
-	for _, a := range addrs {
-		if Blocked(a.IP) {
-			return fmt.Errorf("%w: %s resolves to %s", ErrForbiddenAddress, h, a.IP)
-		}
-	}
-	return nil
+	return resolveAndCheck(ctx, h, BlockedForService)
 }
 
 func validateURL(u *url.URL) error {
@@ -142,24 +210,42 @@ func NewClient(timeout time.Duration) *http.Client {
 	return &http.Client{Timeout: timeout, Transport: tr, CheckRedirect: CheckRedirect}
 }
 
-// control rejects a connection attempt whose resolved peer address is blocked.
-// It runs after DNS resolution and before the socket connects.
-func control(_, address string, _ syscall.RawConn) error {
+func controlWith(address string, blocked func(net.IP) bool) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return fmt.Errorf("%w: %s", ErrForbiddenAddress, address)
 	}
 	ip := parseIP(host)
-	if ip == nil || Blocked(ip) {
+	if ip == nil || blocked(ip) {
 		return fmt.Errorf("%w: %s", ErrForbiddenAddress, host)
 	}
 	return nil
+}
+
+// control rejects a connection attempt whose resolved peer address is blocked.
+// It runs after DNS resolution and before the socket connects.
+func control(_, address string, _ syscall.RawConn) error {
+	return controlWith(address, Blocked)
+}
+
+func controlForService(_, address string, _ syscall.RawConn) error {
+	return controlWith(address, BlockedForService)
 }
 
 // NewDialer returns a dialer that refuses blocked peer addresses after DNS
 // resolution.
 func NewDialer(timeout time.Duration) *net.Dialer {
 	return &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second, Control: control}
+}
+
+// NewDialerForService returns a dialer for administrator-configured internal
+// services (LDAP/AD and SMTP). It allows loopback and private RFC1918/ULA peer
+// addresses after DNS resolution while refusing link-local, multicast and
+// unspecified peers. Callers must still validate literal wildcard hosts through
+// the *ForService validators because some platforms normalize a dial to 0.0.0.0
+// or :: into loopback before the control hook runs.
+func NewDialerForService(timeout time.Duration) *net.Dialer {
+	return &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second, Control: controlForService}
 }
 
 // DialContext dials through a guarded dialer.

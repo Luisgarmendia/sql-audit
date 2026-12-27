@@ -27,7 +27,7 @@ const (
 
 // ldapTargetCheck resolves and vets the saved LDAP host. Package tests replace
 // it through a test-only helper to keep fake directory fixtures working.
-var ldapTargetCheck = netguard.ValidateHost
+var ldapTargetCheck = netguard.ValidateHostForService
 
 // LDAPStore is the directory settings persistence the API needs.
 type LDAPStore interface {

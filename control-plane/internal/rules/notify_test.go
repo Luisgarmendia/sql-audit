@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sqlaudit/control-plane/internal/netguard"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -39,6 +40,21 @@ func TestSendTestEmailConnectionFailureCategory(t *testing.T) {
 	var sf *SMTPFailure
 	if !errors.As(err, &sf) || sf.Category != "connection failed" {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSendTestEmailServiceGuardRejectsBlockedTargets(t *testing.T) {
+	for _, host := range []string{"169.254.169.254", "fe80::1", "224.0.0.1", "0.0.0.0", "::"} {
+		t.Run(host, func(t *testing.T) {
+			err := SendTestEmail(context.Background(), SMTPConfig{Host: host, Port: 587, From: "f@x.com", TLS: "none"}, "a@x.com")
+			if !errors.Is(err, netguard.ErrForbiddenAddress) {
+				t.Fatalf("err = %v, want ErrForbiddenAddress", err)
+			}
+			var sf *SMTPFailure
+			if !errors.As(err, &sf) || sf.Category != "connection failed" {
+				t.Fatalf("err = %v, want connection failed SMTPFailure", err)
+			}
+		})
 	}
 }
 

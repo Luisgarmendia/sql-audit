@@ -595,21 +595,57 @@ func TestLDAPSettingsPasswordRequiredWhenEndpointChanges(t *testing.T) {
 	}
 }
 
-func TestLDAPSettingsRejectInternalURL(t *testing.T) {
+func TestLDAPSettingsTargetPolicy(t *testing.T) {
 	t.Cleanup(api.SetLDAPTargetCheckForTest(nil))
 	for _, raw := range []string{
-		"ldaps://127.0.0.1:636", "ldaps://10.0.0.5:636", "ldaps://169.254.169.254:636",
-		"ldaps://0.0.0.0:636", "ldaps://[::1]:636", "ldaps://localhost:636",
+		"ldaps://127.0.0.1:636", "ldaps://10.0.0.5:636", "ldaps://172.16.0.1:636",
+		"ldaps://192.168.1.5:636", "ldaps://[::1]:636", "ldaps://[fc00::1]:636",
+		"ldaps://localhost:636",
 	} {
-		e := newLoginEnv(t)
-		body := fmt.Sprintf(`{"enabled":true,"url":"%s","base_dn":"dc=test","admin_group_dn":"cn=a"}`, raw)
-		w := e.admin("PUT", "/api/settings/ldap", body)
-		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "not allowed") {
-			t.Errorf("%s: %d %s, want 400 not allowed", raw, w.Code, w.Body)
-		}
-		if got := e.admin("GET", "/api/settings/ldap", "").Body.String(); !strings.Contains(got, `"enabled":false`) || !strings.Contains(got, `"url":"ldaps://dc.example.com:636"`) {
-			t.Errorf("%s: rejected URL changed settings: %s", raw, got)
-		}
+		t.Run("accept "+raw, func(t *testing.T) {
+			e := newLoginEnv(t)
+			body := fmt.Sprintf(`{"enabled":true,"url":"%s","base_dn":"dc=test","admin_group_dn":"cn=a"}`, raw)
+			w := e.admin("PUT", "/api/settings/ldap", body)
+			if w.Code != http.StatusOK {
+				t.Fatalf("PUT = %d %s, want 200", w.Code, w.Body)
+			}
+			got := e.admin("GET", "/api/settings/ldap", "").Body.String()
+			if !strings.Contains(got, fmt.Sprintf(`"url":"%s"`, raw)) || !strings.Contains(got, `"enabled":true`) {
+				t.Fatalf("settings = %s", got)
+			}
+		})
+	}
+	for _, raw := range []string{
+		"ldaps://169.254.169.254:636", "ldaps://[fe80::1]:636", "ldaps://224.0.0.1:636",
+		"ldaps://[ff02::1]:636", "ldaps://0.0.0.0:636", "ldaps://[::]:636",
+	} {
+		t.Run("reject "+raw, func(t *testing.T) {
+			e := newLoginEnv(t)
+			body := fmt.Sprintf(`{"enabled":true,"url":"%s","base_dn":"dc=test","admin_group_dn":"cn=a"}`, raw)
+			w := e.admin("PUT", "/api/settings/ldap", body)
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "not allowed") {
+				t.Errorf("%s: %d %s, want 400 not allowed", raw, w.Code, w.Body)
+			}
+			if got := e.admin("GET", "/api/settings/ldap", "").Body.String(); !strings.Contains(got, `"enabled":false`) || !strings.Contains(got, `"url":"ldaps://dc.example.com:636"`) {
+				t.Errorf("%s: rejected URL changed settings: %s", raw, got)
+			}
+		})
+	}
+}
+
+func TestLDAPLoginWithPrivateDirectoryAddress(t *testing.T) {
+	t.Cleanup(api.SetLDAPTargetCheckForTest(nil))
+	e := newLoginEnv(t)
+	const body = `{"enabled":true,"url":"ldaps://172.16.0.1:636","bind_dn":"cn=svc,dc=test","bind_password":"svc-secret","base_dn":"dc=test","admin_group_dn":"cn=admins,dc=test","session_hours":2}`
+	if w := e.admin("PUT", "/api/settings/ldap", body); w.Code != http.StatusOK {
+		t.Fatalf("save private directory: %d %s", w.Code, w.Body)
+	}
+	out := e.login(t, "alice", "pw-alice")
+	if out.User.Username != "alice" || out.User.Role != auth.RoleAdmin {
+		t.Fatalf("login = %+v", out)
+	}
+	if cfg := e.dir.cfgs[len(e.dir.cfgs)-1]; cfg.URL != "ldaps://172.16.0.1:636" {
+		t.Fatalf("directory got cfg %+v", cfg)
 	}
 }
 
