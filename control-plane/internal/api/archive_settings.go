@@ -102,6 +102,7 @@ func (s *server) putArchiveSettings(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "save archive settings failed", err)
 		return
 	}
+	s.publishSettings("archive")
 	s.log.Info("archive settings updated", "enabled", cfg.Enabled, "destination", cfg.Destination)
 	writeJSON(w, http.StatusOK, archiveSettingsResponse{Enabled: cfg.Enabled, Destination: cfg.Destination})
 }

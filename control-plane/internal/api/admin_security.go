@@ -145,6 +145,7 @@ func (s *server) createAPIToken(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "create api token failed", err)
 		return
 	}
+	s.publishSecurity("token", "created")
 	noStore(w)
 	writeJSON(w, http.StatusCreated, apiTokenSecretResponse{Token: toAPITokenResponse(tok), Secret: secret})
 }
@@ -192,6 +193,7 @@ func (s *server) rotateAPIToken(w http.ResponseWriter, r *http.Request, id strin
 		s.internalError(w, "rotate api token failed", err)
 		return
 	}
+	s.publishSecurity("token", "updated")
 	noStore(w)
 	writeJSON(w, http.StatusOK, apiTokenSecretResponse{Token: toAPITokenResponse(tok), Secret: secret})
 }
@@ -206,6 +208,7 @@ func (s *server) revokeAPIToken(w http.ResponseWriter, r *http.Request, id strin
 		s.internalError(w, "revoke api token failed", err)
 		return
 	}
+	s.publishSecurity("token", "revoked")
 	writeJSON(w, http.StatusOK, apiTokenEnvelope{Token: toAPITokenResponse(tok)})
 }
 
@@ -277,6 +280,7 @@ func (s *server) handleSessionSub(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "session not found")
 		return
 	}
+	s.publishSecurity("session", "revoked")
 	writeJSON(w, http.StatusOK, map[string]bool{"revoked": true})
 }
 

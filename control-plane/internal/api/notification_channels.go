@@ -165,6 +165,7 @@ func (s *server) handleNotificationChannels(w http.ResponseWriter, r *http.Reque
 			s.channelErr(w, err, "create notification channel failed", "")
 			return
 		}
+		s.publishSettings("channels")
 		s.log.Info("notification channel created", "channel_id", created.ID, "type", created.Type)
 		writeJSON(w, http.StatusCreated, toChannelResponse(created))
 	default:
@@ -206,6 +207,7 @@ func (s *server) handleNotificationChannelByID(w http.ResponseWriter, r *http.Re
 			s.channelErr(w, err, "update notification channel failed", id)
 			return
 		}
+		s.publishSettings("channels")
 		s.log.Info("notification channel updated", "channel_id", id)
 		writeJSON(w, http.StatusOK, toChannelResponse(updated))
 	case http.MethodPatch:
@@ -224,6 +226,7 @@ func (s *server) handleNotificationChannelByID(w http.ResponseWriter, r *http.Re
 			s.channelErr(w, err, "update notification channel failed", id)
 			return
 		}
+		s.publishSettings("channels")
 		s.log.Info("notification channel enabled changed", "channel_id", id, "enabled", *req.Enabled)
 		writeJSON(w, http.StatusOK, toChannelResponse(updated))
 	case http.MethodDelete:
@@ -231,6 +234,7 @@ func (s *server) handleNotificationChannelByID(w http.ResponseWriter, r *http.Re
 			s.channelErr(w, err, "delete notification channel failed", id)
 			return
 		}
+		s.publishSettings("channels")
 		s.log.Info("notification channel deleted", "channel_id", id)
 		w.WriteHeader(http.StatusNoContent)
 	default:

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sqlaudit/control-plane/internal/archive"
 	"github.com/sqlaudit/control-plane/internal/store"
+	"github.com/sqlaudit/control-plane/internal/stream"
 	"github.com/sqlaudit/control-plane/internal/version"
 )
 
@@ -19,6 +20,8 @@ type archiver struct {
 	Version   string
 	// AfterWrite is a failure-injection seam for tests; see archive.DayParams.
 	AfterWrite func(gzTmpPath string) error
+	// Hub receives archive.updated events; nil disables publishing.
+	Hub *stream.Hub
 }
 
 func (a *archiver) version() string {
@@ -233,5 +236,8 @@ func (a *archiver) deleteExported(ctx context.Context, st *store.Store, d store.
 		return fmt.Errorf("remove archived %s: %w", unitName(d.Day, seq), err)
 	}
 	log.Info("archive: archived day and removed its events", "day", d.Day, "segment", seq, "rows", d.Rows, "deleted", deleted, "path", d.Path)
+	if a.Hub != nil {
+		a.Hub.Publish("archive.updated", map[string]any{"date": d.Day})
+	}
 	return nil
 }

@@ -59,6 +59,7 @@ func (s *server) handleTimezone(w http.ResponseWriter, r *http.Request) {
 			s.internalError(w, "save platform time zone failed", err)
 			return
 		}
+		s.publishSettings("timezone")
 		s.log.Info("platform time zone updated", "timezone", zone)
 		writeJSON(w, http.StatusOK, s.timezoneView(loc, zone))
 	default:

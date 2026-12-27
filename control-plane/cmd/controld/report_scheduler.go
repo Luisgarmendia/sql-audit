@@ -18,6 +18,7 @@ import (
 	"github.com/sqlaudit/control-plane/internal/reports"
 	"github.com/sqlaudit/control-plane/internal/rules"
 	"github.com/sqlaudit/control-plane/internal/store"
+	"github.com/sqlaudit/control-plane/internal/stream"
 )
 
 const (
@@ -37,6 +38,8 @@ type reportScheduler struct {
 	Lang i18n.Lang
 	// Build renders one report export. Nil uses the API's report builders.
 	Build func(ctx context.Context, st *store.Store, log *slog.Logger, now func() time.Time, kind, format string, q url.Values) ([]byte, string, error)
+	// Hub receives report.generated events; nil disables publishing.
+	Hub *stream.Hub
 }
 
 func (s *reportScheduler) logger() *slog.Logger {
@@ -232,6 +235,9 @@ func (s *reportScheduler) runSchedule(ctx context.Context, sc store.ReportSchedu
 	}
 	if err := s.Store.UpdateReportScheduleRun(ctx, sc.ID, now, "ok", path); err != nil {
 		return fmt.Errorf("report schedule %s: %w", sc.ID, err)
+	}
+	if s.Hub != nil {
+		s.Hub.Publish("report.generated", map[string]any{"schedule_id": sc.ID, "format": sc.Format})
 	}
 	return nil
 }

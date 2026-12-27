@@ -243,6 +243,10 @@ func (s *server) handleAgentOrders(w http.ResponseWriter, r *http.Request, id st
 	case err != nil:
 		s.internalError(w, "create agent order failed", err, "agent_id", id)
 	default:
+		s.publish("agent.status", map[string]any{
+			"agent_id": id, "instance_id": a.InstanceID, "status": "online",
+			"order_state": "requested", "order_id": o.ID,
+		})
 		s.log.Info("agent order requested", "agent_id", id, "action", o.Action, "order_id", o.ID, "requested_by", o.RequestedBy)
 		writeJSON(w, http.StatusAccepted, toOrderResponse(o, now))
 	}

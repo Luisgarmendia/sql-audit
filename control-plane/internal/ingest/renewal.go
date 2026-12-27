@@ -74,6 +74,7 @@ func (s *Server) RenewCertificate(ctx context.Context, req *pb.RenewCertificateR
 		s.log.Error("parse renewed certificate failed", "agent_id", identity, "error", err)
 		return nil, status.Error(codes.Internal, "certificate renewal failed")
 	}
+	s.publishAgentStatus(identity, identity, store.AgentStatusOnline, true, map[string]any{"reason": "cert_renewed"})
 	s.log.Info("client certificate renewed", "agent_id", identity, "serial", serial, "not_after_unix", notAfter)
 	return &pb.RenewCertificateResponse{
 		CertificatePem: certPEM,

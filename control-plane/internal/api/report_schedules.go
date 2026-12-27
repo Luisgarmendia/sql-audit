@@ -184,6 +184,7 @@ func (s *server) handleReportSchedules(w http.ResponseWriter, r *http.Request) {
 			s.reportScheduleErr(w, err, "create report schedule failed", "")
 			return
 		}
+		s.publishSettings("report")
 		s.log.Info("report schedule created", "schedule_id", created.ID)
 		writeJSON(w, http.StatusCreated, toReportScheduleResponse(created))
 	default:
@@ -221,6 +222,7 @@ func (s *server) handleReportScheduleByID(w http.ResponseWriter, r *http.Request
 			s.reportScheduleErr(w, err, "delete report schedule failed", id)
 			return
 		}
+		s.publishSettings("report")
 		s.log.Info("report schedule deleted", "schedule_id", id)
 		w.WriteHeader(http.StatusNoContent)
 	default:
@@ -299,6 +301,7 @@ func (s *server) updateReportSchedule(w http.ResponseWriter, r *http.Request, id
 		s.reportScheduleErr(w, err, "update report schedule failed", id)
 		return
 	}
+	s.publishSettings("report")
 	s.log.Info("report schedule updated", "schedule_id", id)
 	writeJSON(w, http.StatusOK, toReportScheduleResponse(updated))
 }

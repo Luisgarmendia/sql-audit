@@ -224,10 +224,18 @@ func (s *server) handleIntegritySeal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(req.InstanceID)
+	sealFailed := func(instanceID string, cause error) {
+		data := map[string]any{"error": cause.Error()}
+		if instanceID != "" {
+			data["instance_id"] = instanceID
+		}
+		s.publish("integrity.seal_failed", data)
+	}
 	created := 0
 	if id != "" {
 		n, err := integrity.SealRange(r.Context(), s.store, id, from, to, now, 0)
 		if err != nil {
+			sealFailed(id, err)
 			s.internalError(w, "seal integrity hours failed", err, "instance_id", id)
 			return
 		}
@@ -235,17 +243,26 @@ func (s *server) handleIntegritySeal(w http.ResponseWriter, r *http.Request) {
 	} else {
 		ids, err := s.store.ListIntegrityInstances(r.Context())
 		if err != nil {
+			sealFailed("", err)
 			s.internalError(w, "list instances with events failed", err)
 			return
 		}
 		for _, inst := range ids {
 			n, err := integrity.SealRange(r.Context(), s.store, inst, from, to, now, 0)
 			if err != nil {
+				sealFailed(inst, err)
 				s.internalError(w, "seal integrity hours failed", err, "instance_id", inst)
 				return
 			}
 			created += n
 		}
+	}
+	if created > 0 {
+		data := map[string]any{"count": created}
+		if id != "" {
+			data["instance_id"] = id
+		}
+		s.publish("integrity.seal_created", data)
 	}
 	writeJSON(w, http.StatusOK, map[string]int{"created": created})
 }

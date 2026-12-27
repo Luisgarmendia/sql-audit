@@ -25,6 +25,12 @@ import (
 	"github.com/sqlaudit/control-plane/internal/version"
 )
 
+// EventPublisher is the in-process event hub used for reactive updates.
+type EventPublisher interface {
+	Publish(eventType string, data map[string]any)
+	PublishAuditEvents(instanceID string, count int)
+}
+
 // Store is the persistence the server needs; *store.Store satisfies it.
 type Store interface {
 	InsertBatch(ctx context.Context, events []store.Event) (accepted, duplicates, rejected int, err error)
@@ -111,6 +117,11 @@ type Server struct {
 	loggedCats  map[string]struct{} // unknown instance category, per instance and value
 
 	lastLogPrune atomic.Int64 // UTC Unix seconds of the last prune
+
+	publisher      EventPublisher
+	eventsListener func(instanceID string, count int)
+	statusMu       sync.Mutex
+	agentStatus    map[string]string
 }
 
 // maxLoggedKeys bounds the once-only log sets; at the cap a set is emptied, so
@@ -124,6 +135,18 @@ type Option func(*Server)
 // only for explicit plaintext development mode; agent identity is then the
 // claimed instance id.
 func AllowInsecure() Option { return func(s *Server) { s.allowInsecure = true } }
+
+// WithEventPublisher publishes ingest events and coalesced audit summaries to
+// the in-process event hub. Nil disables publishing.
+func WithEventPublisher(p EventPublisher) Option {
+	return func(s *Server) { s.publisher = p }
+}
+
+// WithEventsListener receives accepted event counts so the caller can wake the
+// rules engine promptly. It is called after a successful store commit.
+func WithEventsListener(fn func(instanceID string, count int)) Option {
+	return func(s *Server) { s.eventsListener = fn }
+}
 
 // WithInventoryLimits overrides the per-snapshot table and column caps.
 // Non-positive values keep the production default.
@@ -146,7 +169,7 @@ func NewServer(st Store, log *slog.Logger, now func() time.Time, opts ...Option)
 		store: st, log: log, now: now,
 		inventoryMaxTables: maxInventoryTables, inventoryMaxColumns: maxInventoryColumns,
 		loggedDeny: map[string]struct{}{}, loggedUnreg: map[string]struct{}{},
-		loggedCats: map[string]struct{}{},
+		loggedCats: map[string]struct{}{}, agentStatus: map[string]string{},
 	}
 	for _, o := range opts {
 		o(s)
@@ -246,6 +269,14 @@ func (s *Server) ReportEvents(stream pb.AuditService_ReportEventsServer) error {
 		accepted += uint64(a + d)
 		duplicates += uint64(d)
 		rejected += uint64(rej)
+		if a > 0 {
+			if s.publisher != nil {
+				s.publisher.PublishAuditEvents(instanceID, a)
+			}
+			if s.eventsListener != nil {
+				s.eventsListener(instanceID, a)
+			}
+		}
 		if a+d > 0 {
 			// Streaming events proves liveness: refresh on the first accepted
 			// event and then at most once per touchInterval.
@@ -256,6 +287,7 @@ func (s *Server) ReportEvents(stream pb.AuditService_ReportEventsServer) error {
 				}
 				lastTouch = t
 			}
+			s.publishAgentStatus(agentID(identity, instanceID), instanceID, store.AgentStatusOnline, false, nil)
 		}
 		return nil
 	}
@@ -600,6 +632,30 @@ func (s *Server) FetchConfig(ctx context.Context, req *pb.FetchConfigRequest) (*
 	}, nil
 }
 
+func (s *Server) publishAgentStatus(agent, instanceID, status string, force bool, extra map[string]any) {
+	if s == nil || s.publisher == nil {
+		return
+	}
+	s.statusMu.Lock()
+	prev, known := s.agentStatus[agent]
+	transition := !known || prev != status
+	if transition {
+		if s.agentStatus == nil {
+			s.agentStatus = map[string]string{}
+		}
+		s.agentStatus[agent] = status
+	}
+	s.statusMu.Unlock()
+	if !force && !transition {
+		return
+	}
+	data := map[string]any{"agent_id": agent, "instance_id": instanceID, "status": status}
+	for k, v := range extra {
+		data[k] = v
+	}
+	s.publisher.Publish("agent.status", data)
+}
+
 // agentID is the certificate identity, or the instance id in insecure mode.
 func agentID(identity, instanceID string) string {
 	if identity != "" {
@@ -843,6 +899,7 @@ func (s *Server) Heartbeat(ctx context.Context, req *pb.HeartbeatRequest) (*pb.H
 		s.log.Error("upsert agent failed", "instance_id", id, "agent_id", agent, "error", err)
 		return nil, status.Error(codes.Internal, "record heartbeat failed")
 	}
+	s.publishAgentStatus(agent, id, store.AgentStatusOnline, false, nil)
 	if err := s.store.ReplaceAgentAuditHealth(ctx, agent, auditHealthFromProto(req.GetAuditHealth()), s.now().UTC()); err != nil {
 		s.log.Error("store audit health failed", "instance_id", id, "agent_id", agent, "error", err)
 		return nil, status.Error(codes.Internal, "record heartbeat failed")
@@ -913,16 +970,25 @@ func (s *Server) exchangeOrder(ctx context.Context, agent string, req *pb.Heartb
 	now := s.now().UTC()
 	if report := req.GetOrderReport(); report.GetId() != "" {
 		var err error
+		stateName := ""
 		switch report.GetState() {
 		case pb.AgentOrderState_AGENT_ORDER_STATE_RECEIVED:
 			err = s.store.MarkOrderReceived(ctx, agent, report.GetId(), now)
+			stateName = "received"
 		case pb.AgentOrderState_AGENT_ORDER_STATE_REFUSED:
 			err = s.store.MarkOrderRefused(ctx, agent, report.GetId(), now)
+			stateName = "refused"
 		case pb.AgentOrderState_AGENT_ORDER_STATE_DONE:
 			err = s.store.MarkOrderDone(ctx, agent, report.GetId(), rt.StartedAt, now)
+			stateName = "done"
 		}
 		if err != nil {
 			return nil, err
+		}
+		if stateName != "" {
+			s.publishAgentStatus(agent, req.GetInstanceId(), store.AgentStatusOnline, true, map[string]any{
+				"order_state": stateName, "order_id": report.GetId(),
+			})
 		}
 	}
 	// Only the newest order can be pending: a new one is refused while one is.

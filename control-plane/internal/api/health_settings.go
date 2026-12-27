@@ -85,6 +85,7 @@ func (s *server) putHealthSettings(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "save health notification settings failed", err)
 		return
 	}
+	s.publishSettings("health")
 	s.log.Info("health notification settings updated", "channels", len(ids))
 	writeJSON(w, http.StatusOK, healthSettingsResponse{ChannelIDs: nonNilStrings(ids)})
 }

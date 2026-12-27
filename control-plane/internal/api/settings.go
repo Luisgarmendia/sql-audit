@@ -164,6 +164,7 @@ func (s *server) putSMTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.smtp.Set(rules.SMTPConfig{})
 		s.smtp.ClearLoadFailed()
+		s.publishSettings("smtp")
 		s.log.Info("smtp settings cleared")
 		writeJSON(w, http.StatusOK, smtpView(rules.SMTPConfig{}))
 		return
@@ -196,6 +197,7 @@ func (s *server) putSMTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.smtp.Set(next)
+	s.publishSettings("smtp")
 	s.log.Info("smtp settings updated", "host", next.Host, "port", next.Port, "tls", next.TLS)
 	writeJSON(w, http.StatusOK, smtpView(next))
 }

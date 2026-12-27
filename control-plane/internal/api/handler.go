@@ -22,6 +22,7 @@ import (
 	"github.com/sqlaudit/control-plane/internal/i18n"
 	"github.com/sqlaudit/control-plane/internal/rules"
 	"github.com/sqlaudit/control-plane/internal/store"
+	"github.com/sqlaudit/control-plane/internal/stream"
 	"github.com/sqlaudit/control-plane/internal/update"
 	"github.com/sqlaudit/control-plane/internal/version"
 )
@@ -107,6 +108,9 @@ type server struct {
 	ldapMu     sync.Mutex // serialises directory settings writes
 
 	consult *archive.Manager // temporary archive consult databases; nil without a data directory
+
+	hub             *stream.Hub
+	streamHeartbeat time.Duration
 }
 
 var validCategories = map[string]bool{
@@ -139,6 +143,8 @@ type handlerOptions struct {
 	servedVersion    func(context.Context) string
 	lang             i18n.Lang
 	background       context.Context
+	hub              *stream.Hub
+	streamHeartbeat  time.Duration
 }
 
 // defaultLoginFailureDelay is the minimum duration of a failed login. It is
@@ -273,10 +279,17 @@ func newHandler(st Store, log *slog.Logger, deps *FactoryDeps, adminToken string
 	if !o.delaySet {
 		o.loginDelay = defaultLoginFailureDelay
 	}
+	if o.hub == nil {
+		o.hub = stream.NewHub()
+	}
+	if o.streamHeartbeat <= 0 {
+		o.streamHeartbeat = defaultStreamHeartbeat
+	}
 	s := &server{store: st, log: log, factory: deps, version: version.Current(), dataDir: o.dataDir, lang: o.lang, smtp: o.smtp, smtpKey: o.smtpKey,
-		router:       &rules.Router{Store: st, Deliverer: o.deliverer, MasterKey: o.smtpKey, Logger: log, Now: o.now},
+		router:       &rules.Router{Store: st, Deliverer: o.deliverer, MasterKey: o.smtpKey, Logger: log, Now: o.now, Hub: o.hub},
 		updateStatus: o.updateStatus, updateRefresh: o.updateRefresh, servedVersion: o.servedVersion, updateApplier: o.updateApplier, updateDownloader: o.updateDownloader,
-		dir: o.dir, now: o.now, throttle: auth.NewThrottle(), ipThrottle: auth.NewThrottleWithLimit(auth.ThrottleIPMaxFailures), loginDelay: o.loginDelay}
+		dir: o.dir, now: o.now, throttle: auth.NewThrottle(), ipThrottle: auth.NewThrottleWithLimit(auth.ThrottleIPMaxFailures), loginDelay: o.loginDelay,
+		hub: o.hub, streamHeartbeat: o.streamHeartbeat}
 	if o.dataDir != "" {
 		// Creating the manager removes consult databases left by a previous run.
 		m, err := archive.NewManager(filepath.Join(o.dataDir, archive.ConsultDirName), archive.ManagerOptions{Now: o.now})
@@ -320,6 +333,7 @@ func (s *server) routes() []route {
 		{"/api/auth/sessions/", s.handleSessionSub, accessAdmin},
 		{"/api/auth/audit", s.handleAdminAudit, accessAdmin},
 		{"/api/session", s.handleSession, accessReadOnly},
+		{"/api/stream", s.handleStream, accessReadOnly},
 		{"/api/events", s.handleEvents, accessReadOnly},
 		{"/api/events/", s.handleEventByID, accessReadOnly},
 		{"/api/evidence", s.handleEvidence, accessReadOnly},

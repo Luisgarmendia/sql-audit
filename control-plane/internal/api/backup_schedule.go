@@ -17,6 +17,7 @@ import (
 	"github.com/sqlaudit/control-plane/internal/backup"
 	"github.com/sqlaudit/control-plane/internal/reports"
 	"github.com/sqlaudit/control-plane/internal/store"
+	"github.com/sqlaudit/control-plane/internal/stream"
 )
 
 // BackupScheduleStore is the scheduled backup persistence the API needs.
@@ -176,6 +177,7 @@ func (s *server) putBackupSchedule(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.publishSettings("backup")
 	saved, err := s.store.LoadBackupSchedule(r.Context())
 	if err != nil {
 		s.internalError(w, "load backup schedule failed", err)
@@ -257,17 +259,25 @@ func (s *server) handleBackupRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dest := strings.TrimSpace(sc.Destination)
+	now := s.now().UTC()
+	publishPreflightFail := func(msg string) {
+		s.publish("backup.failed", map[string]any{
+			"status": "error", "file": sc.LastFile, "error": msg, "last_run_at": now.Format(time.RFC3339),
+		})
+	}
 	if dest == "" {
+		publishPreflightFail(ErrBackupDestinationMissing.Error())
 		writeError(w, http.StatusBadRequest, ErrBackupDestinationMissing.Error())
 		return
 	}
 	passphrase := os.Getenv(backupPassphraseEnv)
 	if strings.TrimSpace(passphrase) == "" {
+		publishPreflightFail(ErrBackupPassphraseMissing.Error())
 		writeError(w, http.StatusBadRequest, ErrBackupPassphraseMissing.Error())
 		return
 	}
 	result, err := RunBackup(r.Context(), s.store, s.dataDir, dest, sc.RetentionCount,
-		passphrase, s.now().UTC(), s.log)
+		passphrase, now, s.log, s.hub)
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, backupFileResponse{
@@ -291,9 +301,16 @@ func (s *server) handleBackupRun(w http.ResponseWriter, r *http.Request) {
 // in the stored schedule state. Preflight errors (missing destination or
 // passphrase) and ErrBackupAlreadyRunning leave the stored state untouched.
 func RunBackup(ctx context.Context, st BackupRunStore, dataDir, destination string, retention int,
-	passphrase string, now time.Time, log *slog.Logger) (BackupRunResult, error) {
+	passphrase string, now time.Time, log *slog.Logger, hubs ...*stream.Hub) (BackupRunResult, error) {
 	if log == nil {
 		log = slog.Default()
+	}
+	var hub *stream.Hub
+	for _, h := range hubs {
+		if h != nil {
+			hub = h
+			break
+		}
 	}
 	dest := strings.TrimSpace(destination)
 	if dest == "" {
@@ -310,10 +327,21 @@ func RunBackup(ctx context.Context, st BackupRunStore, dataDir, destination stri
 		now = time.Now()
 	}
 	now = now.UTC()
+	publish := func(eventType string, data map[string]any) {
+		if hub != nil {
+			hub.Publish(eventType, data)
+		}
+	}
 	fail := func(cause error) (BackupRunResult, error) {
-		recordBackupFailure(ctx, st, now, cause, log)
+		lastFile, msg := recordBackupFailure(ctx, st, now, cause, log)
+		publish("backup.failed", map[string]any{
+			"status": "error", "file": lastFile, "error": msg, "last_run_at": now.Format(time.RFC3339),
+		})
 		return BackupRunResult{}, cause
 	}
+	publish("backup.started", map[string]any{
+		"status": "running", "file": "", "last_run_at": now.Format(time.RFC3339),
+	})
 	built, err := BuildBackupArchive(ctx, st, dataDir, log)
 	if err != nil {
 		return fail(fmt.Errorf("build backup archive: %w", err))
@@ -341,15 +369,17 @@ func RunBackup(ctx context.Context, st BackupRunStore, dataDir, destination stri
 	}); err != nil {
 		log.ErrorContext(ctx, "record backup run state failed", "error", err)
 	}
+	publish("backup.finished", map[string]any{
+		"status": "ok", "file": name, "last_run_at": now.Format(time.RFC3339),
+	})
 	return BackupRunResult{Name: name, SizeBytes: size, CreatedAt: now}, nil
 }
 
-func recordBackupFailure(ctx context.Context, st BackupRunStore, now time.Time, cause error, log *slog.Logger) {
-	lastFile := ""
+func recordBackupFailure(ctx context.Context, st BackupRunStore, now time.Time, cause error, log *slog.Logger) (lastFile, msg string) {
 	if prev, err := st.LoadBackupSchedule(ctx); err == nil {
 		lastFile = prev.LastFile
 	}
-	msg := cause.Error()
+	msg = cause.Error()
 	if r := []rune(msg); len(r) > 500 {
 		msg = string(r[:500])
 	}
@@ -358,6 +388,7 @@ func recordBackupFailure(ctx context.Context, st BackupRunStore, now time.Time, 
 	}); err != nil {
 		log.ErrorContext(ctx, "record backup run failure failed", "error", err)
 	}
+	return lastFile, msg
 }
 
 func writeBackupAtomic(dir, path string, write func(tmpName string) error) (int64, error) {

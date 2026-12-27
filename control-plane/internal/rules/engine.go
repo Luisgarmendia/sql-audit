@@ -12,6 +12,7 @@ import (
 
 	"github.com/sqlaudit/control-plane/internal/reports"
 	"github.com/sqlaudit/control-plane/internal/store"
+	"github.com/sqlaudit/control-plane/internal/stream"
 )
 
 // Engine evaluates enabled alarm rules with a sliding window.
@@ -25,8 +26,11 @@ type Engine struct {
 	// LogNotifier handles the rules that have no channels, which only log.
 	// Defaults to a LogNotifier on Logger.
 	LogNotifier Notifier
-	store       *store.Store
-	router      *Router
+	// Hub receives incident lifecycle events; nil disables publishing.
+	Hub    *stream.Hub
+	store  *store.Store
+	router *Router
+	wake   chan struct{}
 	// pruneAt is where the next cleanup step of covered events starts.
 	pruneAt store.CoverageCursor
 	// stateLoaded reports whether pruneAt was loaded from the store.
@@ -43,13 +47,47 @@ const (
 	// ends, so a backlog drains faster than one step per tick without unbounded
 	// work in a single tick.
 	pruneBudget = 1000
+	// wakeDebounce collapses a burst of ingest notifications into one early
+	// evaluation while keeping the regular interval ticker intact.
+	wakeDebounce = 400 * time.Millisecond
 )
 
 // NewEngine returns an engine that delivers through router to the channels
 // linked to each rule (rule_channels). The legacy notify_channel and
 // notify_target columns of a rule are not read.
 func NewEngine(s *store.Store, router *Router) *Engine {
-	return &Engine{Clock: time.Now, Logger: slog.Default(), store: s, router: router}
+	return &Engine{Clock: time.Now, Logger: slog.Default(), store: s, router: router, wake: make(chan struct{}, 1)}
+}
+
+// Wake asks Run to evaluate after a short debounce; it never blocks.
+func (e *Engine) Wake() {
+	if e == nil {
+		return
+	}
+	select {
+	case e.wake <- struct{}{}:
+	default:
+	}
+}
+
+func incidentEventStatus(status string) string {
+	if status == store.IncidentAcknowledged {
+		return "ack"
+	}
+	return status
+}
+
+func (e *Engine) publishIncidentEvent(eventType string, r store.AlarmRule, inc store.Incident, status string, count int) {
+	if e == nil || e.Hub == nil {
+		return
+	}
+	e.Hub.Publish(eventType, map[string]any{
+		"incident_id": inc.ID,
+		"rule_id":     r.ID,
+		"rule_name":   r.Name,
+		"status":      incidentEventStatus(status),
+		"event_count": count,
+	})
 }
 
 // LoadCoverageState restores the persisted covered-event cleanup cursor so a
@@ -229,8 +267,11 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 			}
 			if err := e.store.UpdateIncident(ctx, inc.ID, displayCount, g.LastEventAt); err != nil {
 				errs = append(errs, err)
-			} else if err := e.cover(ctx, matching, inc.ID, g.Key, now.Add(-window), now); err != nil {
-				errs = append(errs, err)
+			} else {
+				e.publishIncidentEvent("incident.updated", r, inc, inc.Status, displayCount)
+				if err := e.cover(ctx, matching, inc.ID, g.Key, now.Add(-window), now); err != nil {
+					errs = append(errs, err)
+				}
 			}
 			continue
 		}
@@ -250,6 +291,7 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 			errs = append(errs, err)
 			continue
 		}
+		e.publishIncidentEvent("incident.opened", r, inc, inc.Status, displayCount)
 		if err := e.cover(ctx, matching, inc.ID, g.Key, now.Add(-window), now); err != nil {
 			errs = append(errs, err)
 		}
@@ -295,6 +337,7 @@ func (e *Engine) evaluateRule(ctx context.Context, r store.AlarmRule, now time.T
 			errs = append(errs, err)
 			continue
 		}
+		e.publishIncidentEvent("incident.closed", r, inc, store.IncidentResolved, inc.EventCount)
 		// A full window without events means the condition cleared, so a
 		// later breach may open a fresh incident.
 		if err := e.store.MarkIncidentCleared(ctx, inc.ID, now); err != nil {
@@ -380,14 +423,42 @@ func (e *Engine) Run(ctx context.Context, interval time.Duration) error {
 	}
 	t := time.NewTicker(interval)
 	defer t.Stop()
-	for {
+	wake := e.wake
+	var debounce *time.Timer
+	var debounceC <-chan time.Time
+	defer func() {
+		if debounce != nil {
+			debounce.Stop()
+		}
+	}()
+	eval := func() {
 		if err := e.Evaluate(ctx, e.Clock()); err != nil && ctx.Err() == nil {
 			e.Logger.ErrorContext(ctx, "rules evaluation failed", "err", err)
 		}
+	}
+	eval()
+	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-t.C:
+			eval()
+		case <-wake:
+			if debounce == nil {
+				debounce = time.NewTimer(wakeDebounce)
+			} else {
+				if !debounce.Stop() {
+					select {
+					case <-debounce.C:
+					default:
+					}
+				}
+				debounce.Reset(wakeDebounce)
+			}
+			debounceC = debounce.C
+		case <-debounceC:
+			debounceC = nil
+			eval()
 		}
 	}
 }

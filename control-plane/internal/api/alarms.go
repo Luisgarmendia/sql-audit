@@ -843,11 +843,14 @@ func (s *server) handleIncidentSub(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "incident already resolved")
 		return
 	}
+	changed := false
 	switch {
 	case action == "resolve":
 		err = s.store.ResolveIncidentBy(ctx, id, actorName(r), s.now())
+		changed = err == nil
 	case inc.Status == store.IncidentOpen: // ack of an acknowledged incident is a no-op
 		err = s.store.AckIncidentBy(ctx, id, actorName(r), s.now())
+		changed = err == nil
 	}
 	if errors.Is(err, store.ErrAlarmNotFound) {
 		// the incident left the eligible state between the read and the update
@@ -866,6 +869,14 @@ func (s *server) handleIncidentSub(w http.ResponseWriter, r *http.Request) {
 	name := ""
 	if rule, err := s.store.GetRule(ctx, inc.RuleID); err == nil {
 		name = rule.Name
+	}
+	if changed {
+		switch action {
+		case "resolve":
+			s.publishIncident("incident.closed", inc, name, inc.Status, inc.EventCount)
+		case "ack":
+			s.publishIncident("incident.acknowledged", inc, name, inc.Status, inc.EventCount)
+		}
 	}
 	writeJSON(w, http.StatusOK, toIncidentResponse(inc, name))
 }

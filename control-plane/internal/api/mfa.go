@@ -142,6 +142,7 @@ func (s *server) handleMFAEnroll(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "create mfa enrollment failed", err)
 		return
 	}
+	s.publishSecurity("mfa", "created")
 	noStore(w)
 	writeJSON(w, http.StatusOK, mfaEnrollResponse{
 		Secret:        secret,
@@ -261,6 +262,7 @@ func (s *server) handleMFAConfirm(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errMFANoPending)
 		return
 	}
+	s.publishSecurity("mfa", "updated")
 	s.throttle.Reset(userKey)
 	writeJSON(w, http.StatusOK, mfaEnrolledResponse{Enrolled: true})
 }
@@ -301,9 +303,13 @@ func (s *server) handleMFADisable(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errMFAInvalidCode)
 		return
 	}
-	if _, err := s.store.DeleteMFAEnrollment(r.Context(), username); err != nil {
+	deleted, err := s.store.DeleteMFAEnrollment(r.Context(), username)
+	if err != nil {
 		s.internalError(w, "delete mfa enrollment failed", err)
 		return
+	}
+	if deleted {
+		s.publishSecurity("mfa", "deleted")
 	}
 	s.throttle.Reset(userKey)
 	writeJSON(w, http.StatusOK, mfaEnrolledResponse{Enrolled: false})

@@ -373,6 +373,7 @@ func (s *server) handleCertificates(w http.ResponseWriter, r *http.Request, id s
 			writeError(w, http.StatusInternalServerError, "internal server error")
 			return
 		}
+		s.publish("agent.status", map[string]any{"agent_id": id, "instance_id": id, "status": "revoked"})
 		s.log.Info("instance certificates revoked", "instance_id", id)
 	}
 	inst, err := s.factory.Store.GetInstance(r.Context(), id)

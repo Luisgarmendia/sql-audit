@@ -28,6 +28,7 @@ import (
 	pb "github.com/sqlaudit/control-plane/internal/pb/audit/v1"
 	"github.com/sqlaudit/control-plane/internal/rules"
 	"github.com/sqlaudit/control-plane/internal/store"
+	"github.com/sqlaudit/control-plane/internal/stream"
 	"github.com/sqlaudit/control-plane/internal/svc"
 	"github.com/sqlaudit/control-plane/internal/update"
 	"github.com/sqlaudit/control-plane/internal/version"
@@ -308,6 +309,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err := migrateNotificationTargets(ctx, st, masterKey, time.Now(), log); err != nil {
 		return err
 	}
+	eventHub := stream.NewHub()
+	defer eventHub.Close()
+	router := &rules.Router{Store: st, Deliverer: rules.NewDeliverer(smtpLive), MasterKey: masterKey, Logger: log, Hub: eventHub}
+	engine := rules.NewEngine(st, router)
+	engine.Logger = log
+	engine.PublicURL = cfg.PublicURL
+	engine.Hub = eventHub
 
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)
 	if err != nil {
@@ -348,6 +356,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			ingest.WithAgentUpdateSignatures(func(goos, goarch, version, sha256 string, size uint64) (update.ArtifactSignature, bool) {
 				return updateCache.Status().AgentSignature(goos, goarch, version, sha256, size)
 			}),
+			ingest.WithEventPublisher(eventHub),
+			ingest.WithEventsListener(func(string, int) { engine.Wake() }),
 		}
 	)
 	if cfg.Insecure {
@@ -387,11 +397,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			CA:             authority,
 			AgentBinaryDir: cfg.AgentBinaryDir,
 			AdvertiseAddr:  cfg.AdvertiseAddr,
-		}, adminToken, api.WithAllowedHTTPHosts(cfg.HTTPHostList()...), api.WithDataDir(cfg.DataDir), api.WithBackgroundContext(ctx), api.WithSMTPSettings(smtpLive, masterKey), api.WithUpdateStatus(updateCache.Status), api.WithUpdateRefresh(updateCache.CheckNow), api.WithUpdateApplier(updateApplier), api.WithServedVersion(ingestSrv.ServedAgentVersion)),
+		}, adminToken, api.WithAllowedHTTPHosts(cfg.HTTPHostList()...), api.WithDataDir(cfg.DataDir), api.WithBackgroundContext(ctx), api.WithSMTPSettings(smtpLive, masterKey), api.WithEventHub(eventHub), api.WithUpdateStatus(updateCache.Status), api.WithUpdateRefresh(updateCache.CheckNow), api.WithUpdateApplier(updateApplier), api.WithServedVersion(ingestSrv.ServedAgentVersion)),
 		httpTLSConfig, defaultHTTPTimeouts)
 	errC := make(chan error, 3)
-	router := &rules.Router{Store: st, Deliverer: rules.NewDeliverer(smtpLive), MasterKey: masterKey, Logger: log}
-	reportSched := &reportScheduler{Store: st, DataDir: cfg.DataDir, Router: router, Log: log, Now: time.Now}
+	reportSched := &reportScheduler{Store: st, DataDir: cfg.DataDir, Router: router, Log: log, Now: time.Now, Hub: eventHub}
 	reportSchedCtx, stopReportSched := context.WithCancel(ctx)
 	reportSchedDone := make(chan struct{})
 	defer func() { stopReportSched(); <-reportSchedDone }()
@@ -399,7 +408,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		defer close(reportSchedDone)
 		runReportSchedulerLoop(reportSchedCtx, reportSched, reportScheduleInterval)
 	}()
-	backupSched := &backupScheduler{Store: st, DataDir: cfg.DataDir, Log: log, Now: time.Now}
+	backupSched := &backupScheduler{Store: st, DataDir: cfg.DataDir, Log: log, Now: time.Now, Hub: eventHub}
 	backupSchedCtx, stopBackupSched := context.WithCancel(ctx)
 	backupSchedDone := make(chan struct{})
 	defer func() { stopBackupSched(); <-backupSchedDone }()
@@ -407,12 +416,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		defer close(backupSchedDone)
 		runBackupSchedulerLoop(backupSchedCtx, backupSched, backupScheduleInterval)
 	}()
-	engine := rules.NewEngine(st, router)
 	if err := engine.LoadCoverageState(ctx); err != nil {
 		return fmt.Errorf("rules engine: %w", err)
 	}
-	engine.Logger = log
-	engine.PublicURL = cfg.PublicURL
 	engineCtx, stopEngine := context.WithCancel(ctx)
 	engineDone := make(chan struct{})
 	go func() {
@@ -434,14 +440,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	defer func() { stopSeal(); <-sealDone }()
 	go func() {
 		defer close(sealDone)
-		runIntegritySealLoop(sealCtx, st, integritySealInterval, log)
+		runIntegritySealLoop(sealCtx, st, integritySealInterval, log, eventHub)
 	}()
 	retentionCtx, stopRetention := context.WithCancel(ctx)
 	retentionDone := make(chan struct{})
 	defer func() { stopRetention(); <-retentionDone }()
 	go func() {
 		defer close(retentionDone)
-		runRetentionLoop(retentionCtx, st, &archiver{DataDir: cfg.DataDir, MasterKey: masterKey}, cfg.RetentionInterval, log)
+		runRetentionLoop(retentionCtx, st, &archiver{DataDir: cfg.DataDir, MasterKey: masterKey, Hub: eventHub}, cfg.RetentionInterval, log)
 	}()
 	searchIndexCtx, stopSearchIndex := context.WithCancel(ctx)
 	searchIndexDone := make(chan struct{})
@@ -493,6 +499,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 
 	select {
 	case err := <-errC:
+		eventHub.Close()
 		_ = httpSrv.Close()
 		srv.Stop()
 		haltEngine()
@@ -500,6 +507,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	case <-ctx.Done():
 	}
 	log.Info("shutting down")
+	eventHub.Close()
 	haltEngine()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()

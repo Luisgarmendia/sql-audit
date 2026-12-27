@@ -241,6 +241,7 @@ func (s *server) handleAddIncidentNote(w http.ResponseWriter, r *http.Request, i
 		s.alarmErr(w, err, "incident not found", "add incident note failed", "incident_id", id)
 		return
 	}
+	s.publishIncidentState(r.Context(), "incident.updated", id)
 	writeJSON(w, http.StatusCreated, toIncidentNoteResponse(note))
 }
 

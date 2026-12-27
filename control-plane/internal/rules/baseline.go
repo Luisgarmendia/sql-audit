@@ -53,6 +53,8 @@ func (e *Engine) evaluateBaselineRule(ctx context.Context, r store.AlarmRule, no
 			}
 			if err := e.store.UpdateIncident(ctx, inc.ID, count, g.LastEventAt); err != nil {
 				errs = append(errs, err)
+			} else {
+				e.publishIncidentEvent("incident.updated", r, inc, inc.Status, count)
 			}
 			continue
 		}
@@ -72,6 +74,11 @@ func (e *Engine) evaluateBaselineRule(ctx context.Context, r store.AlarmRule, no
 		} else if err != nil {
 			errs = append(errs, err)
 		}
+		openedCount := g.Count
+		if err == nil {
+			openedCount = count
+		}
+		e.publishIncidentEvent("incident.opened", r, inc, inc.Status, openedCount)
 		if r.SilenceMinutes > 0 {
 			last, err := e.store.LastNotifiedAt(ctx, r.ID, g.Key)
 			if err != nil {
@@ -112,6 +119,7 @@ func (e *Engine) evaluateBaselineRule(ctx context.Context, r store.AlarmRule, no
 			errs = append(errs, err)
 			continue
 		}
+		e.publishIncidentEvent("incident.closed", r, inc, store.IncidentResolved, inc.EventCount)
 		if err := e.store.MarkIncidentCleared(ctx, inc.ID, now); err != nil {
 			errs = append(errs, err)
 		}

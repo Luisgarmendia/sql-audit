@@ -240,6 +240,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "create session failed", err)
 		return
 	}
+	s.publishSecurity("session", "created")
 	s.throttle.Reset(userKey)
 	s.log.Info("login succeeded", "event", "login_success", "username", user.Username, "client_ip", ip, "role", user.Role)
 	noStore(w)
@@ -273,6 +274,7 @@ func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 			s.internalError(w, "delete session failed", err)
 			return
 		}
+		s.publishSecurity("session", "revoked")
 		s.log.Info("logout", "event", "logout", "username", p.user.Username, "client_ip", clientIP(r))
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

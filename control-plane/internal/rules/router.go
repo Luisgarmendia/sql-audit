@@ -9,6 +9,7 @@ import (
 	"github.com/sqlaudit/control-plane/internal/i18n"
 	"github.com/sqlaudit/control-plane/internal/reports"
 	"github.com/sqlaudit/control-plane/internal/store"
+	"github.com/sqlaudit/control-plane/internal/stream"
 )
 
 // Delivery sources, as recorded in the delivery history.
@@ -50,6 +51,8 @@ type Router struct {
 	Logger    *slog.Logger
 	// Now defaults to time.Now.
 	Now func() time.Time
+	// Hub receives settings.changed{scope:delivery} after a delivery is recorded.
+	Hub *stream.Hub
 }
 
 // Send delivers n to every channel in channelIDs. A disabled channel is
@@ -145,6 +148,10 @@ func (r *Router) record(ctx context.Context, source, sourceID, channelID string,
 	})
 	if err != nil {
 		r.logger().ErrorContext(ctx, "record notification delivery failed", "channel_id", channelID, "source", source, "error", err)
+		return
+	}
+	if r.Hub != nil {
+		r.Hub.Publish("settings.changed", map[string]any{"scope": "delivery"})
 	}
 }
 

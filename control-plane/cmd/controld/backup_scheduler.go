@@ -12,6 +12,7 @@ import (
 	"github.com/sqlaudit/control-plane/internal/api"
 	"github.com/sqlaudit/control-plane/internal/reports"
 	"github.com/sqlaudit/control-plane/internal/store"
+	"github.com/sqlaudit/control-plane/internal/stream"
 )
 
 const backupScheduleInterval = time.Minute
@@ -25,6 +26,8 @@ type backupScheduler struct {
 	Now     func() time.Time
 	// Passphrase returns the backup passphrase; nil reads CONTROLD_BACKUP_PASSPHRASE.
 	Passphrase func() string
+	// Hub receives backup lifecycle events; nil disables publishing.
+	Hub *stream.Hub
 }
 
 func (s *backupScheduler) logger() *slog.Logger {
@@ -94,6 +97,11 @@ func (s *backupScheduler) recordFailure(ctx context.Context, sc store.BackupSche
 	if err := s.Store.SaveBackupScheduleState(ctx, state); err != nil {
 		return fmt.Errorf("record backup schedule failure: %w", err)
 	}
+	if s.Hub != nil {
+		s.Hub.Publish("backup.failed", map[string]any{
+			"status": "error", "file": sc.LastFile, "error": msg, "last_run_at": at.Format(time.RFC3339),
+		})
+	}
 	return nil
 }
 
@@ -130,7 +138,7 @@ func runBackupSchedulesOnce(ctx context.Context, s *backupScheduler) error {
 		s.logger().ErrorContext(ctx, "scheduled backup failed", "error", cause)
 		return nil
 	}
-	res, err := api.RunBackup(ctx, s.Store, s.DataDir, dest, sc.RetentionCount, pass, now, s.logger())
+	res, err := api.RunBackup(ctx, s.Store, s.DataDir, dest, sc.RetentionCount, pass, now, s.logger(), s.Hub)
 	switch {
 	case err == nil:
 		s.logger().InfoContext(ctx, "scheduled backup created", "file", res.Name, "size_bytes", res.SizeBytes)

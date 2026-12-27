@@ -186,6 +186,8 @@ func (s *server) putLDAP(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "save directory settings failed", err)
 		return
 	}
+	s.publishSettings("ldap")
+	s.publishSecurity("ldap", "updated")
 	s.log.Info("directory settings updated", "enabled", next.Enabled, "url", next.URL, "start_tls", next.StartTLS, "insecure_skip_verify", next.InsecureSkipVerify)
 	writeJSON(w, http.StatusOK, ldapView(next))
 }
