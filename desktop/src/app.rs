@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Utc};
 use gpui::{
@@ -24,10 +24,12 @@ use crate::auth;
 use crate::backup;
 use crate::certificates;
 use crate::dropdown;
+use crate::event_stream;
 use crate::format;
 use crate::i18n;
 use crate::ldap;
 use crate::logging;
+use crate::reactive;
 use crate::relaunch_after_update;
 use crate::save_dialog;
 use crate::smtp;
@@ -58,6 +60,7 @@ mod noise_view;
 mod notes_view;
 mod palette_model;
 mod palette_view;
+mod reactive_view;
 mod recommended_view;
 mod remote_view;
 mod report_schedules_model;
@@ -2325,6 +2328,12 @@ pub struct ControlPlane {
     coverage_uncovered_only: bool,
     notice: Option<Notice>,
     notice_generation: u64,
+    /// Reactive SSE stream handle, event receiver and live/reconnecting state.
+    stream: Option<event_stream::StreamHandle>,
+    stream_rx: Option<std::sync::mpsc::Receiver<event_stream::StreamEvent>>,
+    stream_base: Option<String>,
+    reactive: reactive::ReactiveState,
+    last_auto_poll: Instant,
     pending_prepare: Option<PendingPrepare>,
     confirm_delete: Option<String>,
     form: Option<TextForm>,
@@ -2458,6 +2467,11 @@ impl ControlPlane {
             coverage_uncovered_only: false,
             notice: None,
             notice_generation: 0,
+            stream: None,
+            stream_rx: None,
+            stream_base: None,
+            reactive: reactive::ReactiveState::new(),
+            last_auto_poll: Instant::now(),
             pending_prepare: None,
             confirm_delete: None,
             form: None,
@@ -2517,16 +2531,19 @@ impl ControlPlane {
         if app.token.is_some() {
             app.refresh_update(cx);
         }
+        app.ensure_stream(cx);
         app
     }
 
     fn spawn_timers(&mut self, cx: &mut Context<Self>) {
-        // Tick the "Updated Xs ago" freshness label once per second.
+        // Tick the "Updated Xs ago" freshness label once per second and
+        // drive the slow fallback poll (60s live, 15s disconnected).
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             if this
                 .update(cx, |this, cx| {
                     this.expire_session_if_due();
+                    this.poll_tick(cx);
                     cx.notify()
                 })
                 .is_err()
@@ -2536,17 +2553,14 @@ impl ControlPlane {
         })
         .detach();
 
-        // Auto-refresh the snapshot every 15 seconds.
+        // Drain SSE events, due debounced refreshes and expired toasts.
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
-                .timer(Duration::from_secs(15))
+                .timer(Duration::from_millis(100))
                 .await;
-            // Once unauthorized, only a manual `r` retries.
             if this
                 .update(cx, |this, cx| {
-                    if !this.unauthorized && this.auto_refresh {
-                        this.refresh(cx)
-                    }
+                    this.pump_reactive(cx);
                 })
                 .is_err()
             {
@@ -3923,6 +3937,11 @@ impl ControlPlane {
     }
 
     fn escape(&mut self, cx: &mut Context<Self>) {
+        if !self.reactive.toasts.is_empty() {
+            self.reactive.dismiss_all_toasts();
+            cx.notify();
+            return;
+        }
         if self.evidence.is_open() {
             self.close_evidence(cx);
             return;
@@ -10315,6 +10334,7 @@ impl ControlPlane {
                         ))
                     })
                     .children(self.render_health_status(cx))
+                    .children(self.render_stream_status())
                     .child(format::format_freshness(self.last_updated, now))
                     .child(
                         action_button("status-refresh", "↻ r", theme().text)
@@ -10361,6 +10381,7 @@ impl Render for ControlPlane {
             content = self.render_login_screen(cx);
         } else {
             content = content
+                .children(self.render_toasts(cx))
                 .children(self.render_notes(cx))
                 .children(self.render_palette(cx))
                 .children(self.render_settings_shortcuts_dialog(cx));

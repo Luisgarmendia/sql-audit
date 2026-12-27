@@ -408,6 +408,48 @@ mod tests {
     }
 
     #[test]
+    fn reactive_stream_and_toast_keys_render_in_both_locales() {
+        for key in [
+            "reactive.stream.live",
+            "reactive.stream.reconnecting",
+            "reactive.stream.connecting",
+            "reactive.stream.idle",
+            "reactive.stream.tooltip",
+            "reactive.toast.center",
+            "reactive.toast.dismiss",
+            "reactive.toast.hint",
+            "reactive.toast.incident_opened",
+            "reactive.toast.incident_closed",
+            "reactive.toast.backup_failed",
+            "reactive.toast.backup_finished",
+            "reactive.toast.agent_offline",
+            "reactive.toast.integrity_seal_failed",
+            "reactive.toast.report_generated",
+        ] {
+            assert!(!t_in(Lang::Es, key).trim().is_empty(), "ES {key}");
+            assert!(!t_in(Lang::En, key).trim().is_empty(), "EN {key}");
+            assert_ne!(t_in(Lang::Es, key), key);
+            assert_ne!(t_in(Lang::En, key), key);
+        }
+        assert_eq!(
+            t_fmt_in(
+                Lang::Es,
+                "reactive.toast.incident_opened",
+                &[("rule", "Regla A")]
+            ),
+            "Nueva incidencia: Regla A"
+        );
+        assert_eq!(
+            t_fmt_in(
+                Lang::En,
+                "reactive.toast.incident_opened",
+                &[("rule", "Rule A")]
+            ),
+            "New incident: Rule A"
+        );
+    }
+
+    #[test]
     fn dictionary_parity_across_all_tables() {
         let mut seen_tables = BTreeMap::new();
         let mut seen_keys = BTreeMap::new();

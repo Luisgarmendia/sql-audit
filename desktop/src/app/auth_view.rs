@@ -59,6 +59,7 @@ impl ControlPlane {
     /// Forgets the token, the user and everything loaded with them. The
     /// password of an earlier attempt is already gone from the login form.
     fn drop_session(&mut self, message: Option<&str>) {
+        self.stop_stream();
         self.token = None;
         self.session = None;
         self.unauthorized = true;
@@ -123,6 +124,7 @@ impl ControlPlane {
     /// Adopts the session and loads what only an admin may read.
     fn set_session(&mut self, session: auth::Session, cx: &mut Context<Self>) {
         self.session = Some(session);
+        self.ensure_stream(cx);
         if self.view == View::Settings {
             self.refresh_smtp(cx);
             self.refresh_ldap(cx);
@@ -227,6 +229,7 @@ impl ControlPlane {
                         this.session = Some(session);
                         this.unauthorized = false;
                         this.error = None;
+                        this.ensure_stream(cx);
                         this.refresh(cx);
                         this.refresh_update(cx);
                         this.refresh_me(cx);
@@ -289,6 +292,7 @@ impl ControlPlane {
                         this.session = Some(session);
                         this.unauthorized = false;
                         this.error = None;
+                        this.ensure_stream(cx);
                         this.refresh(cx);
                         this.refresh_update(cx);
                         this.refresh_me(cx);
@@ -338,6 +342,7 @@ impl ControlPlane {
                 self.unauthorized = false;
                 self.error = None;
                 self.login.message = None;
+                self.ensure_stream(cx);
                 self.refresh(cx);
                 self.refresh_update(cx);
             }

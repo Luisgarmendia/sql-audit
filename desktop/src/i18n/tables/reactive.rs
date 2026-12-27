@@ -1,0 +1,41 @@
+pub static ES: &[(&str, &str)] = &[
+    ("reactive.stream.live", "en vivo"),
+    ("reactive.stream.reconnecting", "reconectando…"),
+    ("reactive.stream.connecting", "conectando…"),
+    ("reactive.stream.idle", "sin stream"),
+    ("reactive.stream.tooltip", "notificaciones en tiempo real (SSE)"),
+    ("reactive.toast.center", "Notificaciones"),
+    ("reactive.toast.dismiss", "Descartar"),
+    ("reactive.toast.hint", "Clic para abrir · Esc para descartar"),
+    ("reactive.toast.incident_opened", "Nueva incidencia: {rule}"),
+    ("reactive.toast.incident_closed", "Incidencia resuelta: {rule}"),
+    ("reactive.toast.backup_failed", "Copia de seguridad fallida: {detail}"),
+    ("reactive.toast.backup_finished", "Copia de seguridad completada: {detail}"),
+    ("reactive.toast.agent_offline", "Agente desconectado: {agent}"),
+    (
+        "reactive.toast.integrity_seal_failed",
+        "Sello de integridad fallido: {detail}",
+    ),
+    ("reactive.toast.report_generated", "Informe generado: {detail}"),
+];
+
+pub static EN: &[(&str, &str)] = &[
+    ("reactive.stream.live", "live"),
+    ("reactive.stream.reconnecting", "reconnecting…"),
+    ("reactive.stream.connecting", "connecting…"),
+    ("reactive.stream.idle", "stream off"),
+    ("reactive.stream.tooltip", "real-time notifications (SSE)"),
+    ("reactive.toast.center", "Notifications"),
+    ("reactive.toast.dismiss", "Dismiss"),
+    ("reactive.toast.hint", "Click to open · Esc to dismiss"),
+    ("reactive.toast.incident_opened", "New incident: {rule}"),
+    ("reactive.toast.incident_closed", "Incident resolved: {rule}"),
+    ("reactive.toast.backup_failed", "Backup failed: {detail}"),
+    ("reactive.toast.backup_finished", "Backup finished: {detail}"),
+    ("reactive.toast.agent_offline", "Agent offline: {agent}"),
+    (
+        "reactive.toast.integrity_seal_failed",
+        "Integrity seal failed: {detail}",
+    ),
+    ("reactive.toast.report_generated", "Report generated: {detail}"),
+];

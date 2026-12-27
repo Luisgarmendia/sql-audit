@@ -33,6 +33,7 @@ pub mod noise_view;
 pub mod palette;
 pub mod platform_plan;
 pub mod platform_setup;
+pub mod reactive;
 pub mod recommended_view;
 pub mod relaunch;
 pub mod report_schedules;
@@ -65,6 +66,11 @@ pub static TABLES: &[Table] = &[
         name: "app",
         es: app::ES,
         en: app::EN,
+    },
+    Table {
+        name: "reactive",
+        es: reactive::ES,
+        en: reactive::EN,
     },
     Table {
         name: "palette",

@@ -4021,6 +4021,22 @@ impl TlsConfig {
         };
         builder.build()
     }
+
+    /// Agent for a long-lived stream: no overall timeout, only connect and
+    /// per-read timeouts so a dead connection reconnects without dropping a
+    /// healthy stream that is only waiting on a heartbeat.
+    pub(crate) fn streaming_agent(&self, read_timeout: Duration) -> ureq::Agent {
+        let builder = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(5))
+            .timeout_read(read_timeout)
+            .timeout_write(Duration::from_secs(5));
+        let builder = match &self.custom {
+            Some(config) => builder.tls_config(config.clone()),
+            None if self.insecure => builder.tls_config(insecure_tls_config()),
+            None => builder,
+        };
+        builder.build()
+    }
 }
 
 /// rustls verifier that accepts every certificate. Only used for `--insecure`.
