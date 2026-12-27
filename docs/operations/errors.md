@@ -141,6 +141,29 @@ Non-`/api` paths skip authentication and go straight to the static file handler
 | 502 | `directory group search failed: <error>` | directory connect, bind or search failed during group search; `cert_hosts` is added on a TLS hostname mismatch, as for the test | `control-plane/internal/api/ldap_settings.go:handleLDAPGroups` |
 | 503 | `directory group search is not available` | directory client cannot search groups (code `unavailable`) | `control-plane/internal/api/ldap_settings.go:handleLDAPGroups` |
 
+#### Portal TLS settings (`/api/settings/tls`)
+
+`GET` returns `200` with `managed:false` and `reason:"controld does not terminate TLS"`
+when HTTP TLS is not configured; that is not an error. `GET` and `PUT` are admin only (viewers
+get `403 forbidden`). Private key material is never returned or logged.
+
+| HTTP | Message | Cause | Raised in |
+|---|---|---|---|
+| 405 | `method not allowed` (`Allow: GET, PUT`) | method other than GET or PUT | `control-plane/internal/api/portal_tls.go:handlePortalTLS` |
+| 415 | `content type must be application/json` | `PUT` with missing or different media type | `control-plane/internal/api/portal_tls.go:decodePortalTLSBody` |
+| 413 | `request body too large` | `PUT` body over 256 KiB (`maxPortalTLSBodyBytes`) | `control-plane/internal/api/portal_tls.go:decodePortalTLSBody` |
+| 400 | `invalid JSON body` | malformed JSON or unknown fields | `control-plane/internal/api/portal_tls.go:decodePortalTLSBody` |
+| 400 | `invalid certificate` | empty or malformed certificate PEM, or no parsable certificate in the chain | `control-plane/internal/api/portal_tls.go:validatePortalPair` (`parsePortalCertChain`) |
+| 400 | `invalid private key` | empty, malformed or unsupported private key PEM | `control-plane/internal/api/portal_tls.go:validatePortalPair` (`validatePortalPrivateKeyPEM`) |
+| 400 | `certificate and key do not match` | certificate and private key are not a pair (`tls.X509KeyPair`) | `control-plane/internal/api/portal_tls.go:validatePortalPair` |
+| 400 | `certificate is expired` | leaf `NotAfter` is at or before the server clock | `control-plane/internal/api/portal_tls.go:validatePortalPair` |
+| 400 | `certificate is not yet valid` | leaf `NotBefore` is after the server clock | `control-plane/internal/api/portal_tls.go:validatePortalPair` |
+| 400 | `certificate does not match host <host>` | non-loopback request whose `Host` the leaf does not verify; loopback skips the host check | `control-plane/internal/api/portal_tls.go:validatePortalPair` |
+| 409 | `portal tls is not managed by controld` | `PUT` while HTTP TLS is not configured | `control-plane/internal/api/portal_tls.go:putPortalTLS` |
+| 500 | `internal server error` | no loaded certificate, or writing/rolling back the configured files failed; cause logged | `control-plane/internal/api/portal_tls.go:getPortalTLS`, `putPortalTLS`; `internalError` |
+
+Rejected input leaves the configured files and the served certificate unchanged.
+
 ### Notification channels, rule channels and deliveries
 
 | HTTP | Message | Cause | Raised in |
@@ -294,7 +317,7 @@ the `controld failed` line carries a chain such as:
 
 | Wrapped prefix | Underlying cause |
 |---|---|
-| `load http tls certificate/key: ` | unreadable or mismatched `--http-tls-cert`/`--http-tls-key` (`control-plane/internal/api/tls.go:LoadHTTPTLSConfig`) |
+| `load http tls certificate/key: ` | unreadable, missing or mismatched `--http-tls-cert`/`--http-tls-key` at startup (`control-plane/internal/api/portal_tls.go:NewPortalTLS`) |
 | `master key: ` | master key unreadable, undecodable or bound to another machine |
 | `load CA: ` | CA files under the data directory cannot be loaded or created |
 | `open store: ` | `store.Open` failed: `open sqlite <path>: <err>` or `migrate <path>: <err>` |
@@ -313,6 +336,8 @@ After startup, failures of the background servers come back through `run` and ar
 `server stopped`.
 
 Startup also logs non-fatal warnings: `INSECURE MODE: plaintext gRPC, no mTLS and no agent authentication; development only` for `--insecure`, and `custom server certificate paths: automatic renewal does not apply to them; replace the files and restart controld` when the TLS paths are not the data-directory defaults.
+
+While running, the HTTP TLS holder logs `portal tls certificate reload failed; keeping previous certificate` with `cert`, `key` and `error` when a replacement fails to load (the previous certificate stays served; key material is never logged), `portal tls certificate reloaded` after picking up changed files, and `portal tls certificate updated` after `PUT /api/settings/tls`, both with `subject` and `not_after`.
 
 ### Migration failures
 
@@ -640,6 +665,9 @@ arguments or configuration were rejected.
 | Unreadable TLS certificate/key | `No se puede leer el certificado TLS: {path}` / `No se puede leer la clave TLS: {path}` | `TLS certificate is not readable: {path}` / `TLS key is not readable: {path}` |
 | Unsupported certificate bytes | `Certificado TLS no válido (use PEM o DER .cer/.crt): {path}` | `Invalid TLS certificate (use PEM or DER .cer/.crt): {path}` |
 | Key not PEM | `La clave TLS debe estar en formato PEM: {path}` | `TLS key must be PEM: {path}` |
+| Managed certificate staging failure | `no se pudo escribir el certificado TLS administrado {path}: {error}` | `cannot write managed TLS certificate {path}: {error}` |
+| Managed key staging failure | `no se pudo escribir la clave TLS administrada {path}: {error}` | `cannot write managed TLS key {path}: {error}` |
+| Managed TLS rollback failure | `no se pudo restaurar un archivo TLS anterior: {error}` | `could not restore previous TLS file: {error}` |
 | PKCS#12/PFX bundle | `Paquete PKCS#12 no soportado; exporte el certificado y la clave como PEM` | `PKCS#12 bundles are not supported; export the certificate and key as PEM` |
 | Invalid time zone name | `Zona horaria IANA inválida: {value}` | `Invalid IANA time zone: {value}` |
 | File picker failed to open | `No se pudo abrir el selector de archivos: {error}` | `Could not open the file picker: {error}` |

@@ -145,6 +145,12 @@ Every other flag (`--http-tls-cert`, `--http-tls-key`, `--http-hosts`, `--tls-ce
 `--retention-days`, `--retention-interval`, the `--smtp-*` family) is listed with its
 environment variable in [config.md](config.md).
 
+For local HTTPS pass `--http-tls-cert` and `--http-tls-key` (PEM chain and key). `controld`
+reloads the pair when the files change, without a restart, and keeps the previous working
+certificate if a replacement is invalid or incomplete; startup still fails if the initial
+pair is invalid. The same certificate can be inspected or replaced from Settings › General ›
+**Certificado TLS** (web) or Settings › Servidor › **Certificado del portal** (desktop).
+
 On first start the daemon creates the CA and the gRPC server certificate in the data
 directory (`control-plane/cmd/controld/main.go:run`, `openCA`) and generates or loads the
 admin bearer token (`config.AdminToken`). The web UI is served on `--http-addr`; the token
@@ -155,8 +161,12 @@ address and never speaks plaintext
 (`agent/crates/agent-bin/src/config.rs:Config::build`,
 `agent/crates/agent-core/src/client.rs`), so an agent still needs mTLS.
 
-The data directory holds the database, CA private key, master key and admin token. It is
-not in `.gitignore`; keep it out of commits or point `--data-dir` outside the repository.
+The data directory holds the database, CA private key, master key and admin token. For
+installer-managed direct HTTPS it also holds `portal-tls.crt` (public chain in PEM) and
+`portal-tls.key` (private key restricted to the current user, Administrators and SYSTEM on
+Windows); replacing those files renews the served certificate through hot reload without
+reinstalling. The data directory is not in `.gitignore`; keep it out of commits or point
+`--data-dir` outside the repository.
 
 Scheduled backups read `CONTROLD_BACKUP_PASSPHRASE` from the environment and write to the
 destination configured in the console (web Settings → Backups / desktop Ajustes → Copia de
@@ -199,8 +209,12 @@ on `127.0.0.1:8080` (`HTTP_ADDR`, see [deploy-and-rollback.md](deploy-and-rollba
 writing the effective URL to `%APPDATA%\SQL Audit Platform\api-base.txt` and
 `server.conf`. The desktop console reads those files when no `--api` flag or `SQLAUDIT_API`
 environment value is given, so an installed console reaches the installed service without
-extra flags. The `server` and `client` roles serve remote deployments; see
-[Remote deployment](remote-deployment.md).
+extra flags. For direct HTTPS the installer stages the certificate and key at
+`<data-dir>\portal-tls.crt` and `<data-dir>\portal-tls.key` (restricted key ACL) and passes
+those paths to `controld install-service`; renewal is done by replacing those files or from
+the certificate panels/API without reinstalling, and existing external `--http-tls-cert`/
+`--http-tls-key` paths keep hot reloading. The `server` and `client` roles serve remote
+deployments; see [Remote deployment](remote-deployment.md).
 
 In the wizard, the platform time zone is chosen from a dropdown of 419 IANA zones plus
 **Mantener la actual** / **Keep current** (no free-text editing; `/quiet`
@@ -223,7 +237,8 @@ Settings (`desktop/src/api.rs`):
 
 Settings › Servidor shows the effective URL/source and CA, edits the URL and CA path, probes
 the connection, validates before saving `server.conf` (copying the CA to `server-ca.pem`) and
-offers to restart the console to apply the saved configuration.
+offers to restart the console to apply the saved configuration. It also includes the
+**Certificado del portal** section for inspecting and updating the portal TLS certificate.
 
 Feature parity between the web and desktop consoles covers, among others,
 maintenance windows in Alarms, scheduled reports in Reports, scheduled backups in

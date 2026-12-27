@@ -29,7 +29,7 @@ flowchart LR
     subgraph server["Windows control-plane server"]
         setup["sqlaudit-platform-setup /role=server<br/>or /role=full"]
         svc["SqlAuditPlatformControl<br/>HTTPS :443 · gRPC mTLS :9443"]
-        data[("DATA_DIR<br/>controld.db, CA, admin.token")]
+        data[("DATA_DIR<br/>controld.db, CA, admin.token, portal-tls.*")]
         setup --> svc
         svc --> data
     end
@@ -145,8 +145,8 @@ keys are parsed from `KEY=VALUE` arguments.
 | `PUBLIC_URL` | derived from `HTTP_ADDR` | Public console URL, for example `https://audit.example.com` (port 443 implicit; custom ports are written explicitly). In `full` it is written to the local client configuration (`server.conf`, `api-base.txt`); in both roles it is printed as the console URL. Required and `https://` when `HTTP_ADDR` is non-loopback. It is not passed to `controld`; incident notification links use `controld`'s own `--public-url`/`CONTROLD_PUBLIC_URL` separately. |
 | `HTTP_ADDR` | `127.0.0.1:8080` | HTTP portal bind address, passed to `controld install-service --http-addr`. A non-loopback bind requires TLS and an `https://` `PUBLIC_URL`. In the wizard, an `https://` `PUBLIC_URL` or a TLS certificate/key switches an untouched default `127.0.0.1:8080` to `0.0.0.0:443` (the auto-switch is one-way and never overwrites a custom bind); `/quiet` keeps the `127.0.0.1:8080` default. |
 | `HTTP_HOSTS` (`HTTP_TLS_HOSTS`) | unset | Comma-separated additional `Host` header names or IPs allowed by controld, passed as `--http-hosts`; the non-loopback `PUBLIC_URL` host is appended automatically. |
-| `HTTP_TLS_CERT` | unset | Portal certificate chain; PEM is passed as-is, a DER certificate is converted to `<DATA_DIR>\http-tls-cert.pem`. Must be given together with `HTTP_TLS_KEY`. In the wizard the field has an **Examinar…** / **Browse…** button and still accepts a typed or pasted path. |
-| `HTTP_TLS_KEY` | unset | Portal private key in PEM; PKCS#12/PFX is rejected with guidance to export PEM. In the wizard the field has an **Examinar…** / **Browse…** button and still accepts a typed or pasted path. |
+| `HTTP_TLS_CERT` | unset | Portal certificate chain (PEM, or a single DER certificate converted to PEM), staged at the managed path `<DATA_DIR>\portal-tls.crt` and passed to `controld install-service --http-tls-cert`. Must be given together with `HTTP_TLS_KEY`. In the wizard the field has an **Examinar…** / **Browse…** button and still accepts a typed or pasted path. |
+| `HTTP_TLS_KEY` | unset | Portal private key in PEM, staged at the managed path `<DATA_DIR>\portal-tls.key` with a restricted ACL (current user, Administrators, SYSTEM) and passed to `--http-tls-key`. PKCS#12/PFX is rejected with guidance to export PEM. In the wizard the field has an **Examinar…** / **Browse…** button and still accepts a typed or pasted path. |
 | `CLIENT_CA_CERT` | unset | Optional CA bundle path for the local client. In `full` it is copied to `%APPDATA%\SQL Audit Platform\server-ca.pem` and written as `ca_cert=server-ca.pem` in `server.conf`. In `server` it is only validated as readable; it is not copied and does not configure `controld` trust. In the wizard the field has an **Examinar…** / **Browse…** button and still accepts a typed or pasted path. |
 | `PLATFORM_TIMEZONE` | unset | Optional IANA time zone applied best-effort after the service starts through `PUT /api/settings/timezone` using `<DATA_DIR>\admin.token` (skipped with a warning if the token is missing or the update fails); blank leaves the stored default. In the wizard it is picked from a dropdown of 419 IANA zones plus **Mantener la actual** / **Keep current** (no free-text editing); in `/quiet` `PLATFORM_TIMEZONE` is unchanged and validated by the same IANA name check. |
 | `GRPC_ADDR` / `ADVERTISE_ADDR` | `0.0.0.0:9443` / hostname | Agent gRPC listener and advertised `https://host:port` endpoint baked into generated agent installers. |
@@ -162,8 +162,14 @@ What the `server` role does:
 
 1. Extracts the payload and copies `controld.exe` plus the agent factory binaries into
    `<DATA_DIR>\agent-bin`.
-2. Runs `controld.exe install-service` with the resolved paths, `--http-tls-cert`,
-   `--http-tls-key`, `--http-hosts` and, when set, `--advertise-addr`.
+2. For direct HTTPS (`HTTP_TLS_CERT`/`HTTP_TLS_KEY`), validates the pair, converts a DER
+   certificate to PEM, and stages the files at `<DATA_DIR>\portal-tls.crt` and
+   `<DATA_DIR>\portal-tls.key`. The key file gets the restricted ACL (current user,
+   Administrators and SYSTEM); a write or ACL failure rolls back the staged files and
+   fails the install. Repeated installs and upgrades are safe. It then runs
+   `controld.exe install-service` with the resolved paths, the managed
+   `--http-tls-cert`/`--http-tls-key` paths, `--http-hosts` and, when set,
+   `--advertise-addr`.
 3. Adds the Windows Firewall portal rule for the port of a non-loopback `HTTP_ADDR` (best
    effort, logged as a warning on failure; 443 with the default HTTPS bind) and tries to
    apply `PLATFORM_TIMEZONE`.
@@ -178,6 +184,53 @@ when `CLIENT_CA_CERT` is present), and creates the Start Menu shortcuts and TUI 
 
 Logs: `%TEMP%\sqlaudit-platform-setup.log`; for `server` and `full` the log is also copied
 to `<DATA_DIR>\logs\platform-setup.log`.
+
+## Renew the portal TLS certificate (direct mode)
+
+In direct mode `controld` terminates HTTPS itself and can renew the portal certificate
+without reinstalling or restarting the service. If TLS is terminated by IIS or another
+reverse proxy, `GET /api/settings/tls` reports `managed: false` and the certificate is
+renewed there instead; IIS support is not included in this release.
+
+- **Managed files.** New or upgraded direct HTTPS installs use
+  `<DATA_DIR>\portal-tls.crt` (public chain, PEM) and `<DATA_DIR>\portal-tls.key` (private
+  key, restricted to the current user, Administrators and SYSTEM), passed to
+  `controld install-service` as `--http-tls-cert`/`--http-tls-key`. Existing direct installs
+  that pass other `--http-tls-cert`/`--http-tls-key` paths keep using those paths; renewal
+  and hot reload work there too.
+- **Hot reload.** `controld` watches the configured certificate and key files with a
+  15-second background poll and a throttled file check during TLS handshakes (at most once
+  per second), comparing modification time and size. A valid matching pair replaces the
+  served certificate live through `tls.Config.GetCertificate`. A partial, invalid or
+  mismatched replacement is ignored: the previous working certificate stays served and the
+  service logs an error with the file paths and no key material. Startup still fails if the
+  initially configured pair is invalid.
+- **API or console update.** Sign in as an administrator and use the web console
+  **Ajustes › General › Certificado TLS** (Settings › General › Portal TLS certificate) or
+  the desktop console **Ajustes › Servidor › Certificado del portal** (Settings › Servidor ›
+  Portal TLS certificate). The panel shows subject, issuer, SANs, validity, days remaining
+  with an expiry warning, a host-mismatch warning when applicable, and the SHA-256
+  fingerprint, and lets you paste/load (web) or point to local PEM files (desktop) and
+  submit **Actualizar certificado** / **Update certificate**. The same operation is
+  `PUT /api/settings/tls` (`{"cert_pem":"...","key_pem":"..."}`; admin only, JSON
+  body at most 256 KiB). It validates the pair and host, atomically replaces the configured
+  files with rollback, and updates the served certificate immediately. The key travels once
+  over the current HTTPS connection, is never logged or returned, and is cleared from the
+  console after a successful update. See [HTTP API](../api/http.md) for the full contract
+  and [Error surfaces](errors.md) for exact error messages.
+- **External ACME renewal.** Point win-acme, Let's Encrypt/certbot or your ACME automation
+  at the configured paths (`<DATA_DIR>\portal-tls.crt` and `<DATA_DIR>\portal-tls.key` for
+  managed installs, or the custom paths given to `controld install-service`) so it writes
+  the renewed full chain and matching private key. The service picks up the new pair
+  without a restart, within the 15-second poll or on the next TLS handshake. If the tool
+  writes a partial or invalid pair, the previous certificate keeps serving while the error
+  is logged; the next valid write is picked up.
+- **Fallback if the certificate is already expired.** If clients reject the expired
+  certificate, the API and consoles may be unreachable. On the server, replace the managed
+  files (or the configured custom paths) with a valid matching pair; keep the key ACL on
+  Windows (`portal-tls.key`/the custom key file) and let hot reload pick it up, then verify
+  with `GET /api/settings/tls`. No service restart is needed for a valid pair. If you do
+  restart the service, place valid files first: startup fails on an invalid pair.
 
 ## Agents on database servers
 

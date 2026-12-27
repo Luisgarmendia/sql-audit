@@ -53,7 +53,7 @@ stateDiagram-v2
 make host-installer
 ```
 
-`VERSION` defaults to `0.1.75` (`Makefile` `VERSION ?= 0.1.75`) and is stamped into the Go binary
+`VERSION` defaults to `0.1.76` (`Makefile` `VERSION ?= 0.1.76`) and is stamped into the Go binary
 (`GO_VERSION_LDFLAGS`) and into every output name. The target builds `controld.exe`, the
 desktop console, the TUI panel, the platform and agent setup stubs and the release agent
 binary, then runs `packhost` (`Makefile`). Outputs in `dist/` (`README.md`;
@@ -157,12 +157,18 @@ installation is rejected with `Cannot change this installation from <current> to
 - `HTTP_HOSTS` (alias `HTTP_TLS_HOSTS`): comma-separated allowed `Host` names/IPs passed as
   `--http-hosts`; the non-loopback `PUBLIC_URL` host is added automatically.
 - `HTTP_TLS_CERT` / `HTTP_TLS_KEY`: required together. The certificate may be a PEM chain or a
-  DER certificate converted to `<data-dir>\http-tls-cert.pem`; the key must be PEM.
-  PKCS#12/PFX bundles are rejected with guidance to export PEM. Both paths are passed to
-  `install-service` (`--http-tls-cert`, `--http-tls-key`). In the wizard both fields offer an
-  **Examinar…** / **Browse…** button (native Windows file picker filtered to
-  PEM/CRT/CER/KEY); cancelling keeps the current path and non-Windows reports that the picker
-  is unavailable. Typed or pasted paths remain accepted.
+  DER certificate converted to PEM; the key must be PEM. The installer stages them at the
+  managed paths `<data-dir>\portal-tls.crt` and `<data-dir>\portal-tls.key`, gives the key a
+  restricted ACL (current user, Administrators, SYSTEM), rolls back on a copy or ACL failure,
+  and passes those managed paths to `install-service` (`--http-tls-cert`,
+  `--http-tls-key`). Repeated installs/upgrades are safe. PKCS#12/PFX bundles are rejected
+  with guidance to export PEM. In the wizard both fields offer an **Examinar…** /
+  **Browse…** button (native Windows file picker filtered to PEM/CRT/CER/KEY); cancelling
+  keeps the current path and non-Windows reports that the picker is unavailable. Typed or
+  pasted paths remain accepted. Replacing the managed files or updating from the consoles/API
+  renews the served certificate through hot reload without reinstalling; existing direct
+  installs configured with other `--http-tls-cert`/`--http-tls-key` paths also hot-reload
+  those files.
 - `CLIENT_CA_CERT`: readable CA bundle. `full` copies it to `%APPDATA%\SQL Audit Platform\server-ca.pem`
   and writes `ca_cert=server-ca.pem` in `server.conf`; `server` only validates the path and
   does not configure `controld` trust or copy it.
@@ -187,10 +193,15 @@ What an install does (`desktop/src/bin/platform_setup/core.rs:install`):
    `plan.rs:bin_path_under_install_dir`).
 3. Copies the role's payload files into the install directory and the agent-factory binaries
    into `<data-dir>\agent-bin` (not for `client`).
-4. For `full` and `server`, runs `controld.exe install-service --install-dir ... --data-dir ...
-   --http-addr ... --grpc-addr ... --agent-binary-dir ... [--advertise-addr ...]
-   [--http-tls-cert ... --http-tls-key ...] [--http-hosts ...]` (`plan.rs:install_service_args`),
-   adds the portal firewall rule when applicable and applies `PLATFORM_TIMEZONE`.
+4. For `full` and `server`, when direct HTTPS is configured, validates the TLS pair and
+   stages it at the managed paths `<data-dir>\portal-tls.crt` and
+   `<data-dir>\portal-tls.key` (derived from a DER certificate as PEM; key ACL restricted to
+   the current user, Administrators and SYSTEM; a copy or ACL failure restores the previous
+   files and aborts the install). It then runs `controld.exe install-service --install-dir ...
+   --data-dir ... --http-addr ... --grpc-addr ... --agent-binary-dir ... [--advertise-addr ...]
+   [--http-tls-cert ... --http-tls-key ...] [--http-hosts ...]` (`plan.rs:install_service_args`)
+   with the managed TLS paths, adds the portal firewall rule when applicable and applies
+   `PLATFORM_TIMEZONE`.
 5. Writes the role's client/provisioning files: `full` copies the admin token to
    `%APPDATA%\SQL Audit Platform\admin.token`, writes `api-base.txt` and `server.conf` from
    the portal URL (plus the `CLIENT_CA_CERT` copy), and creates shortcuts and the TUI command;
@@ -270,6 +281,15 @@ The binary replacement is all or nothing (`desktop/src/bin/platform_setup/upgrad
    `<DATA_DIR>\logs\platform-setup.log` names the file and the reason.
 
 ## Service install, status and uninstall
+
+Direct HTTPS installs keep the managed portal certificate and key under `<data-dir>`
+(`portal-tls.crt`, and `portal-tls.key` with the restricted ACL). The installer stages the
+pair and reapplies the key ACL on reinstall/upgrade; replacing those files, the external
+paths passed to `install-service`, or submitting a new pair from **Ajustes › General ›
+Certificado TLS** (web) / **Ajustes › Servidor › Certificado del portal** (desktop) or
+`PUT /api/settings/tls` renews the served certificate without reinstalling or restarting.
+A partial or invalid replacement keeps the previous working certificate. The step-by-step
+renewal procedure is in [Remote deployment](remote-deployment.md#renew-the-portal-tls-certificate-direct-mode).
 
 The service commands are subcommands of `controld` (`control-plane/cmd/controld/main.go`):
 

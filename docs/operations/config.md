@@ -50,8 +50,8 @@ value becomes the flag's default, so an explicit flag always wins.
 |---|---|---|---|
 | `--grpc-addr` / `CONTROLD_GRPC_ADDR` | `127.0.0.1:9443` | gRPC listen address for agent traffic | `control-plane/internal/config/config.go:load` |
 | `--http-addr` / `CONTROLD_HTTP_ADDR` | `127.0.0.1:8080` | read API and web UI listen address; a non-loopback address requires `--http-tls-cert`/`--http-tls-key` | `control-plane/internal/config/config.go:load` |
-| `--http-tls-cert` / `CONTROLD_HTTP_TLS_CERT` | unset | PEM certificate for HTTPS on the HTTP API; requires `--http-tls-key` | `control-plane/internal/config/config.go:load` |
-| `--http-tls-key` / `CONTROLD_HTTP_TLS_KEY` | unset | PEM private key for HTTPS on the HTTP API; requires `--http-tls-cert` | `control-plane/internal/config/config.go:load` |
+| `--http-tls-cert` / `CONTROLD_HTTP_TLS_CERT` | unset | PEM certificate chain for HTTPS on the HTTP API; requires `--http-tls-key`, loaded at startup (invalid fails startup) and reloaded live when the file changes | `control-plane/internal/config/config.go:load`; `control-plane/internal/api/portal_tls.go:NewPortalTLS` |
+| `--http-tls-key` / `CONTROLD_HTTP_TLS_KEY` | unset | PEM private key for HTTPS on the HTTP API; requires `--http-tls-cert`, reloaded together with the certificate without a restart | `control-plane/internal/config/config.go:load`; `control-plane/internal/api/portal_tls.go:NewPortalTLS` |
 | `--http-hosts` / `CONTROLD_HTTP_HOSTS` | unset | comma-separated additional `Host` header names/IPs allowed for the HTTP API; loopback hosts are always allowed | `control-plane/internal/config/config.go:load` |
 | `--db-path` / `CONTROLD_DB_PATH` | `controld.db`; for `controld service`: `<data-dir>/controld.db` when unset | embedded database file | `control-plane/internal/config/config.go:load` |
 | `--data-dir` / `CONTROLD_DATA_DIR` | `controld-data`; for `controld service`: the platform service data directory | directory for the CA, certificates and key file | `control-plane/internal/config/config.go:load` |
@@ -72,6 +72,17 @@ value becomes the flag's default, so an explicit flag always wins.
 | `--smtp-tls` / `CONTROLD_SMTP_TLS` | `starttls` when SMTP is configured | SMTP TLS mode: `starttls`, `tls` or `none` | `control-plane/internal/config/config.go:load` |
 | `--public-url` / `CONTROLD_PUBLIC_URL` | unset | public base URL of the web console (`http` or `https`, trailing `/` removed); when set, new-incident notifications include a link `<url>/?view=alarms&incident=<id>`; when unset no link is emitted | `control-plane/internal/config/config.go:load`, `control-plane/internal/config/config.go:NormalizePublicURL`, `control-plane/internal/rules/engine.go:incidentURL` |
 | `--insecure` | `false` | DEVELOPMENT ONLY: plaintext gRPC without mTLS or agent authentication; there is no environment counterpart | `control-plane/internal/config/config.go:load` |
+
+The HTTP TLS pair is served through a live holder (`api.PortalTLS`). It polls the configured
+files every 15 seconds in the background and checks them from TLS handshakes at most once
+per second (modification time and size), swapping only a complete matching pair that parses;
+a partial or invalid replacement keeps the previous certificate and logs an error without
+key material. The same holder is updated immediately when an administrator replaces the
+pair with `PUT /api/settings/tls` or the web/desktop certificate panels. The Windows
+installer stages direct HTTPS installs at the managed paths `<data-dir>/portal-tls.crt` and
+`<data-dir>/portal-tls.key` (key ACL restricted to the current user, Administrators and
+SYSTEM) and passes those paths to `install-service`; see
+[Remote deployment](remote-deployment.md#renew-the-portal-tls-certificate-direct-mode).
 
 Settings read outside the flag set:
 
@@ -273,7 +284,9 @@ The installer config file is `%APPDATA%\SQL Audit Platform\api-base.txt` on Wind
 `$HOME/.config/sql-audit/api-base.txt`) on Unix (`desktop/src/api.rs:api_base_config_path_for`).
 
 Settings › Servidor shows the effective URL, its source and the effective CA, and offers
-Probar conexión, Guardar and a Reiniciar consola action after saving; see
+Probar conexión, Guardar and a Reiniciar consola action after saving; it also includes the
+**Certificado del portal** / **Portal TLS certificate** section that shows the active portal
+certificate and updates it from local PEM paths; see
 [Remote deployment](remote-deployment.md).
 
 The terminal console `sqlaudit-tui` is configured separately (`--url`,
@@ -303,6 +316,11 @@ In the wizard:
 - Entering an `https://` `PUBLIC_URL` or a TLS certificate/key switches an untouched default
   `HTTP_ADDR` from `127.0.0.1:8080` to `0.0.0.0:443`; a custom bind is never overwritten and
   the portal firewall rule uses the resulting port. `/quiet` defaults stay unchanged.
+- Direct HTTPS installs stage the certificate chain (DER converted to PEM) and private key at
+  `<DATA_DIR>\portal-tls.crt` and `<DATA_DIR>\portal-tls.key`; the key gets a restricted ACL
+  (current user, Administrators, SYSTEM) and a copy/ACL failure rolls the staged files back
+  and fails the install. `install-service` receives those managed paths. Replacing the files
+  or updating through the consoles/API renews the served certificate without reinstalling.
 
 ## Web UI
 

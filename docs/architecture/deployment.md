@@ -86,9 +86,16 @@ one `controld issue-agent` uses by default (`control-plane/cmd/controld/main.go`
 | HTTP listen | `127.0.0.1:8080` | JSON API plus embedded web UI | `control-plane/internal/config/config.go:106`; `control-plane/internal/svc/plan.go:26` |
 | Advertise address | `https://<host>:<grpc-port>` | Must be an `https://host:port` URL; passed to agents as `CONTROLD_ADDR` | `control-plane/internal/config/config.go` `DeriveAdvertiseAddr`, `ValidateAdvertiseAddr` |
 | mTLS server files | `<data-dir>/server.crt`, `server.key`, `ca.crt` | `--tls-cert`, `--tls-key`, `--tls-ca` override | `control-plane/internal/config/config.go` `load` |
-| HTTP TLS | off | `--http-tls-cert`/`--http-tls-key`; a non-loopback HTTP bind refuses to start without them. The Windows installer passes the portal pair from `HTTP_TLS_CERT`/`HTTP_TLS_KEY` (PEM chain or DER certificate converted to PEM; key PEM) | `control-plane/internal/config/config.go` `ValidateHTTPConfig`; `desktop/src/bin/platform_setup/plan.rs` `install_service_args` |
+| HTTP TLS | off | `--http-tls-cert`/`--http-tls-key`; a non-loopback HTTP bind refuses to start without them, and an invalid initial pair fails startup. Served through `api.PortalTLS`/`tls.Config.GetCertificate`; changed files hot-reload (15 s background poll plus handshake stat check at most once per second, mtime+size), keeping the previous certificate on an invalid/partial replacement. The Windows installer stages the portal pair from `HTTP_TLS_CERT`/`HTTP_TLS_KEY` (PEM chain or DER certificate converted to PEM; key PEM) at `<data-dir>/portal-tls.crt` and `<data-dir>/portal-tls.key` (restricted key ACL; rollback on copy/ACL failure) and passes those managed paths to `install-service` | `control-plane/internal/config/config.go` `ValidateHTTPConfig`; `control-plane/internal/api/portal_tls.go`; `desktop/src/bin/platform_setup/core.rs:prepare_http_tls_config`; `desktop/src/bin/platform_setup/plan.rs` `install_service_args` |
 | HTTP Host allowlist | loopback only | `--http-hosts` adds names/IPs; the Windows installer also appends the non-loopback `PUBLIC_URL` host; other `Host` headers get `403 host not allowed` | `control-plane/internal/api/handler.go` `requireAllowedHosts`; `desktop/src/bin/platform_setup/plan.rs` `effective_http_hosts` |
 | Windows firewall | inbound TCP on the gRPC port (and portal port when the installer binds non-loopback) | gRPC rule `SQL Audit Platform agents (gRPC <port>)`; portal rule `SQL Audit Platform portal (HTTPS\|HTTP <port>)` added by the setup when elevated | `control-plane/internal/svc/plan.go` `FirewallRuleNameForPort`; `desktop/src/bin/platform_setup/plan.rs` `firewall_rule_for_bind` |
+
+The portal TLS certificate is served by the live `api.PortalTLS` holder: admin-only
+`GET/PUT /api/settings/tls` reports its metadata (or `managed:false` when controld does not
+terminate TLS) and atomically replaces the configured files and live holder (new key `0600`
+on Unix, existing modes preserved, rollback on failure, key never logged or returned).
+Existing direct installs configured with custom `--http-tls-cert`/`--http-tls-key` paths keep
+hot-reloading those paths in place. No database setting or migration is involved.
 
 The agent-facing channel is always mTLS unless the explicit `--insecure` development flag is
 set; `--insecure` serves plaintext gRPC without agent authentication
@@ -137,11 +144,13 @@ The setup stub accepts `/quiet`, `/role=full|server|client` (also `/server`, `/c
   `%APPDATA%\SQL Audit Platform`, creates shortcuts and the TUI `PATH` entry.
 - `server`: service + agent factory in the data directory; the admin token stays in
   `<data-dir>\admin.token`; no desktop/TUI copies, shortcuts, `PATH` entry or `%APPDATA%`
-  files. Portal fields pass `--http-tls-cert`, `--http-tls-key` and `--http-hosts` to
-  `install-service --http-addr`; a non-loopback bind requires TLS and an `https://`
-  `PUBLIC_URL`; the setup opens the portal firewall port when elevated and applies
-  `PLATFORM_TIMEZONE` best-effort after start. `PUBLIC_URL` is written to client outputs and
-  not passed to `controld` as `--public-url`.
+  files. Portal fields validate and stage the certificate/key at
+  `<data-dir>/portal-tls.crt` and `<data-dir>/portal-tls.key` (key ACL restricted, rollback on
+  failure) and pass those managed paths plus `--http-hosts` to `install-service
+  --http-addr`; a non-loopback bind requires TLS and an `https://` `PUBLIC_URL`; the setup
+  opens the portal firewall port when elevated and applies `PLATFORM_TIMEZONE` best-effort
+  after start. `PUBLIC_URL` is written to client outputs and not passed to `controld` as
+  `--public-url`.
 - `client`: desktop + TUI + shortcuts/commands only, with no service, data directory or
   admin token requirement; requires `SERVER_URL` (https remote, http loopback) and optional
   `CA_CERT` (copied to `server-ca.pem`), and writes `server.conf` and `api-base.txt`.
@@ -204,7 +213,9 @@ explicit role is rejected). For `full`/`server`, if the existing service belongs
 installation, the installer stops and deletes it, copies the new binaries and recreates and
 starts the service; the data directory contents are left in place (the installer only
 creates the directory and re-applies its ACL) (`control-plane/internal/svc/platform_windows.go`
-`installPlatform`, which checks `OwnsWindowsCommand` first). The installer also rewrites
+`installPlatform`, which checks `OwnsWindowsCommand` first). Direct HTTPS installs stage the
+certificate/key at the managed `portal-tls.crt`/`portal-tls.key` paths and reapply the key
+ACL; existing custom `--http-tls-cert`/`--http-tls-key` paths keep hot-reloading. The installer also rewrites
 `api-base.txt` and `server.conf` with the effective portal/server URL for `full` and
 `client`. The agent is upgraded the same way from a freshly generated installer, or by
 replacing the service through `agent-bin install`.

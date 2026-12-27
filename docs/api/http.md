@@ -1345,6 +1345,7 @@ session is required; viewers get 403 and anonymous callers 401.
 | GET, PUT | `/api/settings/smtp` | admin | `handler.go:214` → `settings.go:89` `handleSMTPSettings` |
 | POST | `/api/settings/smtp/test` | admin | `handler.go:215` → `settings.go:192` `handleSMTPTest` |
 | GET, PUT | `/api/settings/health` | admin | `handler.go:350` → `health_settings.go:34` `handleHealthSettings` |
+| GET, PUT | `/api/settings/tls` | admin | `handler.go` → `portal_tls.go` `handlePortalTLS` |
 | GET, PUT | `/api/settings/ldap` | admin | `handler.go:216` → `ldap_settings.go:86` `handleLDAPSettings` |
 | POST | `/api/settings/ldap/test` | admin | `handler.go:217` → `ldap_settings.go:215` `handleLDAPTest` |
 | GET | `/api/settings/ldap/groups` | admin | `handler.go` → `ldap_settings.go` `handleLDAPGroups` |
@@ -1468,6 +1469,41 @@ session is required; viewers get 403 and anonymous callers 401.
   `directory group search is not available` (code `unavailable`) if the
   directory client cannot search groups. The query is escaped per RFC 4515
   before it is placed in the filter.
+- **Portal TLS certificate.** `GET /api/settings/tls` (admin only) reports the
+  certificate `controld` serves when HTTPS is configured with
+  `--http-tls-cert`/`--http-tls-key`. Without those files it answers `200`
+  `{"managed": false, "reason": "controld does not terminate TLS"}` (plain HTTP
+  or TLS terminated by IIS/a reverse proxy). With HTTPS it answers `200`
+  `{"managed": true, "host_matches": bool, "certificate": {"subject",
+  "issuer", "dns_names": [...], "not_before", "not_after",
+  "fingerprint_sha256", "days_remaining"}}`: `not_before`/`not_after` are
+  RFC3339 UTC, `fingerprint_sha256` is the lowercase hex SHA-256 of the leaf
+  DER, `days_remaining` is the whole days remaining until `not_after` on the
+  server clock (negative once expired), and `host_matches` is `true` for
+  loopback requests, otherwise whether the leaf verifies the request `Host`
+  (port stripped, lowercased). No private key material is returned. The served
+  certificate is hot-reloaded from the configured files when they change, and
+  `PUT` refreshes it immediately.
+
+  `PUT /api/settings/tls` takes `{"cert_pem": "...", "key_pem": "..."}`
+  (full chain PEM + private key PEM) with `Content-Type: application/json`
+  (missing or different media type is 415 `content type must be application/json`),
+  at most 256 KiB (413 `request body too large`) and no unknown fields
+  (malformed JSON or extra fields are 400 `invalid JSON body`). It is available
+  only when controld terminates TLS; otherwise it answers 409 `portal tls is
+  not managed by controld`. Validation rejects with 400 `invalid certificate`,
+  400 `invalid private key`, 400 `certificate and key do not match`, 400
+  `certificate is not yet valid`, 400 `certificate is expired`, or 400
+  `certificate does not match host <host>` (non-loopback requests whose `Host`
+  the leaf does not verify; loopback requests skip that check). Rejected input
+  changes neither the configured files nor the served certificate. On success
+  the handler atomically replaces the configured certificate and key files with
+  rollback (preserving existing modes, new key `0600` on Unix), swaps the live
+  TLS holder immediately, records an admin audit entry with method, path and
+  status only, and answers `200 {"ok": true, "host_matches": bool,
+  "certificate": {...}}` with the same certificate metadata as `GET`; the key
+  is never returned or logged. Another method is 405 with `Allow: GET, PUT`;
+  viewers get 403.
 
 ### Cold archive settings
 
