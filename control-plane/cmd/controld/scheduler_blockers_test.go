@@ -90,7 +90,7 @@ func TestReportSchedulerConcurrentTicksClaimOnce(t *testing.T) {
 	release := make(chan struct{})
 	clock := now
 	sch := newTestScheduler(st, dataDir, &rules.Router{
-		Store: st, Deliverer: rules.NewDeliverer(nil), MasterKey: schedulerTestKey,
+		Store: st, Deliverer: loopbackDeliverer(), MasterKey: schedulerTestKey,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return now },
 	}, &clock)
 	sch.Build = func(_ context.Context, _ *store.Store, _ *slog.Logger, _ func() time.Time, _, _ string, _ url.Values) ([]byte, string, error) {

@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -277,5 +280,208 @@ func TestCheckerNoDescriptorPublished(t *testing.T) {
 	st = testChecker(srv, rel.pub).Check(context.Background())
 	if st.Err != "fetch latest.json: unexpected HTTP status 500" {
 		t.Fatalf("500 error = %q, want it unchanged", st.Err)
+	}
+}
+
+func TestCheckerParsesInstallerAndAgentSignatures(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	installerSig, err := SignArtifact(priv, "test-key", "1.2.3", 999, "installer-sha")
+	if err != nil {
+		t.Fatalf("sign installer: %v", err)
+	}
+	agentSig, err := SignArtifact(priv, "test-key", "1.2.3", 111, "agent-sha")
+	if err != nil {
+		t.Fatalf("sign agent: %v", err)
+	}
+	agentJSON, err := json.Marshal(AgentUpdateSignature{OS: "linux", Arch: "amd64", ArtifactSignature: agentSig})
+	if err != nil {
+		t.Fatalf("marshal agent signature: %v", err)
+	}
+	installerJSON, err := json.Marshal(installerSig)
+	if err != nil {
+		t.Fatalf("marshal installer signature: %v", err)
+	}
+	descriptor := `{"version":"1.2.3","installer":"setup.exe","sha256":"installer-sha","manifest":"m.json","installer_signature":` +
+		string(installerJSON) + `,"agent_updates":[` + string(agentJSON) + `]}`
+	env, err := Sign(priv, []byte(descriptor), "test-key")
+	if err != nil {
+		t.Fatalf("sign descriptor: %v", err)
+	}
+	rawEnv, err := env.JSON()
+	if err != nil {
+		t.Fatalf("envelope JSON: %v", err)
+	}
+	srv := newReleaseServer(t, releaseServer{descriptor: []byte(descriptor), sig: rawEnv})
+	st := testChecker(srv, pub).Check(context.Background())
+	if st.Err != "" {
+		t.Fatalf("Check error = %q", st.Err)
+	}
+	if st.InstallerSignature == nil || st.InstallerSignature.Size != 999 || st.InstallerSignature.SHA256 != "installer-sha" {
+		t.Fatalf("installer signature = %+v", st.InstallerSignature)
+	}
+	got, ok := st.AgentSignature("linux", "amd64", "1.2.3", "agent-sha", 111)
+	if !ok || got.KeyID != "test-key" || got.Version != "1.2.3" {
+		t.Fatalf("AgentSignature = %+v, %v", got, ok)
+	}
+	if _, ok := st.AgentSignature("linux", "amd64", "1.2.3", "other-sha", 111); ok {
+		t.Fatal("AgentSignature matched a different sha256")
+	}
+}
+
+func TestCheckerRejectsTamperedInnerSignatures(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	installerSig, err := SignArtifact(priv, "test-key", "1.2.3", 999, "installer-sha")
+	if err != nil {
+		t.Fatalf("sign installer: %v", err)
+	}
+	good, err := json.Marshal(installerSig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badSig := installerSig
+	badSig.Size = 1000
+	bad, err := json.Marshal(badSig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, inner := range map[string]string{
+		"tampered size": string(bad),
+		"missing key_id": func() string {
+			s := installerSig
+			s.KeyID = ""
+			raw, _ := json.Marshal(s)
+			return string(raw)
+		}(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			descriptor := `{"version":"1.2.3","installer":"setup.exe","sha256":"installer-sha","manifest":"m.json","installer_signature":` + inner + `}`
+			env, err := Sign(priv, []byte(descriptor), "test-key")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rawEnv, _ := env.JSON()
+			srv := newReleaseServer(t, releaseServer{descriptor: []byte(descriptor), sig: rawEnv})
+			st := testChecker(srv, pub).Check(context.Background())
+			if st.Err == "" || st.LatestVersion != "" {
+				t.Fatalf("Check accepted %s: %+v", name, st)
+			}
+		})
+	}
+	_ = good
+}
+
+func TestCheckerEnforcesSignedExpiry(t *testing.T) {
+	expired := `{"version":"1.2.3","installer":"setup.exe","sha256":"abc","manifest":"m.json","expires":"2026-01-31T09:00:00Z"}`
+	valid := `{"version":"1.2.3","installer":"setup.exe","sha256":"abc","manifest":"m.json","expires":"2026-02-02T09:00:00Z"}`
+	malformed := `{"version":"1.2.3","installer":"setup.exe","sha256":"abc","manifest":"m.json","expires":"not-a-time"}`
+
+	for name, tc := range map[string]struct {
+		descriptor string
+		wantErr    bool
+	}{
+		"expired refused":   {descriptor: expired, wantErr: true},
+		"future accepted":   {descriptor: valid},
+		"malformed refused": {descriptor: malformed, wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rel := newSignedRelease(t, tc.descriptor)
+			srv := newReleaseServer(t, releaseServer{descriptor: rel.descriptor, sig: rel.sig})
+			st := testChecker(srv, rel.pub).Check(context.Background())
+			if tc.wantErr {
+				if st.Err == "" || st.LatestVersion != "" {
+					t.Fatalf("Check = %+v, want error and no version", st)
+				}
+				if name == "expired refused" && !strings.Contains(st.Err, "expired") {
+					t.Fatalf("expired error = %q, want it to name the expiry", st.Err)
+				}
+				return
+			}
+			if st.Err != "" || st.LatestVersion != "1.2.3" {
+				t.Fatalf("Check = %+v, want valid descriptor accepted", st)
+			}
+			if st.Expires != "2026-02-02T09:00:00Z" {
+				t.Fatalf("Expires = %q, want the signed expiry", st.Expires)
+			}
+		})
+	}
+}
+
+func TestCheckerPersistsNextKeyOnlyAfterValidSignatureAndAcceptsIt(t *testing.T) {
+	pinnedPub, pinnedPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextPub, nextPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextKeyJSON := `"next_key":{"key_id":"next-key","public_key":"` + base64.StdEncoding.EncodeToString(nextPub) + `"}`
+	installerSig, err := SignArtifact(pinnedPriv, "test-key", "1.2.3", 3, "abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	installerSigJSON, err := json.Marshal(installerSig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := `{"version":"1.2.3","installer":"setup.exe","sha256":"abc","manifest":"m.json","expires":"2026-02-02T09:00:00Z","installer_signature":` + string(installerSigJSON) + `,` + nextKeyJSON + `}`
+	second := `{"version":"1.2.4","installer":"setup.exe","sha256":"def","manifest":"m.json","expires":"2026-02-02T09:00:00Z"}`
+
+	signWith := func(priv ed25519.PrivateKey, keyID, payload string) []byte {
+		t.Helper()
+		env, err := Sign(priv, []byte(payload), keyID)
+		if err != nil {
+			t.Fatalf("sign: %v", err)
+		}
+		raw, err := env.JSON()
+		if err != nil {
+			t.Fatalf("envelope JSON: %v", err)
+		}
+		return raw
+	}
+
+	dir := t.TempDir()
+	tamperedPath := t.TempDir()
+	// A next_key attached to a manifest with an invalid signature is ignored.
+	srvBad := newReleaseServer(t, releaseServer{descriptor: []byte(first), sig: signWith(pinnedPriv, "other-key", first)})
+	badChecker := Checker{URL: srvBad.URL + "/latest.json", Client: srvBad.Client(), PublicKey: pinnedPub, KeyID: "test-key", Now: func() time.Time { return checkNow }, TrustDir: tamperedPath}
+	if st := badChecker.Check(context.Background()); st.Err == "" {
+		t.Fatalf("tampered signature accepted: %+v", st)
+	}
+	if entries, _ := os.ReadDir(tamperedPath); len(entries) != 0 {
+		t.Fatalf("tampered manifest persisted trust state: %v", entries)
+	}
+
+	// A valid manifest signed by the pinned key persists next_key.
+	rel1 := signedRelease{pub: pinnedPub, priv: pinnedPriv, descriptor: []byte(first), sig: signWith(pinnedPriv, "test-key", first)}
+	srv1 := newReleaseServer(t, releaseServer{descriptor: rel1.descriptor, sig: rel1.sig})
+	c := Checker{URL: srv1.URL + "/latest.json", Client: srv1.Client(), PublicKey: pinnedPub, KeyID: "test-key", Now: func() time.Time { return checkNow }, TrustDir: dir}
+	st := c.Check(context.Background())
+	if st.Err != "" || st.LatestVersion != "1.2.3" {
+		t.Fatalf("first Check = %+v, want accepted", st)
+	}
+	if st.NextKey == nil || st.NextKey.KeyID != "next-key" || st.NextKey.PublicKey != base64.StdEncoding.EncodeToString(nextPub) {
+		t.Fatalf("NextKey = %+v, want signed next key", st.NextKey)
+	}
+	if st.InstallerSignature == nil || st.InstallerSignature.Expires != "2026-02-02T09:00:00Z" || st.InstallerSignature.NextKey == nil {
+		t.Fatalf("installer descriptor missing manifest metadata: %+v", st.InstallerSignature)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("trust dir entries = %v, %v; want the persisted next key", entries, err)
+	}
+
+	// A later manifest signed by the persisted next key is accepted.
+	srv2 := newReleaseServer(t, releaseServer{descriptor: []byte(second), sig: signWith(nextPriv, "next-key", second)})
+	c2 := Checker{URL: srv2.URL + "/latest.json", Client: srv2.Client(), PublicKey: pinnedPub, KeyID: "test-key", Now: func() time.Time { return checkNow }, TrustDir: dir}
+	st2 := c2.Check(context.Background())
+	if st2.Err != "" || st2.LatestVersion != "1.2.4" {
+		t.Fatalf("next-key signed Check = %+v, want accepted", st2)
 	}
 }

@@ -222,12 +222,14 @@ func TestUppercaseSchemeIsAcceptedAndDelivered(t *testing.T) {
 	var got int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { got++ }))
 	defer srv.Close()
-	target := "HTTP" + strings.TrimPrefix(srv.URL, "http") + "/x"
-	if err := ValidateHTTPURL(target); err != nil {
-		t.Fatalf("validate: %v", err)
+	if err := ValidateHTTPURL("HTTP://93.184.216.34/x"); err != nil {
+		t.Fatalf("validate public uppercase scheme: %v", err)
 	}
+	target := "HTTP" + strings.TrimPrefix(srv.URL, "http") + "/x"
 	n := Notification{Rule: store.AlarmRule{Name: "r", NotifyTarget: target}, GroupKey: "g"}
-	for name, nt := range map[string]Notifier{"webhook": NewWebhookNotifier(), "slack": NewSlackNotifier()} {
+	webhook, slack := NewWebhookNotifier(), NewSlackNotifier()
+	webhook.Client, slack.Client = loopbackHTTPClient(), loopbackHTTPClient()
+	for name, nt := range map[string]Notifier{"webhook": webhook, "slack": slack} {
 		if err := nt.Notify(context.Background(), n); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}

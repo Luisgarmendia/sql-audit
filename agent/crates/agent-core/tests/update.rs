@@ -11,7 +11,9 @@ use agent_core::pb::{
     ReportLogsSummary, ReportSummary,
 };
 use agent_core::{AgentUpdater, TlsConfig, UpdateError, VersionProbe};
+use base64::Engine;
 use common::Pki;
+use ring::signature::{Ed25519KeyPair, KeyPair};
 use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -40,20 +42,79 @@ struct Served {
     info_error: Option<tonic::Code>,
 }
 
+const TEST_KEY_ID: &str = "test-update-key";
+const TEST_KEY_SEED: [u8; 32] = [7u8; 32];
+const OTHER_KEY_SEED: [u8; 32] = [9u8; 32];
+const NEXT_KEY_ID: &str = "next-update-key";
+const NEXT_KEY_SEED: [u8; 32] = [11u8; 32];
+const FUTURE_EXPIRES: &str = "2099-01-01T00:00:00Z";
+const PAST_EXPIRES: &str = "2000-01-01T00:00:00Z";
+
+fn encode_base64(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn next_key_pb(seed: &[u8; 32]) -> agent_core::pb::NextKey {
+    agent_core::pb::NextKey {
+        key_id: NEXT_KEY_ID.into(),
+        public_key: encode_base64(&key_public(seed)),
+    }
+}
+
+fn sign_descriptor(
+    seed: &[u8; 32],
+    _key_id: &str,
+    version: &str,
+    size: u64,
+    sha256: &str,
+) -> Vec<u8> {
+    let pair = Ed25519KeyPair::from_seed_unchecked(seed).unwrap();
+    let payload = format!("{version}\n{size}\n{sha256}");
+    pair.sign(payload.as_bytes()).as_ref().to_vec()
+}
+
+fn key_public(seed: &[u8; 32]) -> [u8; 32] {
+    let pair = Ed25519KeyPair::from_seed_unchecked(seed).unwrap();
+    pair.public_key().as_ref().try_into().unwrap()
+}
+
 impl Served {
     fn new(version: &str) -> Self {
-        Self {
+        let mut served = Self {
             info: GetAgentUpdateInfoResponse {
                 available: true,
                 version: version.into(),
                 sha256: BINARY_SHA256.into(),
                 size: BINARY_LEN as u64,
+                signature: Vec::new(),
+                key_id: String::new(),
+                expires: FUTURE_EXPIRES.into(),
+                next_key: None,
             },
             binary: binary(),
             chunk: 100,
             truncate: None,
             info_error: None,
-        }
+        };
+        served.resign();
+        served
+    }
+
+    /// Re-signs the current descriptor fields with the test release key.
+    fn resign(&mut self) {
+        self.info.signature = sign_descriptor(
+            &TEST_KEY_SEED,
+            TEST_KEY_ID,
+            &self.info.version,
+            self.info.size,
+            &self.info.sha256,
+        );
+        self.info.key_id = TEST_KEY_ID.into();
+    }
+
+    fn clear_signature(&mut self) {
+        self.info.signature.clear();
+        self.info.key_id.clear();
     }
 }
 
@@ -245,6 +306,7 @@ fn make_updater(addr: SocketAddr, tls: TlsConfig, current: &str, staging: &Path)
         current,
         staging.to_path_buf(),
     )
+    .with_publisher_key(key_public(&TEST_KEY_SEED), TEST_KEY_ID)
     .with_version_probe(FakeProbe::reporting("0.2.0"))
 }
 
@@ -275,6 +337,35 @@ async fn wait_until(mut condition: impl FnMut() -> bool) {
         );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+}
+
+#[tokio::test]
+async fn staging_does_not_follow_a_pre_created_partial_link() {
+    bounded(async {
+        let (addr, _state, tls, _keep) = start_server(Served::new("0.2.0")).await;
+        let staging = tempfile::tempdir().unwrap();
+        let victim = staging.path().join("victim");
+        std::fs::write(&victim, b"unchanged").unwrap();
+        #[cfg(unix)]
+        let partial_name = "agent-bin.download";
+        #[cfg(windows)]
+        let partial_name = "agent-bin.exe.download";
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&victim, staging.path().join(partial_name)).unwrap();
+        #[cfg(windows)]
+        std::fs::hard_link(&victim, staging.path().join(partial_name)).unwrap();
+        let updater = make_updater(addr, tls, "0.1.0", staging.path());
+
+        let staged = updater
+            .check_and_stage()
+            .await
+            .unwrap()
+            .expect("a newer update is served");
+
+        assert_eq!(std::fs::read(&victim).unwrap(), b"unchanged");
+        assert_eq!(std::fs::read(&staged.path).unwrap(), binary());
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -354,6 +445,7 @@ async fn sha_mismatch_removes_the_partial_and_stages_nothing() {
     bounded(async {
         let mut served = Served::new("0.2.0");
         served.info.sha256 = "00".repeat(32);
+        served.resign();
         let (addr, state, tls, _keep) = start_server(served).await;
         let staging_dir = tempfile::tempdir().unwrap();
         let staging = staging_dir.path().join("update");
@@ -367,6 +459,29 @@ async fn sha_mismatch_removes_the_partial_and_stages_nothing() {
         );
         assert!(entries(&staging).is_empty(), "{:?}", entries(&staging));
         assert_eq!(state.download_calls.load(Ordering::SeqCst), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn advertised_size_above_the_256_mib_cap_is_rejected_before_any_download() {
+    bounded(async {
+        let mut served = Served::new("0.2.0");
+        served.info.size = 256 * 1024 * 1024 + 1;
+        served.resign();
+        let (addr, state, tls, _keep) = start_server(served).await;
+        let staging_root = tempfile::tempdir().unwrap();
+        let staging = staging_root.path().join("update");
+        let updater = make_updater(addr, tls, "0.1.0", &staging);
+
+        let error = updater.check_and_stage().await.unwrap_err();
+
+        assert!(
+            error.to_string().contains("exceeds"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(state.download_calls.load(Ordering::SeqCst), 0);
+        assert!(!staging.exists(), "nothing should have been written");
     })
     .await;
 }
@@ -403,6 +518,7 @@ async fn oversized_stream_removes_the_partial_and_stages_nothing() {
     bounded(async {
         let mut served = Served::new("0.2.0");
         served.info.size = (BINARY_LEN - 10) as u64;
+        served.resign();
         let (addr, _state, tls, _keep) = start_server(served).await;
         let staging_dir = tempfile::tempdir().unwrap();
         let staging = staging_dir.path().join("update");
@@ -441,7 +557,11 @@ async fn a_rejected_version_is_not_downloaded_but_a_newer_one_is() {
         assert_eq!(updater.check_and_stage().await.unwrap(), None);
         assert_eq!(state.download_calls.load(Ordering::SeqCst), 0);
 
-        state.served.lock().unwrap().info.version = "0.3.0".into();
+        {
+            let mut served = state.served.lock().unwrap();
+            served.info.version = "0.3.0".into();
+            served.resign();
+        }
         let staged = updater.check_and_stage().await.unwrap().expect("staged");
         assert_eq!(staged.version, "0.3.0");
         assert_eq!(state.download_calls.load(Ordering::SeqCst), 1);
@@ -462,8 +582,12 @@ async fn equal_older_dev_or_unavailable_versions_are_not_downloaded() {
             ("0.2.0", "dev"),
         ];
         for (served, current) in cases {
-            state.served.lock().unwrap().info.version = served.into();
-            state.served.lock().unwrap().info.available = true;
+            {
+                let mut state_served = state.served.lock().unwrap();
+                state_served.info.version = served.into();
+                state_served.info.available = true;
+                state_served.resign();
+            }
             let updater = make_updater(addr, tls.clone(), current, &staging);
             assert_eq!(
                 updater.check_and_stage().await.unwrap(),
@@ -579,7 +703,11 @@ async fn a_named_target_stages_immediately_instead_of_waiting_the_interval() {
         wait_until(|| state.info_calls.load(Ordering::SeqCst) >= 1).await;
 
         // The operator names the version the server now serves.
-        state.served.lock().unwrap().info.version = "0.2.0".into();
+        {
+            let mut served = state.served.lock().unwrap();
+            served.info.version = "0.2.0".into();
+            served.resign();
+        }
         target_tx.send(Some("0.2.0".into())).unwrap();
 
         wait_until(|| staging.path().join("staged.json").exists()).await;
@@ -661,6 +789,284 @@ async fn a_version_probe_failure_or_timeout_stages_nothing_and_rejects() {
             assert_eq!(entries(staging.path()), vec!["rejected.json".to_string()]);
             assert_eq!(rejected(staging.path()), vec!["0.2.0".to_string()]);
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn unsigned_descriptor_is_refused_before_download_and_probe() {
+    bounded(async {
+        let mut served = Served::new("0.2.0");
+        served.clear_signature();
+        let (addr, state, tls, _keep) = start_server(served).await;
+        let staging = tempfile::tempdir().unwrap();
+        let probe = FakeProbe::reporting("0.2.0");
+        let updater =
+            make_updater(addr, tls, "0.1.0", staging.path()).with_version_probe(probe.clone());
+
+        let error = updater.check_and_stage().await.unwrap_err();
+
+        assert!(
+            matches!(error, UpdateError::SignatureInvalid { .. }),
+            "unexpected error: {error}"
+        );
+        assert_eq!(state.download_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 0);
+        assert!(
+            entries(staging.path()).is_empty(),
+            "{:?}",
+            entries(staging.path())
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn wrong_publisher_key_or_key_id_is_refused_before_download_and_probe() {
+    bounded(async {
+        for wrong_key in [true, false] {
+            let mut served = Served::new("0.2.0");
+            if !wrong_key {
+                served.info.key_id = "another-key".into();
+                served.info.signature = sign_descriptor(
+                    &TEST_KEY_SEED,
+                    "another-key",
+                    &served.info.version,
+                    served.info.size,
+                    &served.info.sha256,
+                );
+            }
+            let (addr, state, tls, _keep) = start_server(served).await;
+            let staging = tempfile::tempdir().unwrap();
+            let probe = FakeProbe::reporting("0.2.0");
+            let mut updater =
+                make_updater(addr, tls, "0.1.0", staging.path()).with_version_probe(probe.clone());
+            if wrong_key {
+                updater = updater.with_publisher_key(key_public(&OTHER_KEY_SEED), TEST_KEY_ID);
+            }
+
+            let error = updater.check_and_stage().await.unwrap_err();
+
+            assert!(
+                matches!(error, UpdateError::SignatureInvalid { .. }),
+                "unexpected error: {error}"
+            );
+            assert_eq!(state.download_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(probe.calls.load(Ordering::SeqCst), 0);
+            assert!(entries(staging.path()).is_empty());
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn tampered_descriptor_fields_are_refused_before_download_and_probe() {
+    bounded(async {
+        let mut cases: Vec<(&str, Served)> = Vec::new();
+        let mut version = Served::new("0.2.0");
+        version.info.version = "0.2.1".into();
+        cases.push(("version", version));
+        let mut size = Served::new("0.2.0");
+        size.info.size += 1;
+        cases.push(("size", size));
+        let mut sha = Served::new("0.2.0");
+        sha.info.sha256 = "ff".repeat(32);
+        cases.push(("sha256", sha));
+        for (field, served) in cases {
+            let (addr, state, tls, _keep) = start_server(served).await;
+            let staging = tempfile::tempdir().unwrap();
+            let probe = FakeProbe::reporting("0.2.0");
+            let updater =
+                make_updater(addr, tls, "0.1.0", staging.path()).with_version_probe(probe.clone());
+
+            let error = updater.check_and_stage().await.unwrap_err();
+
+            assert!(
+                matches!(error, UpdateError::SignatureInvalid { .. }),
+                "tampered {field}: unexpected error: {error}"
+            );
+            assert_eq!(
+                state.download_calls.load(Ordering::SeqCst),
+                0,
+                "tampered {field}"
+            );
+            assert_eq!(probe.calls.load(Ordering::SeqCst), 0, "tampered {field}");
+            assert!(entries(staging.path()).is_empty(), "tampered {field}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn expired_descriptor_is_refused_before_download_and_probe() {
+    bounded(async {
+        let mut served = Served::new("0.2.0");
+        served.info.expires = PAST_EXPIRES.into();
+        served.info.next_key = Some(next_key_pb(&NEXT_KEY_SEED));
+        let (addr, state, tls, _keep) = start_server(served).await;
+        let staging = tempfile::tempdir().unwrap();
+        let probe = FakeProbe::reporting("0.2.0");
+        let updater =
+            make_updater(addr, tls, "0.1.0", staging.path()).with_version_probe(probe.clone());
+
+        let error = updater.check_and_stage().await.unwrap_err();
+
+        assert!(
+            error.to_string().contains("expired"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(state.download_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 0);
+        assert!(
+            entries(staging.path()).is_empty(),
+            "expired manifest wrote state: {:?}",
+            entries(staging.path())
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn expired_descriptor_does_not_block_the_updater_loop() {
+    bounded(async {
+        let mut served = Served::new("0.2.0");
+        served.info.expires = PAST_EXPIRES.into();
+        let (addr, state, tls, _keep) = start_server(served).await;
+        let staging = tempfile::tempdir().unwrap();
+        let updater = make_updater(addr, tls, "0.1.0", staging.path())
+            .with_check_interval(Duration::from_millis(10));
+        let (tx, rx) = watch::channel(false);
+        let (_target_tx, target_rx) = watch::channel(None);
+        let task = tokio::spawn(async move { updater.run(rx, target_rx).await });
+        wait_until(|| state.info_calls.load(Ordering::SeqCst) >= 2).await;
+        tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("updater did not stop")
+            .unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn valid_future_expires_is_accepted() {
+    bounded(async {
+        let mut served = Served::new("0.2.0");
+        served.info.expires = "2098-06-07T08:09:10Z".into();
+        served.resign();
+        let (addr, state, tls, _keep) = start_server(served).await;
+        let staging = tempfile::tempdir().unwrap();
+        let updater = make_updater(addr, tls, "0.1.0", staging.path());
+
+        let staged = updater
+            .check_and_stage()
+            .await
+            .unwrap()
+            .expect("valid expires accepted");
+        assert_eq!(staged.version, "0.2.0");
+        assert_eq!(state.download_calls.load(Ordering::SeqCst), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn next_key_is_persisted_0600_only_after_a_valid_signature_and_accepts_rotated_updates() {
+    bounded(async {
+        let mut served = Served::new("0.2.0");
+        served.info.next_key = Some(next_key_pb(&NEXT_KEY_SEED));
+        served.resign();
+        let (addr, state, tls, _keep) = start_server(served).await;
+        let staging = tempfile::tempdir().unwrap();
+        let updater = make_updater(addr, tls.clone(), "0.1.0", staging.path());
+
+        let staged = updater
+            .check_and_stage()
+            .await
+            .unwrap()
+            .expect("first update");
+        assert_eq!(staged.version, "0.2.0");
+
+        let trust_path = staging.path().join("next-key.json");
+        let stored = std::fs::read(&trust_path).expect("next-key.json persisted");
+        let stored: serde_json::Value = serde_json::from_slice(&stored).unwrap();
+        assert_eq!(stored["key_id"], NEXT_KEY_ID);
+        assert_eq!(
+            stored["public_key"],
+            encode_base64(&key_public(&NEXT_KEY_SEED))
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&trust_path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+
+        {
+            let mut served = state.served.lock().unwrap();
+            served.info.version = "0.3.0".into();
+            served.info.key_id = NEXT_KEY_ID.into();
+            served.info.signature = sign_descriptor(
+                &NEXT_KEY_SEED,
+                NEXT_KEY_ID,
+                "0.3.0",
+                served.info.size,
+                &served.info.sha256,
+            );
+            served.info.next_key = None;
+        }
+        let rotated = make_updater(addr, tls, "0.2.0", staging.path())
+            .with_version_probe(FakeProbe::reporting("0.3.0"));
+        let staged = rotated
+            .check_and_stage()
+            .await
+            .unwrap()
+            .expect("manifest signed by persisted next key accepted");
+        assert_eq!(staged.version, "0.3.0");
+        assert_eq!(state.download_calls.load(Ordering::SeqCst), 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn next_key_on_a_tampered_manifest_is_ignored() {
+    bounded(async {
+        let mut served = Served::new("0.2.0");
+        served.info.next_key = Some(next_key_pb(&NEXT_KEY_SEED));
+        served.info.version = "0.2.1".into();
+        let (addr, state, tls, _keep) = start_server(served).await;
+        let staging = tempfile::tempdir().unwrap();
+        let updater = make_updater(addr, tls.clone(), "0.1.0", staging.path());
+
+        let error = updater.check_and_stage().await.unwrap_err();
+        assert!(
+            matches!(error, UpdateError::SignatureInvalid { .. }),
+            "unexpected error: {error}"
+        );
+        assert!(!staging.path().join("next-key.json").exists());
+
+        // The next key was not persisted, so a manifest signed by it is still refused.
+        {
+            let mut served = state.served.lock().unwrap();
+            served.info.version = "0.3.0".into();
+            served.info.key_id = NEXT_KEY_ID.into();
+            served.info.signature = sign_descriptor(
+                &NEXT_KEY_SEED,
+                NEXT_KEY_ID,
+                "0.3.0",
+                served.info.size,
+                &served.info.sha256,
+            );
+            served.info.next_key = None;
+        }
+        let error = updater.check_and_stage().await.unwrap_err();
+        assert!(
+            matches!(error, UpdateError::SignatureInvalid { .. }),
+            "unexpected error: {error}"
+        );
+        assert_eq!(state.download_calls.load(Ordering::SeqCst), 0);
+        assert!(!staging.path().join("next-key.json").exists());
     })
     .await;
 }

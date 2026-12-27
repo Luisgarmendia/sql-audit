@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -306,6 +307,112 @@ func TestEvidenceIncidentEndpointRelatedEventsAndChanges(t *testing.T) {
 
 	if w := evidenceRequest(t, h, "/api/evidence?incident_id=nope", viewer); w.Code != http.StatusNotFound {
 		t.Fatalf("unknown incident = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestEvidenceRejectsOversizedRange(t *testing.T) {
+	now := time.Date(2026, 2, 2, 12, 0, 0, 0, time.UTC)
+	h, st, _ := newEvidenceEnv(t, now)
+	seedEvidenceEvents(t, st)
+	viewer := viewerToken(t, st)
+	for _, target := range []string{
+		"/api/evidence?from=2026-01-01T00:00:00Z&to=2027-01-03T00:00:00Z",
+		"/api/evidence?from=2026-01-01T00:00:00Z&to=2027-01-02T00:00:01Z",
+	} {
+		w := evidenceRequest(t, h, target, viewer)
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("%s = %d %s, want 422", target, w.Code, w.Body)
+		}
+		if strings.TrimSpace(w.Body.String()) != `{"error":"range must be at most 366 days"}` {
+			t.Fatalf("%s body = %s", target, w.Body)
+		}
+		if strings.HasPrefix(w.Header().Get("Content-Type"), "application/zip") {
+			t.Fatalf("%s returned a zip for an oversized range", target)
+		}
+	}
+	// The maximum inclusive range is still accepted.
+	if w := evidenceRequest(t, h, "/api/evidence?from=2026-01-01T00:00:00Z&to=2027-01-02T00:00:00Z", viewer); w.Code != http.StatusOK {
+		t.Fatalf("exact maximum range = %d %s, want 200", w.Code, w.Body)
+	}
+}
+
+func TestEvidenceRejectsTooManyRows(t *testing.T) {
+	now := time.Date(2026, 2, 2, 12, 0, 0, 0, time.UTC)
+	h, st, _ := newEvidenceEnv(t, now)
+	ctx := context.Background()
+	at := time.Date(2026, 2, 1, 9, 0, 0, 0, time.UTC)
+	const evidenceRowCap = 10000
+	total := evidenceRowCap + 1
+	events := make([]store.Event, 0, total)
+	for i := 0; i < total; i++ {
+		events = append(events, store.Event{
+			ID: fmt.Sprintf("cap-%05d", i), OccurredAt: at.Add(time.Duration(i) * time.Millisecond),
+			ReceivedAt: at, InstanceID: "i1", Engine: "sql_server", Category: "login",
+			Action: "LOGIN_FAILED", Principal: "alice", Success: false, Severity: "info",
+			SessionID: "s", SequenceNo: uint64(i + 1), Raw: `{}`,
+		})
+	}
+	accepted, duplicates, rejected, err := st.InsertBatch(ctx, events)
+	if err != nil || accepted != total || duplicates != 0 || rejected != 0 {
+		t.Fatalf("seed = %d/%d/%d err=%v, want %d/0/0", accepted, duplicates, rejected, err, total)
+	}
+	viewer := viewerToken(t, st)
+	target := "/api/evidence?from=2026-02-01T00:00:00Z&to=2026-02-02T00:00:00Z&instance_id=i1"
+	w := evidenceRequest(t, h, target, viewer)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("range over row cap = %d %s, want 413", w.Code, w.Body)
+	}
+	if strings.TrimSpace(w.Body.String()) != fmt.Sprintf(`{"error":"evidence exceeds maximum row count of %d"}`, evidenceRowCap) {
+		t.Fatalf("row cap body = %s", w.Body)
+	}
+
+	rule, err := st.CreateRule(ctx, store.AlarmRule{
+		Name: "cap rule", Filter: store.AlarmFilter{Category: "login"}, GroupBy: []string{"principal"},
+		Threshold: total, WindowSeconds: 3600, NotifyChannel: "log", Enabled: true,
+	}, now.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := store.GroupKey(rule.GroupBy, []string{"alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inc, err := st.OpenIncident(ctx, rule.ID, key, total, at, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = evidenceRequest(t, h, "/api/evidence?incident_id="+inc.ID, viewer)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("incident over row cap = %d %s, want 413", w.Code, w.Body)
+	}
+	if strings.TrimSpace(w.Body.String()) != fmt.Sprintf(`{"error":"evidence exceeds maximum row count of %d"}`, evidenceRowCap) {
+		t.Fatalf("incident row cap body = %s", w.Body)
+	}
+}
+
+func TestEvidenceIncidentRejectsOversizedRange(t *testing.T) {
+	now := time.Date(2026, 2, 2, 12, 0, 0, 0, time.UTC)
+	h, st, _ := newEvidenceEnv(t, now)
+	ctx := context.Background()
+	rule, err := st.CreateRule(ctx, store.AlarmRule{
+		Name: "old rule", Filter: store.AlarmFilter{Category: "login"}, GroupBy: []string{"principal"},
+		Threshold: 1, WindowSeconds: 60, NotifyChannel: "log", Enabled: true,
+	}, now.Add(-500*24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := now.Add(-400 * 24 * time.Hour)
+	inc, err := st.OpenIncident(ctx, rule.ID, `{"principal":"alice"}`, 1, opened, opened)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewer := viewerToken(t, st)
+	w := evidenceRequest(t, h, "/api/evidence?incident_id="+inc.ID, viewer)
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("incident oversized range = %d %s, want 422", w.Code, w.Body)
+	}
+	if strings.TrimSpace(w.Body.String()) != `{"error":"range must be at most 366 days"}` {
+		t.Fatalf("incident oversized range body = %s", w.Body)
 	}
 }
 

@@ -3,7 +3,10 @@ package ingest_test
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -28,6 +31,7 @@ import (
 	"github.com/sqlaudit/control-plane/internal/ingest"
 	pb "github.com/sqlaudit/control-plane/internal/pb/audit/v1"
 	"github.com/sqlaudit/control-plane/internal/store"
+	"github.com/sqlaudit/control-plane/internal/update"
 	"github.com/sqlaudit/control-plane/internal/version"
 )
 
@@ -56,7 +60,9 @@ func TestDownloadAgentUpdateReassemblesExactFile(t *testing.T) {
 		content[i] = byte(i*7 + i/251)
 	}
 	path := writeAgentBinary(t, content)
-	c, _ := setupWith(t, true, ingest.WithAgentBinary(path), ingest.WithAgentVersionRunner(fixedVersion))
+	key := newTestUpdateKey(t)
+	opts := append([]ingest.Option{ingest.WithAgentBinary(path), ingest.WithAgentVersionRunner(fixedVersion)}, key.options()...)
+	c, _ := setupWith(t, true, opts...)
 	ctx := context.Background()
 
 	info, err := c.GetAgentUpdateInfo(ctx, &pb.GetAgentUpdateInfoRequest{})
@@ -144,8 +150,10 @@ func TestAgentUpdateRequiresAgentAuthentication(t *testing.T) {
 func TestAgentUpdateOverMTLS(t *testing.T) {
 	content := []byte("mtls served agent binary")
 	path := writeAgentBinary(t, content)
+	key := newTestUpdateKey(t)
 	env := startMTLSWith(t, func(*ca.CA, *store.Store) []ingest.Option {
-		return []ingest.Option{ingest.WithAgentBinary(path), ingest.WithAgentVersionRunner(fixedVersion)}
+		opts := []ingest.Option{ingest.WithAgentBinary(path), ingest.WithAgentVersionRunner(fixedVersion)}
+		return append(opts, key.options()...)
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -216,7 +224,9 @@ func TestGetAgentUpdateInfoReportsProbedVersion(t *testing.T) {
 	content := []byte("probed binary")
 	path := writeAgentBinary(t, content)
 	fr := &fakeRunner{out: "9.8.7\n"}
-	c, _ := setupWith(t, true, ingest.WithAgentBinary(path), ingest.WithAgentVersionRunner(fr.run))
+	key := newTestUpdateKey(t)
+	opts := append([]ingest.Option{ingest.WithAgentBinary(path), ingest.WithAgentVersionRunner(fr.run)}, key.options()...)
+	c, _ := setupWith(t, true, opts...)
 
 	info, err := c.GetAgentUpdateInfo(context.Background(), &pb.GetAgentUpdateInfoRequest{})
 	if err != nil {
@@ -251,7 +261,9 @@ func TestGetAgentUpdateInfoUnknownVersionIsUnavailableAndLogged(t *testing.T) {
 func TestGetAgentUpdateInfoCachesByFile(t *testing.T) {
 	path := writeAgentBinary(t, []byte("first contents"))
 	fr := &fakeRunner{out: "1.0.0"}
-	c, _ := setupWith(t, true, ingest.WithAgentBinary(path), ingest.WithAgentVersionRunner(fr.run))
+	key := newTestUpdateKey(t)
+	opts := append([]ingest.Option{ingest.WithAgentBinary(path), ingest.WithAgentVersionRunner(fr.run)}, key.options()...)
+	c, _ := setupWith(t, true, opts...)
 	ctx := context.Background()
 	get := func() *pb.GetAgentUpdateInfoResponse {
 		info, err := c.GetAgentUpdateInfo(ctx, &pb.GetAgentUpdateInfoRequest{})
@@ -383,7 +395,9 @@ func TestAgentUpdateServesTheBinaryOfTheRequestedPlatform(t *testing.T) {
 		}
 		return path
 	}
-	c, _ := setupWith(t, true, ingest.WithAgentBinaryResolver(resolver), ingest.WithAgentVersionRunner(fixedVersion))
+	key := newTestUpdateKey(t)
+	opts := append([]ingest.Option{ingest.WithAgentBinaryResolver(resolver), ingest.WithAgentVersionRunner(fixedVersion)}, key.options()...)
+	c, _ := setupWith(t, true, opts...)
 
 	// The host platform is probed with --version (runner reports 1.0.0).
 	ctx := platformCtx(hostOS, hostArch)
@@ -447,5 +461,142 @@ func TestAgentUpdateRejectsMalformedPlatform(t *testing.T) {
 	}
 	if called {
 		t.Fatal("resolver ran for a malformed platform")
+	}
+}
+
+type testUpdateKey struct {
+	pub  ed25519.PublicKey
+	priv ed25519.PrivateKey
+	id   string
+}
+
+func newTestUpdateKey(t *testing.T) testUpdateKey {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return testUpdateKey{pub: pub, priv: priv, id: "test-update-key"}
+}
+
+func (k testUpdateKey) options() []ingest.Option {
+	return []ingest.Option{
+		ingest.WithUpdatePublisher(k.pub, k.id),
+		ingest.WithAgentUpdateSignatures(func(_, _, version, sha string, size uint64) (update.ArtifactSignature, bool) {
+			sig, err := update.SignArtifact(k.priv, k.id, version, size, sha)
+			if err != nil {
+				return update.ArtifactSignature{}, false
+			}
+			return sig, true
+		}),
+	}
+}
+
+func TestGetAgentUpdateInfoCarriesPublisherSignature(t *testing.T) {
+	content := []byte("signed served agent binary")
+	path := writeAgentBinary(t, content)
+	key := newTestUpdateKey(t)
+	opts := append([]ingest.Option{ingest.WithAgentBinary(path), ingest.WithAgentVersionRunner(func(context.Context, string) (string, error) { return "9.8.7", nil })}, key.options()...)
+	c, _ := setupWith(t, true, opts...)
+
+	info, err := c.GetAgentUpdateInfo(context.Background(), &pb.GetAgentUpdateInfoRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.GetAvailable() || info.GetKeyId() != key.id {
+		t.Fatalf("info = %+v, want available with key_id %q", info, key.id)
+	}
+	want, err := update.SignArtifact(key.priv, key.id, "9.8.7", uint64(len(content)), sha256Hex(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBytes, err := want.SignatureBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(info.GetSignature(), wantBytes) {
+		t.Fatalf("signature = %x, want %x", info.GetSignature(), wantBytes)
+	}
+	if err := want.Verify(key.pub, key.id); err != nil {
+		t.Fatalf("served signature does not verify: %v", err)
+	}
+}
+
+func TestGetAgentUpdateInfoRefusesUnsignedOrWrongKeyDescriptor(t *testing.T) {
+	content := []byte("served agent binary")
+	path := writeAgentBinary(t, content)
+	good := newTestUpdateKey(t)
+	bad := newTestUpdateKey(t)
+	tampered := func() (update.ArtifactSignature, bool) {
+		sig, err := update.SignArtifact(good.priv, good.id, "8.8.8", uint64(len(content)), sha256Hex(content))
+		if err != nil {
+			return update.ArtifactSignature{}, false
+		}
+		return sig, true
+	}
+	cases := map[string][]ingest.Option{
+		"missing provider": {ingest.WithUpdatePublisher(good.pub, good.id)},
+		"wrong key": {
+			ingest.WithUpdatePublisher(good.pub, good.id),
+			ingest.WithAgentUpdateSignatures(func(_, _, version, sha string, size uint64) (update.ArtifactSignature, bool) {
+				sig, err := update.SignArtifact(bad.priv, bad.id, version, size, sha)
+				return sig, err == nil
+			}),
+		},
+		"tampered payload": {
+			ingest.WithUpdatePublisher(good.pub, good.id),
+			ingest.WithAgentUpdateSignatures(func(string, string, string, string, uint64) (update.ArtifactSignature, bool) {
+				return tampered()
+			}),
+		},
+	}
+	for name, extra := range cases {
+		t.Run(name, func(t *testing.T) {
+			opts := append([]ingest.Option{ingest.WithAgentBinary(path), ingest.WithAgentVersionRunner(fixedVersion)}, extra...)
+			c, _ := setupWith(t, true, opts...)
+			info, err := c.GetAgentUpdateInfo(context.Background(), &pb.GetAgentUpdateInfoRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.GetAvailable() || len(info.GetSignature()) != 0 || info.GetKeyId() != "" {
+				t.Fatalf("info = %+v, want unsigned/refused descriptor", info)
+			}
+		})
+	}
+}
+
+func TestGetAgentUpdateInfoCarriesManifestExpiryAndNextKey(t *testing.T) {
+	content := []byte("served agent binary with rotation metadata")
+	path := writeAgentBinary(t, content)
+	key := newTestUpdateKey(t)
+	nextPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextKey := &update.NextKey{KeyID: "next-update-key", PublicKey: base64.StdEncoding.EncodeToString(nextPub)}
+	resolver := func(_, _, version, sha string, size uint64) (update.ArtifactSignature, bool) {
+		sig, err := update.SignArtifact(key.priv, key.id, version, size, sha)
+		if err != nil {
+			return update.ArtifactSignature{}, false
+		}
+		sig.Expires = "2030-01-02T03:04:05Z"
+		sig.NextKey = nextKey
+		return sig, true
+	}
+	c, _ := setupWith(t, true,
+		ingest.WithAgentBinary(path),
+		ingest.WithAgentVersionRunner(func(context.Context, string) (string, error) { return "9.8.7", nil }),
+		ingest.WithUpdatePublisher(key.pub, key.id),
+		ingest.WithAgentUpdateSignatures(resolver),
+	)
+	info, err := c.GetAgentUpdateInfo(context.Background(), &pb.GetAgentUpdateInfoRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.GetAvailable() || info.GetExpires() != "2030-01-02T03:04:05Z" {
+		t.Fatalf("info = %+v, want available with expiry", info)
+	}
+	if info.GetNextKey() == nil || info.GetNextKey().GetKeyId() != nextKey.KeyID || info.GetNextKey().GetPublicKey() != nextKey.PublicKey {
+		t.Fatalf("next_key = %+v, want %+v", info.GetNextKey(), nextKey)
 	}
 }

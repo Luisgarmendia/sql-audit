@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -11,13 +12,18 @@ import (
 
 	"github.com/sqlaudit/control-plane/internal/archive"
 	"github.com/sqlaudit/control-plane/internal/i18n"
+	"github.com/sqlaudit/control-plane/internal/reports"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
+// maxEvidenceRows caps one evidence package; over-limit requests are rejected
+// before the events are loaded.
+const maxEvidenceRows = 10000
+
 // EvidenceStore is the event query persistence the evidence endpoint needs.
 type EvidenceStore interface {
-	QueryEventsForEvidence(ctx context.Context, f store.EventFilter) ([]store.Event, error)
-	IncidentEvidenceEvents(ctx context.Context, sc store.IncidentScope) ([]store.Event, error)
+	QueryEventsForEvidenceBounded(ctx context.Context, f store.EventFilter, maxRows int) ([]store.Event, error)
+	IncidentEvidenceEventsBounded(ctx context.Context, sc store.IncidentScope, maxRows int) ([]store.Event, error)
 }
 
 // configIncidentChangesStore is the language-aware config change query the
@@ -86,12 +92,20 @@ func (s *server) evidenceIncident(w http.ResponseWriter, r *http.Request, id str
 	if !ok {
 		return
 	}
+	if sc.To.Sub(sc.From) > reports.MaxRangeDays*24*time.Hour {
+		writeError(w, http.StatusUnprocessableEntity, fmt.Sprintf("range must be at most %d days", reports.MaxRangeDays))
+		return
+	}
 	key := s.archiveKey(w)
 	if key == nil {
 		return
 	}
-	events, err := s.store.IncidentEvidenceEvents(r.Context(), sc)
+	events, err := s.store.IncidentEvidenceEventsBounded(r.Context(), sc, maxEvidenceRows)
 	if err != nil {
+		if errors.Is(err, store.ErrEvidenceTooManyEvents) {
+			writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("evidence exceeds maximum row count of %d", maxEvidenceRows))
+			return
+		}
 		s.internalError(w, "query incident evidence events failed", err, "incident_id", id)
 		return
 	}
@@ -213,6 +227,10 @@ func (s *server) evidenceRange(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "to must be after from")
 		return
 	}
+	if to.Sub(from) > reports.MaxRangeDays*24*time.Hour {
+		writeError(w, http.StatusUnprocessableEntity, fmt.Sprintf("range must be at most %d days", reports.MaxRangeDays))
+		return
+	}
 	f := store.EventFilter{
 		From: from.UTC(), To: to.UTC(),
 		InstanceID: strings.TrimSpace(q.Get("instance_id")),
@@ -239,8 +257,12 @@ func (s *server) evidenceRange(w http.ResponseWriter, r *http.Request) {
 	if key == nil {
 		return
 	}
-	events, err := s.store.QueryEventsForEvidence(r.Context(), f)
+	events, err := s.store.QueryEventsForEvidenceBounded(r.Context(), f, maxEvidenceRows)
 	if err != nil {
+		if errors.Is(err, store.ErrEvidenceTooManyEvents) {
+			writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("evidence exceeds maximum row count of %d", maxEvidenceRows))
+			return
+		}
 		s.internalError(w, "query evidence events failed", err)
 		return
 	}
@@ -266,7 +288,7 @@ func (s *server) evidenceRange(w http.ResponseWriter, r *http.Request) {
 func writeEvidenceZip(w http.ResponseWriter, data []byte, filename string) {
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-	w.Header().Set("Cache-Control", "no-store")
+	noStore(w)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 }

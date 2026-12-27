@@ -116,12 +116,8 @@ impl OrderLedger {
     }
 
     fn save(&self, record: &Record) -> std::io::Result<()> {
-        let mut tmp = self.path.clone().into_os_string();
-        tmp.push(".tmp");
-        let mut file = std::fs::File::create(&tmp)?;
-        serde_json::to_writer(&mut file, record)?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, &self.path)
+        let body = serde_json::to_vec(record)?;
+        crate::safefs::write_atomic(&self.path, &body)
     }
 }
 

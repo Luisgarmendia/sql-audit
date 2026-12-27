@@ -30,9 +30,34 @@ fn log_path(args: &[String], exe_dir: &std::path::Path) -> std::path::PathBuf {
     dir.join("logs").join("agent.log")
 }
 
+/// Shared startup validation for the service path: the data directory must not be
+/// writable by another principal. A failure is also written to the service log
+/// because tracing is initialized later on that path.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn validate_service_startup(data_dir: &std::path::Path, log_path: &std::path::Path) -> Result<()> {
+    let result = crate::validate_data_dir(data_dir);
+    if let Err(error) = &result {
+        let line = format!("ERROR agent data directory validation failed: {error:#}\n");
+        let logged = crate::logfile::SizeCappedLog::open(log_path, crate::logfile::MAX_LOG_BYTES)
+            .and_then(|mut log| {
+                use std::io::Write;
+                log.write_all(line.as_bytes())?;
+                log.flush()
+            });
+        match logged {
+            Ok(()) => {}
+            Err(write_error) => {
+                eprintln!("{line}warning: could not write the service log: {write_error}");
+            }
+        }
+        eprintln!("{}", line.trim_end());
+    }
+    result
+}
+
 #[cfg(windows)]
 mod windows {
-    use super::log_path;
+    use super::{log_path, validate_service_startup};
     use crate::config;
     use crate::logfile::{SizeCappedLog, MAX_LOG_BYTES};
     use crate::plan::SERVICE_PREFIX;
@@ -152,6 +177,7 @@ mod windows {
         let log_path = log_path(&args, &exe_dir);
         let data_dir =
             crate::config::early_data_dir(&args, |key| std::env::var(key).ok(), Some(&exe_dir));
+        validate_service_startup(&data_dir, &log_path)?;
         let _lock = crate::platform::acquire_instance_lock(&data_dir)?;
         // Running is reported first: the SCM names this process as the service's
         // only from then on, and the guard needs that to read its own settings.
@@ -179,7 +205,7 @@ mod windows {
         use tracing_subscriber::prelude::*;
         let fmt_layer = tracing_subscriber::fmt::layer()
             .with_ansi(false)
-            .with_writer(log.into_writer())
+            .with_writer(crate::RedactingMakeWriter::new(log.into_writer()))
             .with_filter(
                 EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
             );
@@ -259,5 +285,63 @@ mod tests {
             log_path(&[], Path::new("/exe")),
             Path::new("/exe").join("logs").join("agent.log")
         );
+    }
+
+    #[test]
+    fn service_log_writer_redacts_secrets_before_writing_agent_log() {
+        use std::io::Write;
+        use tracing_subscriber::fmt::MakeWriter;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("logs").join("agent.log");
+        let log =
+            crate::logfile::SizeCappedLog::open(&path, crate::logfile::MAX_LOG_BYTES).unwrap();
+        let make = crate::RedactingMakeWriter::new(log.into_writer());
+        let mut writer = make.make_writer();
+        writer
+            .write_all(b"warn login SQL_PASSWORD = \"hunter2\" password: hunter2 failed\n")
+            .unwrap();
+        drop(writer);
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("hunter2"), "raw secret written: {text:?}");
+        assert!(text.contains("***"), "no redaction marker: {text:?}");
+    }
+
+    #[test]
+    fn service_startup_validates_the_data_directory_and_logs_refusal() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o777)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("icacls.exe")
+                .arg(&data)
+                .args(["/grant", "*S-1-1-0:(OI)(CI)F"])
+                .status()
+                .unwrap();
+            assert!(status.success(), "grant Everyone write on {:?}", data);
+        }
+        let log = root.path().join("logs").join("agent.log");
+
+        let error = super::validate_service_startup(&data, &log).unwrap_err();
+
+        let text = format!("{error:#}");
+        assert!(text.contains(&data.display().to_string()), "{text}");
+        assert!(text.contains("writable"), "{text}");
+        let logged = std::fs::read_to_string(&log).unwrap();
+        assert!(logged.contains("ERROR"), "{logged}");
+        assert!(logged.contains(&data.display().to_string()), "{logged}");
+        assert!(logged.contains("writable"), "{logged}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
     }
 }

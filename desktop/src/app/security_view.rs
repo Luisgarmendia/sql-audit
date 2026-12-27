@@ -393,7 +393,10 @@ impl ControlPlane {
                 cx.notify();
             }
             "enter" if !event.is_held => {
-                if self.security.focused_field == Some(model::MFA_CODE_FIELD) {
+                if matches!(
+                    self.security.focused_field,
+                    Some(model::MFA_CODE_FIELD) | Some(model::MFA_PASSWORD_FIELD)
+                ) {
                     self.mfa_primary_action(cx);
                 } else {
                     self.create_security_token(cx);
@@ -403,14 +406,16 @@ impl ControlPlane {
                 let current = self.security.focused_field.unwrap_or(0);
                 let has_mfa = self.security.mfa.input_visible();
                 let next = match (current, modifiers.shift, has_mfa) {
-                    (0, true, true) => model::MFA_CODE_FIELD,
+                    (0, true, true) => model::MFA_PASSWORD_FIELD,
                     (0, true, false) => 1,
                     (0, false, _) => 1,
                     (1, true, _) => 0,
                     (1, false, true) => model::MFA_CODE_FIELD,
                     (1, false, false) => 0,
                     (model::MFA_CODE_FIELD, true, _) => 1,
-                    (model::MFA_CODE_FIELD, false, _) => 0,
+                    (model::MFA_CODE_FIELD, false, _) => model::MFA_PASSWORD_FIELD,
+                    (model::MFA_PASSWORD_FIELD, true, _) => model::MFA_CODE_FIELD,
+                    (model::MFA_PASSWORD_FIELD, false, _) => 0,
                     _ => 0,
                 };
                 self.security.focus_field(Some(next));
@@ -631,6 +636,15 @@ impl ControlPlane {
             .is_some_and(|session| model::mfa_available(session.method))
     }
 
+    /// MFA changes invalidate every server session: drop the local session
+    /// and show the reason on the sign-in screen.
+    fn end_session_after_mfa_change(&mut self, cx: &mut Context<Self>) {
+        self.on_unauthorized();
+        self.login
+            .set_info(model::mfa_session_changed_notice().to_string());
+        cx.notify();
+    }
+
     fn enroll_security_mfa(&mut self, cx: &mut Context<Self>) {
         if self.deny_viewer(cx) || !self.security_gate() || !self.mfa_session_ready() {
             return;
@@ -673,7 +687,7 @@ impl ControlPlane {
         if self.deny_viewer(cx) || !self.security_gate() || !self.mfa_session_ready() {
             return;
         }
-        let (generation, mut code) = match self.security.mfa.prepare_confirm() {
+        let (generation, mut code, mut password) = match self.security.mfa.prepare_confirm() {
             Ok(Some(prepared)) => prepared,
             Ok(None) => {
                 cx.notify();
@@ -687,6 +701,7 @@ impl ControlPlane {
         };
         let Some(token) = self.token.clone() else {
             backup::wipe(&mut code);
+            backup::wipe(&mut password);
             self.security.mfa.abort_action(generation);
             cx.notify();
             return;
@@ -698,11 +713,13 @@ impl ControlPlane {
             let executor = cx.background_executor().clone();
             let result = executor
                 .spawn(async move {
-                    let result = api::confirm_auth_mfa(&api_base, &token, &tls, &code);
+                    let result = api::confirm_auth_mfa(&api_base, &token, &tls, &code, &password);
                     backup::wipe(&mut code);
+                    backup::wipe(&mut password);
                     result
                 })
                 .await;
+            let ends_session = model::mfa_confirm_ends_session(&result);
             let _ = this.update(cx, |this, cx| {
                 let unauthorized = result
                     .as_ref()
@@ -712,7 +729,11 @@ impl ControlPlane {
                     this.security.mfa.abort_action(generation);
                     this.on_unauthorized();
                 } else if this.security.mfa.finish_confirm(generation, result) {
-                    this.refresh_security_audit(cx);
+                    if ends_session {
+                        this.end_session_after_mfa_change(cx);
+                    } else {
+                        this.refresh_security_audit(cx);
+                    }
                 }
                 cx.notify();
             });
@@ -724,7 +745,7 @@ impl ControlPlane {
         if self.deny_viewer(cx) || !self.security_gate() || !self.mfa_session_ready() {
             return;
         }
-        let (generation, mut code) = match self.security.mfa.prepare_disable() {
+        let (generation, mut code, mut password) = match self.security.mfa.prepare_disable() {
             Ok(Some(prepared)) => prepared,
             Ok(None) => {
                 cx.notify();
@@ -738,6 +759,7 @@ impl ControlPlane {
         };
         let Some(token) = self.token.clone() else {
             backup::wipe(&mut code);
+            backup::wipe(&mut password);
             self.security.mfa.abort_action(generation);
             cx.notify();
             return;
@@ -749,11 +771,13 @@ impl ControlPlane {
             let executor = cx.background_executor().clone();
             let result = executor
                 .spawn(async move {
-                    let result = api::disable_auth_mfa(&api_base, &token, &tls, &code);
+                    let result = api::disable_auth_mfa(&api_base, &token, &tls, &code, &password);
                     backup::wipe(&mut code);
+                    backup::wipe(&mut password);
                     result
                 })
                 .await;
+            let ends_session = model::mfa_disable_ends_session(&result);
             let _ = this.update(cx, |this, cx| {
                 let unauthorized = result
                     .as_ref()
@@ -763,7 +787,11 @@ impl ControlPlane {
                     this.security.mfa.abort_action(generation);
                     this.on_unauthorized();
                 } else if this.security.mfa.finish_disable(generation, result) {
-                    this.refresh_security_audit(cx);
+                    if ends_session {
+                        this.end_session_after_mfa_change(cx);
+                    } else {
+                        this.refresh_security_audit(cx);
+                    }
                 }
                 cx.notify();
             });
@@ -1689,6 +1717,62 @@ impl ControlPlane {
         }
     }
 
+    fn security_mfa_password_input(&self, editable: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let mfa = &self.security.mfa;
+        let active = editable
+            && self.security_focused()
+            && self.security.focused_field == Some(model::MFA_PASSWORD_FIELD);
+        let placeholder = i18n::t("auth.field_password");
+        let field = div()
+            .id("security-mfa-password")
+            .flex()
+            .items_center()
+            .h(px(30.0))
+            .w(px(260.0))
+            .px(px(8.0))
+            .border_1()
+            .border_color(rgb(if active {
+                theme().sel_bar
+            } else {
+                theme().line2
+            }))
+            .rounded_sm()
+            .bg(rgb(if active {
+                theme().selection
+            } else {
+                theme().bg2
+            }))
+            .text_size(px(12.0))
+            .text_color(rgb(if editable {
+                theme().text
+            } else {
+                theme().faint
+            }));
+        if editable {
+            field
+                .cursor_pointer()
+                .child(
+                    self.text_field(FieldId::Security(model::MFA_PASSWORD_FIELD), placeholder, cx)
+                        .text_size(px(12.0)),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.security_click_field(model::MFA_PASSWORD_FIELD, cx);
+                }))
+                .hover(|style| {
+                    style
+                        .border_color(rgb(theme().sel_bar))
+                        .bg(rgb(theme().bg3))
+                })
+        } else {
+            field.child(if mfa.password.is_empty() {
+                placeholder.to_string()
+            } else {
+                crate::text_edit::masked(&mfa.password)
+            })
+        }
+    }
+
     fn render_security_mfa_reveal(
         &self,
         editable: bool,
@@ -1967,6 +2051,10 @@ impl ControlPlane {
                             i18n::t("security.mfa_code_label"),
                             self.security_mfa_input(editable && !busy, cx),
                         ))
+                        .child(field_block(
+                            i18n::t("auth.field_password"),
+                            self.security_mfa_password_input(editable && !busy, cx),
+                        ))
                         .child(
                             div().pb(px(4.0)).child(
                                 gated_button(
@@ -2002,6 +2090,10 @@ impl ControlPlane {
                         .child(field_block(
                             i18n::t("security.mfa_code_label"),
                             self.security_mfa_input(editable && !busy, cx),
+                        ))
+                        .child(field_block(
+                            i18n::t("auth.field_password"),
+                            self.security_mfa_password_input(editable && !busy, cx),
                         ))
                         .child(
                             div().pb(px(4.0)).child(

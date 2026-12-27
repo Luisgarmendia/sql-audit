@@ -311,6 +311,9 @@ func TestIncidentEventsCSV(t *testing.T) {
 		!strings.Contains(w.Header().Get("Content-Disposition"), "attachment") {
 		t.Fatalf("csv = %d %v", w.Code, w.Header())
 	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("csv Cache-Control = %q, want no-store", got)
+	}
 	rows, err := csv.NewReader(w.Body).ReadAll()
 	if err != nil {
 		t.Fatal(err)

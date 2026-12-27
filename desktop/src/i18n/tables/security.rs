@@ -190,6 +190,10 @@ pub static ES: &[(&str, &str)] = &[
     ("security.mfa_enabled", "MFA activada"),
     ("security.mfa_disabled", "MFA desactivada"),
     (
+        "security.mfa_session_changed",
+        "La sesión se cerró porque cambió la MFA. Vuelve a iniciar sesión.",
+    ),
+    (
         "security.mfa_secret_title",
         "SECRETO MFA (SE MUESTRA UNA SOLA VEZ)",
     ),
@@ -432,6 +436,10 @@ pub static EN: &[(&str, &str)] = &[
     ),
     ("security.mfa_enabled", "MFA enabled"),
     ("security.mfa_disabled", "MFA disabled"),
+    (
+        "security.mfa_session_changed",
+        "Your session ended because MFA changed. Sign in again.",
+    ),
     ("security.mfa_secret_title", "MFA SECRET (SHOWN ONCE)"),
     ("security.mfa_secret_label", "Secret"),
     ("security.mfa_uri_label", "otpauth URI"),

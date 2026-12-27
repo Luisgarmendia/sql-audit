@@ -181,6 +181,11 @@ func TestLDAPGroupSearchEmptyIsEmptyList(t *testing.T) {
 }
 
 func TestLDAPGroupSearchErrorCodes(t *testing.T) {
+	curated := map[string]string{
+		auth.CodeUnreachable: "the directory server could not be reached",
+		auth.CodeTLS:         "the directory TLS connection failed",
+		auth.CodeBindFailed:  "the directory server rejected the bind credentials",
+	}
 	for _, tc := range []struct{ name, code string }{
 		{auth.CodeUnreachable, "unreachable"}, {auth.CodeTLS, "tls"}, {auth.CodeBindFailed, "bind_failed"},
 	} {
@@ -190,8 +195,11 @@ func TestLDAPGroupSearchErrorCodes(t *testing.T) {
 			e.dir.groupErr = &auth.DirectoryError{Code: tc.name, Err: errors.New("boom")}
 			w := e.admin("GET", groupsPath+"?q=ad", "")
 			got := decodeErr(t, w.Body.String())
-			if w.Code != 502 || got.Code != tc.code || got.Error != "directory group search failed: boom" {
+			if w.Code != 502 || got.Code != tc.code || got.Error != curated[tc.code] {
 				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+			if strings.Contains(w.Body.String(), "boom") {
+				t.Fatalf("raw error leaked: %s", w.Body)
 			}
 		})
 	}
@@ -199,8 +207,12 @@ func TestLDAPGroupSearchErrorCodes(t *testing.T) {
 	e.saveLDAP(t)
 	e.dir.groupErr = io.ErrUnexpectedEOF
 	w := e.admin("GET", groupsPath+"?q=ad", "")
-	if got := decodeErr(t, w.Body.String()); w.Code != 502 || got.Code != "directory_error" {
+	got := decodeErr(t, w.Body.String())
+	if w.Code != 502 || got.Code != "directory_error" || got.Error != "the directory request failed" {
 		t.Fatalf("unclassified = %d %s", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), "unexpected EOF") {
+		t.Fatalf("raw error leaked: %s", w.Body)
 	}
 }
 
@@ -223,12 +235,17 @@ func TestLDAPTestEndpointErrorCodes(t *testing.T) {
 	e.dir.ambiguous = 2
 	check(ok, 400, "user filter matched more than one entry; check user_filter", "ambiguous_user")
 	e.dir.ambiguous = 0
+	curated := map[string]string{
+		auth.CodeUnreachable: "the directory server could not be reached",
+		auth.CodeTLS:         "the directory TLS connection failed",
+		auth.CodeBindFailed:  "the directory server rejected the bind credentials",
+	}
 	for _, c := range []string{auth.CodeUnreachable, auth.CodeTLS, auth.CodeBindFailed} {
 		e.dir.err = &auth.DirectoryError{Code: c, Err: errors.New("boom")}
-		check(ok, 502, "directory test failed: boom", c)
+		check(ok, 502, curated[c], c)
 	}
 	e.dir.err = io.ErrUnexpectedEOF
-	check(ok, 502, "directory test failed: unexpected EOF", "directory_error")
+	check(ok, 502, "the directory request failed", "directory_error")
 }
 
 func TestLDAPCertHostsOnTLSErrors(t *testing.T) {

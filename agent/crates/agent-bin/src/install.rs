@@ -591,23 +591,55 @@ fn stage_and_check(
     Ok(())
 }
 
+/// Fails before reading a config unless the folder that holds it is trusted. Windows
+/// folders are judged by `winacl`; Unix folders are always snapshotted before reading.
+fn check_config_dir(dir: &Path) -> Result<()> {
+    #[cfg(windows)]
+    let found = winacl::findings(dir, None)?;
+    #[cfg(not(windows))]
+    let found: Vec<winacl::Finding> = Vec::new();
+    config_dir_decision(dir, &found)
+}
+
+/// Whether a checked config folder may be read: any untrusted finding fails closed and
+/// the message names the folder.
+fn config_dir_decision(dir: &Path, findings: &[winacl::Finding]) -> Result<()> {
+    winacl::require_config_dir(dir, findings).map_err(anyhow::Error::msg)
+}
+
+/// Fails before reading the config unless the config file's own ACL is trusted too.
+fn check_config_file(dir: &Path, file: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let found = winacl::findings(dir, Some(file))?;
+        config_dir_decision(file, &found)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (dir, file);
+        Ok(())
+    }
+}
+
 pub fn install(args: &[String]) -> Result<ExitCode> {
     let args = parse_install_args(args)?;
     platform::require_privileges()?;
 
     // Validate everything that can be validated before touching the system.
     let given = absolute(&args.config)?;
+    let config_dir = given
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    check_config_dir(config_dir)?;
     if !given.is_file() {
         bail!("config file {} not found", given.display());
     }
-    // A config in a folder others can write (the console's update reads the instance's)
-    // is used through a verified private copy.
-    let snapshot = given
-        .parent()
-        .is_some_and(safefs::untrusted_dir)
-        .then(|| safefs::Snapshot::take(&given))
-        .transpose()?;
-    let conf_path = snapshot.as_ref().map_or(given.clone(), |s| s.conf.clone());
+    check_config_file(config_dir, &given)?;
+    // The config and the TLS files it names are read once into a verified private copy:
+    // TLS paths must stay inside the config folder and are never re-read from it.
+    let snapshot = safefs::Snapshot::take(&given)?;
+    let conf_path = snapshot.conf.clone();
     let source_cfg = config::load(
         [
             "--config".to_string(),
@@ -973,6 +1005,45 @@ mod tests {
 
     fn s(args: &[&str]) -> Vec<String> {
         args.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn untrusted_config_folder_decision_fails_closed_naming_the_folder() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::En);
+        let dir = Path::new("agent-config");
+        assert!(config_dir_decision(dir, &[]).is_ok());
+        let found = winacl::untrusted_writers(&format!(
+            "A|F|{}|S-1-5-11|{}",
+            dir.display(),
+            0x0013_01BF_u32
+        ));
+        let error = config_dir_decision(dir, &found).unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("agent-config"), "{text}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn install_refuses_a_config_folder_non_admins_can_write() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::En);
+        let root = tempfile::tempdir().unwrap();
+        let conf = root.path().join(plan::CONF_NAME);
+        fs::write(&conf, "INSTANCE_ID=sql-01\n").unwrap();
+        let error = check_config_dir(root.path()).unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains(&root.path().display().to_string()), "{text}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn config_file_acl_is_checked_too() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::En);
+        let root = tempfile::tempdir().unwrap();
+        let conf = root.path().join(plan::CONF_NAME);
+        fs::write(&conf, "INSTANCE_ID=sql-01\n").unwrap();
+        let error = check_config_file(root.path(), &conf).unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains(&conf.display().to_string()), "{text}");
     }
 
     #[test]

@@ -206,6 +206,33 @@ func TestWriteDayRejectsEmptyDay(t *testing.T) {
 	}
 }
 
+func TestWriteDayRestrictiveFileModes(t *testing.T) {
+	key, err := archive.EnsureKey(t.TempDir(), masterKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := t.TempDir()
+	if _, err := archive.WriteDay(context.Background(), params(t, dest, key, testEvents())); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission bits are not observable on Windows; files inherit the data-directory ACL")
+	}
+	yearDir := filepath.Join(dest, "2026")
+	if info, err := os.Stat(yearDir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("archive directory mode = %v (%v), want 0700", info.Mode().Perm(), err)
+	}
+	for _, name := range []string{"2026-03-02.jsonl.gz", "2026-03-02.manifest.json", "2026-03-02.manifest.sig"} {
+		info, err := os.Stat(filepath.Join(yearDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("%s mode = %v, want 0600", name, info.Mode().Perm())
+		}
+	}
+}
+
 func TestProbeDir(t *testing.T) {
 	ctx := context.Background()
 	ok := t.TempDir()

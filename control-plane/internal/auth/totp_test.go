@@ -1,7 +1,10 @@
 package auth
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/base32"
+	"encoding/hex"
 	"strings"
 	"testing"
 	"time"
@@ -117,7 +120,9 @@ func TestVerifyTOTPWindowReplayAndMalformed(t *testing.T) {
 }
 
 func TestRecoveryCodesFormatHashAndMatch(t *testing.T) {
-	codes, hashes, err := GenerateRecoveryCodes()
+	key := bytes.Repeat([]byte{7}, 32)
+	otherKey := bytes.Repeat([]byte{8}, 32)
+	codes, hashes, err := GenerateRecoveryCodes(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,8 +131,8 @@ func TestRecoveryCodesFormatHashAndMatch(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for i, code := range codes {
-		if len(code) != 10 {
-			t.Errorf("code %q must be 10 chars", code)
+		if len(code) != 20 {
+			t.Errorf("code %q must be 20 chars (10 random bytes)", code)
 		}
 		for _, r := range code {
 			if !((r >= '0' && r <= '9') || (r >= 'A' && r <= 'F')) {
@@ -139,29 +144,68 @@ func TestRecoveryCodesFormatHashAndMatch(t *testing.T) {
 		}
 		seen[code] = true
 		hash := hashes[i]
-		if len(hash) != 64 || hash == code || strings.ToLower(hash) != hash {
-			t.Errorf("hash %q for code %q must be 64 lowercase hex chars", hash, code)
+		if !strings.HasPrefix(hash, "hmac-sha256:") || hash == code || strings.ToLower(hash) != hash {
+			t.Errorf("hash %q for code %q must be a keyed lowercase hmac-sha256 hash", hash, code)
 		}
-		if got := HashRecoveryCode("  " + strings.ToLower(code) + "  "); got != hash {
+		if got := HashRecoveryCode(key, "  "+strings.ToLower(code)+"  "); got != hash {
 			t.Errorf("HashRecoveryCode normalized = %q, want %q", got, hash)
 		}
+		if got := HashRecoveryCode(otherKey, code); got == hash {
+			t.Errorf("recovery hash does not depend on the master key: %q", got)
+		}
+		sum := sha256.Sum256([]byte(code))
+		if hash == hex.EncodeToString(sum[:]) {
+			t.Errorf("recovery hash is the unkeyed legacy SHA-256 of %q", code)
+		}
 	}
-	otherCodes, _, err := GenerateRecoveryCodes()
+	otherCodes, _, err := GenerateRecoveryCodes(key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Join(codes, ",") == strings.Join(otherCodes, ",") {
 		t.Fatal("two generated code sets are identical")
 	}
-	matched, ok := MatchRecoveryHash(hashes, "  "+strings.ToLower(codes[3])+"  ")
+	matched, ok := MatchRecoveryHash(key, hashes, "  "+strings.ToLower(codes[3])+"  ")
 	if !ok || matched != hashes[3] {
 		t.Fatalf("MatchRecoveryHash = %q, %v; want %q, true", matched, ok, hashes[3])
 	}
-	if matched, ok := MatchRecoveryHash(hashes, "FFFFFFFFFFFF"); ok || matched != "" {
+	if _, ok := MatchRecoveryHash(otherKey, hashes, codes[3]); ok {
+		t.Fatal("a different master key matched the recovery code")
+	}
+	if matched, ok := MatchRecoveryHash(key, hashes, strings.Repeat("F", 20)); ok || matched != "" {
 		t.Fatalf("MatchRecoveryHash unknown = %q, %v; want empty, false", matched, ok)
 	}
-	if _, ok := MatchRecoveryHash(nil, codes[0]); ok {
+	if _, ok := MatchRecoveryHash(key, nil, codes[0]); ok {
 		t.Fatal("empty hash list matched a code")
+	}
+}
+
+func TestLegacyRecoveryHashVerifiesAndUpgrades(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, 32)
+	otherKey := bytes.Repeat([]byte{8}, 32)
+	const legacyCode = "A1B2C3D4E5"
+	sum := sha256.Sum256([]byte(legacyCode))
+	legacyHash := hex.EncodeToString(sum[:])
+	if !IsLegacyRecoveryHash(legacyHash) {
+		t.Fatalf("legacy hash %q not recognized", legacyHash)
+	}
+	if IsLegacyRecoveryHash(HashRecoveryCode(key, strings.Repeat("A", 20))) {
+		t.Fatal("new keyed hash classified as legacy")
+	}
+	matched, ok := MatchRecoveryHash(key, []string{legacyHash}, "  "+strings.ToLower(legacyCode)+"  ")
+	if !ok || matched != legacyHash {
+		t.Fatalf("legacy MatchRecoveryHash = %q, %v; want %q, true", matched, ok, legacyHash)
+	}
+	upgraded := UpgradeLegacyRecoveryHash(key, legacyHash)
+	if upgraded == legacyHash || IsLegacyRecoveryHash(upgraded) {
+		t.Fatalf("upgraded hash %q is still legacy format", upgraded)
+	}
+	matched, ok = MatchRecoveryHash(key, []string{upgraded}, legacyCode)
+	if !ok || matched != upgraded {
+		t.Fatalf("upgraded MatchRecoveryHash = %q, %v; want %q, true", matched, ok, upgraded)
+	}
+	if _, ok := MatchRecoveryHash(otherKey, []string{upgraded}, legacyCode); ok {
+		t.Fatal("upgraded legacy hash matched under another master key")
 	}
 }
 

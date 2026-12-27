@@ -182,6 +182,28 @@ func TestAPITokensValidationAndCreate(t *testing.T) {
 	})
 }
 
+func TestAPITokenSecretResponsesAreNotCacheable(t *testing.T) {
+	e := newLoginEnv(t)
+	created := e.admin("POST", "/api/auth/tokens", `{"name":"reporting","scope":"read"}`)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", created.Code, created.Body)
+	}
+	if got := created.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("create Cache-Control = %q, want no-store", got)
+	}
+	out := decodeInto[apiTokenOut](t, created.Body.Bytes())
+	rotated := e.admin("POST", "/api/auth/tokens/"+out.Token.ID+"/rotate", "")
+	if rotated.Code != http.StatusOK {
+		t.Fatalf("rotate = %d %s", rotated.Code, rotated.Body)
+	}
+	if got := rotated.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("rotate Cache-Control = %q, want no-store", got)
+	}
+	if decodeInto[apiTokenOut](t, rotated.Body.Bytes()).Secret == "" {
+		t.Fatal("rotate response has no secret")
+	}
+}
+
 func TestAPITokensLifecycleScopesExpiryAndTouch(t *testing.T) {
 	e := newLoginEnv(t)
 	var secrets []string

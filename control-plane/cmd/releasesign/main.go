@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/sqlaudit/control-plane/internal/update"
 )
@@ -39,8 +40,30 @@ func run(args []string, stdout, stderr io.Writer) error {
 	relVersion := fs.String("version", "", "with -changelog: require the section of this version")
 	bodyPath := fs.String("body", "", "with -changelog and -version: write the release body to this file")
 	previous := fs.String("previous", "", "with -body: preceding tag for the compare link")
+	updateSignatures := fs.Bool("update-signatures", false, "with -latest: add the signed installer and agent update descriptors")
+	installerPath := fs.String("installer", "", "with -update-signatures: platform installer file to sign")
+	expiresFlag := fs.String("expires", "", "with -latest: RFC3339 UTC expiry to embed (default 30 days ahead)")
+	nextKeyID := fs.String("next-key-id", "", "with -latest: key id of the next signing key to embed")
+	nextPublicKey := fs.String("next-public-key", "", "with -latest: base64 raw Ed25519 public key of the next signing key")
+	var agentSpecs []string
+	fs.Func("agent", "with -update-signatures: os/arch=path of a raw or packaged agent binary (repeatable)", func(v string) error {
+		agentSpecs = append(agentSpecs, v)
+		return nil
+	})
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *updateSignatures {
+		if *changelog != "" || *verifyOnly {
+			return errors.New("-update-signatures cannot be combined with -changelog or -verify")
+		}
+		if *latestPath == "" {
+			return errors.New("-update-signatures needs -latest")
+		}
+		if err := addUpdateSignatures(*latestPath, *installerPath, agentSpecs, *keyEnv, *keyID, *expiresFlag, *nextKeyID, *nextPublicKey, stdout); err != nil {
+			return err
+		}
+		return nil
 	}
 	if *changelog != "" {
 		if *verifyOnly {
@@ -63,10 +86,13 @@ func run(args []string, stdout, stderr io.Writer) error {
 		if err := verify(payload, sig, *keyID); err != nil {
 			return err
 		}
+		if err := validatePayloadExpiry(payload, time.Now().UTC()); err != nil {
+			return err
+		}
 		fmt.Fprintf(stdout, "verified: %s\n", *latestPath)
 		return nil
 	}
-	if err := sign(payload, sig, *keyEnv, *keyID); err != nil {
+	if err := signLatest(*latestPath, sig, *keyEnv, *keyID, *expiresFlag, *nextKeyID, *nextPublicKey, time.Now().UTC()); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "signed: %s\n", sig)
@@ -129,25 +155,6 @@ func addNotes(latestPath string, releases []update.Release) error {
 	}
 	if err := os.WriteFile(latestPath, out, 0o644); err != nil {
 		return fmt.Errorf("write latest descriptor: %w", err)
-	}
-	return nil
-}
-
-func sign(payload []byte, sigPath, keyEnv, keyID string) error {
-	priv, err := signingKey(keyEnv)
-	if err != nil {
-		return err
-	}
-	env, err := update.Sign(priv, payload, keyID)
-	if err != nil {
-		return err
-	}
-	raw, err := env.JSON()
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(sigPath, raw, 0o644); err != nil {
-		return fmt.Errorf("write signature envelope: %w", err)
 	}
 	return nil
 }

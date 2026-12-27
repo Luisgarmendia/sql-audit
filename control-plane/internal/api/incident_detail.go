@@ -337,6 +337,7 @@ func csvOpt(v *string) string {
 func writeEventsCSV(w http.ResponseWriter, incidentID string, evs []store.Event) {
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="incident-`+incidentID+`-events.csv"`)
+	noStore(w)
 	w.WriteHeader(http.StatusOK)
 	cw := csv.NewWriter(w)
 	_ = cw.Write(incidentCSVHeader)

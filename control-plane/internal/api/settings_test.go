@@ -33,6 +33,19 @@ type smtpHarness struct {
 
 func newSMTPHarness(t *testing.T) smtpHarness {
 	t.Helper()
+	return newSMTPHarnessBase(t)
+}
+
+// newSMTPHarnessGuarded builds the handler with the production SMTP target
+// guard active (no test seam).
+func newSMTPHarnessGuarded(t *testing.T) smtpHarness {
+	t.Helper()
+	t.Cleanup(api.SetSMTPTargetCheckForTest(nil))
+	return newSMTPHarnessBase(t)
+}
+
+func newSMTPHarnessBase(t *testing.T) smtpHarness {
+	t.Helper()
 	st := mustStore(t)
 	live := rules.NewSMTPSettings(rules.SMTPConfig{})
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -252,6 +265,41 @@ func TestSMTPSettingsClearDisablesEmailRules(t *testing.T) {
 	}
 	if _, ok, _ := sh.st.LoadSMTP(context.Background(), smtpTestKey); ok {
 		t.Fatal("smtp rows remain after clear")
+	}
+}
+
+func TestSMTPSettingsRejectInternalTargets(t *testing.T) {
+	for _, host := range []string{
+		"127.0.0.1", "10.0.0.5", "172.16.0.5", "192.168.1.5", "169.254.169.254",
+		"224.0.0.1", "0.0.0.0", "::1", "fc00::1", "fe80::1", "localhost",
+	} {
+		t.Run(host, func(t *testing.T) {
+			sh := newSMTPHarnessGuarded(t)
+			body := fmt.Sprintf(`{"host":"%s","port":587,"from":"f@x.com","tls":"none"}`, host)
+			code, got := putSMTP(sh.h, body)
+			if code != http.StatusBadRequest || strings.TrimSpace(got) != `{"error":"host is not an allowed outbound target"}` {
+				t.Fatalf("PUT = %d %s, want 400 not allowed", code, got)
+			}
+			if _, ok, _ := sh.st.LoadSMTP(context.Background(), smtpTestKey); ok {
+				t.Fatal("rejected host was stored")
+			}
+			if live := sh.live.Get(); live.Host != "" {
+				t.Fatalf("rejected host reached live settings: %+v", live)
+			}
+		})
+	}
+}
+
+func TestSMTPTestEndpointRejectsInternalHost(t *testing.T) {
+	t.Cleanup(api.SetSMTPTargetCheckForTest(nil))
+	f := startFakeSMTP(t, false)
+	st := mustStore(t)
+	live := rules.NewSMTPSettings(rules.SMTPConfig{Host: f.host, Port: f.port, From: "f@x.com", TLS: "none"})
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	h := withToken(api.NewHandler(st, log, testAdminToken, api.WithSMTPSettings(live, smtpTestKey)))
+	w := alarmReq(h, "POST", "/api/settings/smtp/test", `{"to":"ops@x.com"}`)
+	if w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"SMTP host is not an allowed outbound target"}` {
+		t.Fatalf("test = %d %s, want 400 not allowed", w.Code, w.Body)
 	}
 }
 

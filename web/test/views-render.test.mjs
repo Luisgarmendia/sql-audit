@@ -88,6 +88,7 @@ const SEEDS = {
   "MfaSettings.svelte": {
     loaded: "loaded", loadError: "loadError", unavailable: "unavailable", mfa: "mfa",
     loading: "loading", confirmCode: "confirmCode", disableCode: "disableCode",
+    confirmPassword: "confirmPassword", disablePassword: "disablePassword",
     errors: "errors", busy: "busy", actionError: "actionError", notice: "notice",
     enrollment: "enrollment", copied: "copied",
   },
@@ -119,7 +120,7 @@ const EXPOSED = {
   "SessionsSettings.svelte": "loadSessions, revokeSession, askConfirm, cancelConfirm, sessions: () => sessions, loaded: () => loaded, actionError: () => actionError, notice: () => notice, confirmKey: () => confirmKey, forbidden: () => forbidden, loadError: () => loadError",
   "AuditLogSettings.svelte": "loadAudit, refresh, loadMore, entries: () => entries, hasMore: () => hasMore, loaded: () => loaded, loadError: () => loadError, forbidden: () => forbidden, loading: () => loading, loadingMore: () => loadingMore",
   "Login.svelte": "submitDirectory, submit, switchMode, cancelMfa, setCode: (value) => { code = value; }, mfaStep: () => mfaStep, code: () => code, username: () => username, password: () => password, rejected: () => rejected, mode: () => mode",
-  "MfaSettings.svelte": "loadMfa, enrollMfa, confirmMfa, disableMfa, copySecret, copyUri, copyCodes, dismissEnrollment, setConfirmCode: (value) => { confirmCode = value; }, setDisableCode: (value) => { disableCode = value; }, mfa: () => mfa, enrollment: () => enrollment, loaded: () => loaded, loading: () => loading, loadError: () => loadError, unavailable: () => unavailable, errors: () => errors, actionError: () => actionError, notice: () => notice, busy: () => busy, copied: () => copied, confirmCode: () => confirmCode, disableCode: () => disableCode",
+  "MfaSettings.svelte": "loadMfa, enrollMfa, confirmMfa, disableMfa, copySecret, copyUri, copyCodes, dismissEnrollment, setConfirmCode: (value) => { confirmCode = value; }, setDisableCode: (value) => { disableCode = value; }, setConfirmPassword: (value) => { confirmPassword = value; }, setDisablePassword: (value) => { disablePassword = value; }, mfa: () => mfa, enrollment: () => enrollment, loaded: () => loaded, loading: () => loading, loadError: () => loadError, unavailable: () => unavailable, errors: () => errors, actionError: () => actionError, notice: () => notice, busy: () => busy, copied: () => copied, confirmCode: () => confirmCode, disableCode: () => disableCode, confirmPassword: () => confirmPassword, disablePassword: () => disablePassword",
   "Dashboard.svelte": "attention: () => attention, activateAttention, openMaintenance",
   "SettingsView.svelte": "selectTab, syncFromHash, toggleShortcuts, closeShortcuts, shortcutsKeydown, onWindowClick, activeTab: () => activeTab, shortcutsOpen: () => shortcutsOpen",
 };
@@ -3480,18 +3481,20 @@ test("MFA settings hide the controls for non-LDAP sessions and render each statu
     const none = await renderView("MfaSettings.svelte", {
       loaded: true, mfa: { enrolled: false, pending: false },
     }, {});
-    has(none, "No activada", "Activar", "Confirmar", "Código de verificación");
+    has(none, "No activada", "Activar", "Confirmar", "Código de verificación", "Contraseña de la cuenta",
+      'type="password"');
     lacks(none, "Desactivar", "Pendiente");
 
     const pending = await renderView("MfaSettings.svelte", {
       loaded: true, mfa: { enrolled: false, pending: true },
     }, {});
-    has(pending, "Pendiente");
+    has(pending, "Pendiente", "Contraseña de la cuenta", 'type="password"');
 
     const active = await renderView("MfaSettings.svelte", {
       loaded: true, mfa: { enrolled: true, pending: false },
     }, {});
-    has(active, "Activa", "Desactivar", "Código de verificación");
+    has(active, "Activa", "Desactivar", "Código de verificación", "Contraseña de la cuenta",
+      'type="password"');
     lacks(active, "No activada", "Pendiente", "Activar", "Confirmar");
   } finally {
     auth.method = "";
@@ -3540,32 +3543,34 @@ test("MFA settings show the secret, otpauth URI and recovery codes once with cop
   }
 });
 
-test("MFA settings enroll, confirm and disable with errors and state refresh", async () => {
+const MFA_SESSION_CHANGED_ES = "La sesión se cerró porque cambió la MFA. Vuelve a iniciar sesión.";
+
+test("MFA settings confirm posts the password and signs out after changing MFA", async () => {
   auth.method = "ldap";
+  auth.token = "tok-session";
+  auth.notice = "";
   const calls = [];
+  const reply = (status, body, headers = {}) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: (name) => headers[name] ?? null },
+    json: async () => body,
+  });
   let state = { enrolled: false, pending: false };
-  let confirmReply = null;
-  let disableReply = null;
   globalThis.fetch = async (path, { method = "GET", body } = {}) => {
     calls.push({ method, path, body: body && JSON.parse(body) });
     if (path === "/api/auth/mfa" && method === "GET") {
-      return { ok: true, status: 200, json: async () => state };
+      return reply(200, state);
     }
     if (path === "/api/auth/mfa/enroll" && method === "POST") {
       state = { enrolled: false, pending: true };
-      return { ok: true, status: 200, json: async () => mfaEnrollmentFixture };
+      return reply(200, mfaEnrollmentFixture);
     }
     if (path === "/api/auth/mfa/confirm" && method === "POST") {
-      if (confirmReply) return confirmReply;
       state = { enrolled: true, pending: false };
-      return { ok: true, status: 200, json: async () => ({ enrolled: true }) };
+      return reply(200, { enrolled: true });
     }
-    if (path === "/api/auth/mfa/disable" && method === "POST") {
-      if (disableReply) return disableReply;
-      state = { enrolled: false, pending: false };
-      return { ok: true, status: 200, json: async () => ({ enrolled: false }) };
-    }
-    return { ok: true, status: 200, json: async () => ({}) };
+    return reply(200, {});
   };
   try {
     await renderView("MfaSettings.svelte", { loaded: false, mfa: { enrolled: false, pending: false } }, {});
@@ -3586,26 +3591,109 @@ test("MFA settings enroll, confirm and disable with errors and state refresh", a
 
     view.setConfirmCode(" 123456 ");
     await view.confirmMfa(click);
-    const confirmCall = calls.find((call) => call.path === "/api/auth/mfa/confirm");
-    assert.deepEqual(confirmCall, { method: "POST", path: "/api/auth/mfa/confirm", body: { code: "123456" } });
-    assert.equal(view.enrollment(), null);
-    assert.equal(view.notice(), "MFA activada");
-    assert.deepEqual(view.mfa(), { enrolled: true, pending: false });
+    assert.equal(view.errors().confirmPassword, "security.err.mfaPasswordRequired");
+    assert.ok(!calls.some((call) => call.path === "/api/auth/mfa/confirm"));
 
-    disableReply = { ok: false, status: 400, json: async () => ({ error: "invalid code" }) };
+    view.setConfirmPassword(" pw-confirm ");
+    await view.confirmMfa(click);
+    const confirmCall = calls.find((call) => call.path === "/api/auth/mfa/confirm");
+    assert.deepEqual(confirmCall, {
+      method: "POST",
+      path: "/api/auth/mfa/confirm",
+      body: { code: "123456", password: " pw-confirm " },
+    });
+    assert.equal(view.confirmPassword(), "", "password is cleared after sending");
+    assert.equal(view.enrollment(), null);
+    assert.equal(auth.token, "", "session is cleared after MFA confirm");
+    assert.equal(auth.method, "");
+    assert.equal(auth.notice, MFA_SESSION_CHANGED_ES);
+    assert.equal(calls.at(-1).path, "/api/auth/mfa/confirm", "no refresh with a dead session");
+    const loginHtml = await renderView("Login.svelte", {}, {});
+    assert.ok(loginHtml.includes(MFA_SESSION_CHANGED_ES), "sign-in screen shows the MFA notice");
+  } finally {
+    auth.method = "";
+    auth.token = "";
+    auth.notice = "";
+  }
+});
+
+test("MFA settings disable re-auth keeps the session on failure and signs out on success", async () => {
+  auth.method = "ldap";
+  auth.token = "tok-session";
+  auth.notice = "";
+  const calls = [];
+  const reply = (status, body, headers = {}) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: (name) => headers[name] ?? null },
+    json: async () => body,
+  });
+  let disableReply = null;
+  globalThis.fetch = async (path, { method = "GET", body } = {}) => {
+    calls.push({ method, path, body: body && JSON.parse(body) });
+    if (path === "/api/auth/mfa" && method === "GET") {
+      return reply(200, { enrolled: true, pending: false });
+    }
+    if (path === "/api/auth/mfa/disable" && method === "POST") {
+      if (disableReply) return disableReply;
+      return reply(200, { enrolled: false });
+    }
+    return reply(200, {});
+  };
+  try {
+    await renderView("MfaSettings.svelte", {
+      loaded: true, mfa: { enrolled: true, pending: false },
+    }, {});
+    const view = globalThis.exposedByComponent["MfaSettings.svelte"];
+
+    disableReply = reply(400, { error: "invalid code" });
     view.setDisableCode("000000");
+    view.setDisablePassword("pw-disable");
     await view.disableMfa(click);
     assert.equal(view.actionError(), "Código de verificación incorrecto");
+    assert.equal(auth.token, "tok-session", "an invalid code keeps the session");
+    assert.deepEqual(view.mfa(), { enrolled: true, pending: false });
+
+    disableReply = reply(401, { error: "invalid username or password" });
+    view.setDisableCode("000000");
+    view.setDisablePassword(" bad ");
+    await view.disableMfa(click);
+    assert.equal(view.actionError(), "Contraseña de la cuenta incorrecta");
+    assert.equal(view.disablePassword(), "", "password is cleared after a rejected attempt");
+    assert.equal(auth.token, "tok-session", "a wrong password must not sign the session out");
+    assert.equal(auth.method, "ldap", "a wrong password must not sign the session out");
+    assert.deepEqual(view.mfa(), { enrolled: true, pending: false });
+
+    disableReply = reply(429, { error: "too many failed attempts; try again later" }, { "Retry-After": "90" });
+    view.setDisableCode("000000");
+    view.setDisablePassword("pw-disable");
+    await view.disableMfa(click);
+    assert.equal(
+      view.actionError(),
+      "Demasiados intentos fallidos. Inténtalo de nuevo en 1 min 30 s",
+    );
+    assert.equal(auth.token, "tok-session", "a lockout keeps the session");
     assert.deepEqual(view.mfa(), { enrolled: true, pending: false });
 
     disableReply = null;
     view.setDisableCode(" 654321 ");
+    view.setDisablePassword(" pw-disable ");
     await view.disableMfa(click);
     const disableCall = calls.filter((call) => call.path === "/api/auth/mfa/disable").at(-1);
-    assert.deepEqual(disableCall, { method: "POST", path: "/api/auth/mfa/disable", body: { code: "654321" } });
-    assert.equal(view.notice(), "MFA desactivada");
-    assert.deepEqual(view.mfa(), { enrolled: false, pending: false });
+    assert.deepEqual(disableCall, {
+      method: "POST",
+      path: "/api/auth/mfa/disable",
+      body: { code: "654321", password: " pw-disable " },
+    });
+    assert.equal(view.disablePassword(), "", "password is cleared after success");
+    assert.equal(auth.token, "", "session is cleared after MFA disable");
+    assert.equal(auth.method, "");
+    assert.equal(auth.notice, MFA_SESSION_CHANGED_ES);
+    assert.equal(calls.at(-1).path, "/api/auth/mfa/disable", "no refresh with a dead session");
 
+    auth.method = "ldap";
+    auth.token = "tok-session";
+    auth.notice = "";
     globalThis.fetch = async (path, { method = "GET" } = {}) => {
       calls.push({ method, path });
       if (path === "/api/auth/mfa/enroll" && method === "POST") {
@@ -3628,6 +3716,8 @@ test("MFA settings enroll, confirm and disable with errors and state refresh", a
     assert.equal(conflict.actionError(), "MFA ya está activada");
   } finally {
     auth.method = "";
+    auth.token = "";
+    auth.notice = "";
   }
 });
 

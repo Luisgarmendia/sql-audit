@@ -157,7 +157,7 @@ func WriteDay(ctx context.Context, p DayParams) (DayResult, error) {
 		return DayResult{}, errors.New("archive day: signing key and stream are required")
 	}
 	gzPath, manPath, sigPath := Paths(p.Dest, p.Day, p.Segment)
-	if err := os.MkdirAll(filepath.Dir(gzPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(gzPath), 0o700); err != nil {
 		return DayResult{}, fmt.Errorf("create archive folder: %w", err)
 	}
 	gzTmp, manTmp, sigTmp := gzPath+".tmp", manPath+".tmp", sigPath+".tmp"
@@ -212,9 +212,13 @@ func WriteDay(ctx context.Context, p DayParams) (DayResult, error) {
 }
 
 func writeGzip(ctx context.Context, path string, p DayParams) (Manifest, int64, error) {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return Manifest{}, 0, fmt.Errorf("create %s: %w", filepath.Base(path), err)
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return Manifest{}, 0, fmt.Errorf("chmod %s: %w", filepath.Base(path), err)
 	}
 	h := sha256.New()
 	cw := &countWriter{}
@@ -377,9 +381,13 @@ func verifyFiles(gzPath, manPath, sigPath, day string, segment int, pub ed25519.
 }
 
 func writeSynced(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return fmt.Errorf("create %s: %w", filepath.Base(path), err)
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("chmod %s: %w", filepath.Base(path), err)
 	}
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
@@ -433,7 +441,7 @@ func probeDir(dir string) error {
 	}
 	name := filepath.Join(dir, ".sqlaudit-probe-"+hex.EncodeToString(rnd[:]))
 	want := []byte("sqlaudit archive probe " + hex.EncodeToString(rnd[:]))
-	if err := os.WriteFile(name, want, 0o644); err != nil {
+	if err := os.WriteFile(name, want, 0o600); err != nil {
 		return fmt.Errorf("the service account cannot write to %s: %w", dir, err)
 	}
 	got, err := os.ReadFile(name)

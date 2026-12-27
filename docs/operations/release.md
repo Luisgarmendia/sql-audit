@@ -56,6 +56,43 @@ Clients verify `latest.json.sig` against the release public key embedded in
 public key is not secret; the private key exists only as the `release`
 environment secret `SQLAUDIT_UPDATE_SIGNING_KEY`.
 
+`latest.json` also carries per-artifact signed descriptors, added by
+`releasesign -update-signatures` before `latest.json` itself is signed:
+
+```json
+{"installer_signature":{"version":"X.Y.Z","size":123,"sha256":"<hex>","key_id":"sqlaudit-update-23ef580e","signature":"<base64>"},
+ "agent_updates":[{"os":"windows","arch":"amd64","version":"X.Y.Z","size":456,"sha256":"<hex>","key_id":"sqlaudit-update-23ef580e","signature":"<base64>"}]}
+```
+
+Each signature is Ed25519 over `version + "\n" + size + "\n" + sha256` with the
+release signing key.
+
+`latest.json` also carries a signed `expires` timestamp (RFC3339 UTC, 30 days
+ahead by default and overridable with `-expires`) and an optional signed
+`next_key` object (`{"key_id":"...","public_key":"<base64 raw Ed25519>"}`)
+embedded by `releasesign -latest` with `-next-key-id` and `-next-public-key`.
+Both fields live inside `latest.json`, so `latest.json.sig` covers them. Every
+verifier (the `controld` update check, the agent and the desktop) refuses an
+expired descriptor: `controld` reports the update unavailable with a reason, the
+agent logs the reason without blocking and does not offer the update, and the
+desktop offers no update.
+
+`latest.json` also carries a signed `expires` timestamp (RFC3339 UTC, 30 days
+ahead by default and overridable with `-expires`) and an optional signed
+`next_key` object (`{"key_id":"...","public_key":"<base64 raw Ed25519>"}`)
+embedded by `releasesign -latest` with `-next-key-id` and `-next-public-key`.
+Both fields live inside `latest.json`, so `latest.json.sig` covers them. Every
+verifier (the `controld` update check, the agent and the desktop) refuses an
+expired descriptor: `controld` reports the update unavailable with a reason,
+the agent logs the reason without blocking and does not offer the update, and
+the desktop offers no update. The agent verifies the descriptor it receives over mTLS
+before downloading and re-verifies the staged bytes before running `--version`
+(refusing advertised sizes above 256 MiB); the desktop verifies the installer
+descriptor and its SHA-256 before offering or saving an installer. `controld`
+never loads the private key: it serves only an agent descriptor whose signature
+it can re-verify against the signed `latest.json`, and when the descriptor has
+no signed entry for the served binary it reports no update available.
+
 ## Release notes
 
 `CHANGELOG.md` at the repository root is what users read, in Spanish, newest first:
@@ -147,8 +184,8 @@ workflow, so remove the label and add it again, or run both by hand.
    This runs the web build, builds `controld`, the desktop binaries and the
    agent binary, then runs `packhost` to write the installer, its `.sha256`
    and manifest, and `latest.json` into `dist/`. It does not sign:
-   `latest.json.sig` is produced only by the release workflow, which owns the
-   signing key.
+   `installer_signature`, `agent_updates` and `latest.json.sig` are produced
+   only by the release workflow, which owns the signing key.
 3. Tag and push:
 
    ```sh
@@ -168,10 +205,11 @@ workflow, so remove the label and add it again, or run both by hand.
      static `agent-bin` and `controld` and writes both tarballs and their
      `.sha256` files into `dist/` (see below); uploads them as `release-linux`.
    - `publish` (`ubuntu-latest`, `release` environment, after both): downloads the
-     artifacts, adds the Linux assets to `latest.json`, signs it, verifies the
-     signature and every asset hash, and uploads all assets. Only this job sees the
-     signing key. Re-running it for an existing tag updates the release body and re-uploads the assets with
-     `gh release upload --clobber`.
+     artifacts, adds the Linux assets to `latest.json`, signs the installer and agent
+     descriptors into it (`releasesign -update-signatures`), then signs `latest.json`,
+     verifies the signature and every asset hash, and uploads all assets. Only this job
+     sees the signing key. Re-running it for an existing tag updates the release body and
+     re-uploads the assets with `gh release upload --clobber`.
    It uses `actions/checkout`, `actions/setup-go` (Go version from
    `control-plane/go.mod`) and the runner's preinstalled Rust, Node, `jq` and `gh`.
    **Dry run before tagging:** on pull requests it is opt-in. It runs only when the label
@@ -226,15 +264,30 @@ sha256 is computed from the file. It rewrites `latest.json` only when every spec
 
 ## Signing
 
-In the `publish` job, after the Linux assets are added, the workflow signs the descriptor and
-immediately verifies it. The signature covers the exact bytes of the final `latest.json`, so
-the per-OS assets and their hashes are authenticated too:
+In the `publish` job, after the Linux assets are added, the workflow first signs the
+installer and each agent binary into `latest.json`, then signs the descriptor and
+immediately verifies it:
 
 ```sh
 cd control-plane
+version="${VERSION_TAG#v}"
+go run ./cmd/releasesign -update-signatures -latest ../dist/latest.json \
+  -installer "../dist/sqlaudit-platform-setup-$version.exe" \
+  -agent "windows/amd64=../dist/sqlaudit-platform-setup-$version.exe" \
+  -agent "linux/amd64=../dist/sqlaudit-agent-$version-linux-amd64.tar.gz"
 go run ./cmd/releasesign -latest ../dist/latest.json
 go run ./cmd/releasesign -latest ../dist/latest.json -verify
 ```
+
+`-update-signatures` needs `-latest` plus at least one of `-installer` or `-agent
+os/arch=path` (repeatable; a raw agent binary, the platform installer whose payload
+carries `agent-bin/agent-bin.exe`, or a Linux agent tarball). It checks that the
+installer file matches `latest.json` `installer` and `sha256` when those fields are
+present, writes `installer_signature` and `agent_updates` only when every artifact
+reads, matches and signs, and otherwise leaves `latest.json` unchanged. It cannot be
+combined with `-changelog` or `-verify`. The outer `latest.json.sig` is produced over
+the exact bytes of the final `latest.json`, so it covers the installer/agent
+descriptors too.
 
 `releasesign` reads the signing key from the environment variable named by
 `-key-env` (default `SQLAUDIT_UPDATE_SIGNING_KEY`), signs the exact bytes of
@@ -243,6 +296,62 @@ go run ./cmd/releasesign -latest ../dist/latest.json -verify
 checks it against the embedded release public key; it never needs the private
 key. Errors name the cause (missing variable, bad base64, bad PEM or PKCS8,
 wrong key type, unknown key id, bad signature) and never echo the key value.
+
+## Key rotation
+
+The pinned release public key and `key_id` (`sqlaudit-update-23ef580e`,
+`"sqlaudit-update-"` plus the first 8 hex digits of the SPKI SHA-256) are
+embedded in three places that must stay identical:
+
+- `control-plane/internal/update/update.go` (`ReleasePublicKeyPEM`, `ReleaseKeyID`)
+- `agent/crates/agent-core/src/update.rs` (`RELEASE_UPDATE_PUBLIC_KEY`, `RELEASE_UPDATE_KEY_ID`)
+- `desktop/src/api.rs` (`RELEASE_UPDATE_PUBLIC_KEY`, `RELEASE_UPDATE_KEY_ID`)
+
+`next_key` lets an old pinned client trust a new key before the new key signs a
+release. A verifier that accepts a manifest signed by its currently trusted key
+and carrying `next_key` persists it next to its update state: the agent in
+`<data-dir>/agent-update/next-key.json` with `0600` permissions and the desktop in
+its configuration directory as `update-next-key.json`. It then accepts manifests
+signed by either the pinned key or the persisted next key with matching `key_id`.
+A `next_key` on a manifest with an invalid signature (or an expired manifest) is
+ignored and never persisted.
+
+The two-phase procedure is:
+
+1. Generate the new Ed25519 signing key pair and keep the private key out of git.
+   Derive its `key_id` as `sqlaudit-update-` plus the first 8 lowercase hex digits
+   of the SHA-256 of its SPKI DER encoding, and encode its raw 32-byte public key
+   as standard base64 (same format as `latest.json` `next_key.public_key`).
+2. Publish a rotation release signed by the current key while still carrying its
+   own `latest.json.sig`, and pass the new public key to the final signing step:
+
+   ```sh
+   cd control-plane
+   go run ./cmd/releasesign -update-signatures -latest ../dist/latest.json \
+     -installer ../dist/sqlaudit-platform-setup-X.Y.Z.exe \
+     -agent "windows/amd64=../dist/sqlaudit-platform-setup-X.Y.Z.exe" \
+     -agent "linux/amd64=../dist/sqlaudit-agent-X.Y.Z-linux-amd64.tar.gz"
+   go run ./cmd/releasesign -latest ../dist/latest.json \
+     -key-id sqlaudit-update-23ef580e \
+     -next-key-id "sqlaudit-update-<new8>" \
+     -next-public-key "<base64 raw Ed25519 public key>"
+   go run ./cmd/releasesign -latest ../dist/latest.json -verify
+   ```
+
+   `-expires` can override the default 30-day signed expiry; keep the rotation
+   release fresh until every client has observed it. Agents and desktops persist
+   the new key only after they verify the old key's signature over that release.
+3. After agents, desktops and the `controld` update cache have accepted the
+   rotation release, replace the `SQLAUDIT_UPDATE_SIGNING_KEY` secret with the new
+   private key (PKCS8 PEM, base64) and sign subsequent releases with
+   `-key-id "sqlaudit-update-<new8>"` (plus a further `-next-key-id` and
+   `-next-public-key` only when chaining another rotation). Clients that persisted
+   the new key accept these manifests with the new `key_id`; the manifest
+   signature and `latest.json.sig` still cover every artifact descriptor.
+4. Ship a new agent and desktop build that pins the new public key and `key_id`.
+   Once all installations run clients that pin the new key, the old key can be
+   retired; clients that never observed the rotation release still reject
+   manifests signed only by the new key until they update through the old key.
 
 ## Host update check
 

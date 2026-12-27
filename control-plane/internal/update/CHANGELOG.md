@@ -3,7 +3,91 @@
 Cambios que notan quienes usan el producto, versión por versión. Cada versión
 agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
-## [Sin publicar]
+## [0.1.70] - 2026-12-26
+
+### Antes de actualizar
+
+- Haga una copia de seguridad antes de actualizar.
+- Actualice el servidor y las dos consolas (web y escritorio) juntos: el servidor ahora
+  exige la contraseña de la cuenta para confirmar o desactivar MFA, cierra las sesiones
+  tras cualquier cambio de MFA y aplica un máximo de 168 horas por sesión; la consola de
+  escritorio usa `https://127.0.0.1:8080` por defecto y rechaza el token sobre `http://`
+  a hosts que no sean loopback.
+- Las actualizaciones del agente y el instalador solo se ofrecen cuando `latest.json`
+  contiene las entradas firmadas en el momento de publicar; hasta que se republique con
+  el paso de firma nuevo, el servidor responde sin actualizaciones disponibles.
+- Para compilar el servidor desde fuentes se requiere Go 1.26.12.
+- Si instala el agente con `--config` o `--answers`, la carpeta de configuración debe ser
+  administrada solo por administradores (SYSTEM, Administradores, TrustedInstaller) y los
+  archivos TLS deben quedar dentro de esa carpeta.
+- `--token` en los argumentos de la consola de escritorio se sigue aceptando pero muestra
+  un aviso de obsolescencia que señala `--token-file`.
+
+### Novedades
+
+- Las actualizaciones del agente y el instalador se firman al publicar: el agente y la
+  consola de escritorio verifican la firma Ed25519 del publicador sobre versión, tamaño
+  y sha256 antes de descargar u ofrecer la actualización, el agente vuelve a verificar los
+  bytes descargados antes de ejecutar `--version` y la consola verifica además el SHA-256
+  del instalador. `controld` solo sirve descriptores firmados y no ofrece actualizaciones
+  hasta que `latest.json` contenga la entrada firmada.
+- Todas las respuestas del servidor llevan `Content-Security-Policy`,
+  `X-Content-Type-Options: nosniff` y `Referrer-Policy: no-referrer`; la consola web
+  declara la misma política en su `index.html`.
+- Confirmar o desactivar MFA vuelve a pedir la contraseña de la cuenta, comparte el
+  bloqueo por usuario e IP (`429` con `Retry-After`) y cierra la sesión con un aviso
+  localizado de re-inicio de sesión en la consola web y en la de escritorio.
+- La consola de escritorio usa `https://127.0.0.1:8080` por defecto, rechaza enviar el
+  token sobre texto plano a un host que no sea loopback y registra un aviso cuando se usa
+  `http://` solo en loopback.
+
+### Mejoras
+
+- El servidor compila con Go 1.26.12 y las dependencias `x/net`, `x/crypto`, `x/sys`,
+  `x/term` y `x/text` se actualizan a sus últimas versiones.
+- El agente actualiza `tiberius` a 0.13 y `rustls` a 0.23, con `aws-lc-rs` como proveedor
+  criptográfico; la consola de escritorio deja de usar `rustls-pemfile` y el riesgo de las
+  dependencias sin mantenimiento se documenta en `docs/security/dependency-risk.md`.
+- Las respuestas que llevan secretos (token de inicio de sesión, secreto y códigos de
+  recuperación de MFA, secreto de token de API y CSV de incidentes) se marcan con
+  `Cache-Control: no-store`.
+- `latest.json` incorpora una caducidad firmada (30 días por defecto) y una `next_key`
+  opcional para la rotación de la clave de publicación en dos fases: el servidor, el
+  agente y la consola rechazan los descriptores vencidos, ignoran `next_key` si la firma
+  no es válida y guardan la clave aceptada para verificar las publicaciones posteriores.
+
+### Correcciones
+
+- `--insecure` solo se acepta cuando todas las direcciones de escucha son loopback; en ese
+  caso registra un aviso.
+- Los códigos de recuperación de MFA pasan a 80 bits (20 caracteres hexadecimales) y se
+  guardan como hash HMAC-SHA256 con la clave maestra; los códigos antiguos de 40 bits
+  siguen sirviendo una vez y se actualizan al usarse.
+- Las sesiones tienen un máximo absoluto de 168 horas y se invalidan al cambiar la
+  inscripción MFA del usuario o al revocarlas un administrador.
+- Las exportaciones de evidencias (`GET /api/evidence`) rechazan rangos de más de 366 días
+  (`422`) y más de 10000 filas (`413`); el modo incidente aplica los mismos límites antes
+  de cargar datos.
+- Los destinos salientes que configura el administrador (canales de aviso, webhooks,
+  Slack, Teams, SMTP y LDAP) resuelven DNS y rechazan direcciones loopback, privadas,
+  link-local, multicast y no especificadas, y se revalidan tras cada redirección.
+- Los errores del directorio durante el inicio de sesión cuentan para el bloqueo por IP y
+  aplican el retraso de fallo; las pruebas de LDAP responden con un código estable y un
+  mensaje curado, las respuestas de la clave de archivo usan un mensaje curado, y el
+  detalle completo queda solo en el registro del servidor.
+- Los directorios de archivo en frío se crean `0700` y sus archivos `0600`; la base
+  SQLite, el WAL y el SHM quedan en `0600` al abrirla.
+- El agente valida que la carpeta de configuración sea solo de administradores al instalar
+  y copia los archivos TLS desde una instantánea verificada, con las rutas contenidas en
+  esa carpeta.
+- El agente escribe su estado con archivos temporales exclusivos de sufijo aleatorio (sin
+  seguir enlaces, con fsync y renombrado atómico) y valida el dueño y los permisos del
+  directorio de datos al iniciar.
+- La renovación del certificado del agente verifica que la hoja y toda la cadena devuelta
+  encadenen con la CA confiada antes de reemplazar `ca.crt`.
+- El agente rechaza actualizaciones anunciadas de más de 256 MiB antes de descargar,
+  redacta secretos en todos los destinos de registro (incluidos stdout y `agent.log`) y
+  escapa `%` en el auto-borrado de Windows mediante `cmd.exe`.
 
 ## [0.1.69] - 2026-12-26
 

@@ -124,6 +124,9 @@ export const securityEn = {
   "security.mfa.codePlaceholder": "000000 or recovery code",
   "security.mfa.codeHint":
     "Enter the 6-digit code from your authenticator app or a recovery code.",
+  "security.mfa.passwordLabel": "Account password",
+  "security.mfa.passwordHint":
+    "Confirm your account password to change MFA.",
   "security.mfa.confirm": "Confirm",
   "security.mfa.confirming": "Confirming…",
   "security.mfa.confirmFailed": "Could not confirm enrollment",
@@ -135,7 +138,13 @@ export const securityEn = {
   "security.mfa.invalidCode": "Invalid verification code",
   "security.mfa.noPending": "No pending enrollment",
   "security.mfa.notEnrolled": "MFA is not enabled",
+  "security.mfa.sessionChanged":
+    "Your session ended because MFA changed. Sign in again.",
+  "security.mfa.wrongPassword": "Incorrect account password",
+  "security.mfa.lockedOut": "Too many failed attempts. Try again later",
+  "security.mfa.lockedOutWait": "Too many failed attempts. Try again in {wait}",
   "security.err.mfaCodeRequired": "Enter a verification code",
+  "security.err.mfaPasswordRequired": "Enter your account password",
 };
 
 export const securityEs = {
@@ -261,6 +270,9 @@ export const securityEs = {
   "security.mfa.codePlaceholder": "000000 o código de recuperación",
   "security.mfa.codeHint":
     "Introduce el código de 6 dígitos de tu aplicación de autenticación o un código de recuperación.",
+  "security.mfa.passwordLabel": "Contraseña de la cuenta",
+  "security.mfa.passwordHint":
+    "Confirma la contraseña de tu cuenta para cambiar la MFA.",
   "security.mfa.confirm": "Confirmar",
   "security.mfa.confirming": "Confirmando…",
   "security.mfa.confirmFailed": "No se pudo confirmar la activación",
@@ -272,5 +284,11 @@ export const securityEs = {
   "security.mfa.invalidCode": "Código de verificación incorrecto",
   "security.mfa.noPending": "No hay una activación pendiente",
   "security.mfa.notEnrolled": "MFA no está activada",
+  "security.mfa.sessionChanged":
+    "La sesión se cerró porque cambió la MFA. Vuelve a iniciar sesión.",
+  "security.mfa.wrongPassword": "Contraseña de la cuenta incorrecta",
+  "security.mfa.lockedOut": "Demasiados intentos fallidos. Inténtalo más tarde",
+  "security.mfa.lockedOutWait": "Demasiados intentos fallidos. Inténtalo de nuevo en {wait}",
   "security.err.mfaCodeRequired": "Introduce un código de verificación",
+  "security.err.mfaPasswordRequired": "Introduce la contraseña de tu cuenta",
 };

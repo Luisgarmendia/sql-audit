@@ -13,7 +13,13 @@ fn is_plain(m: &Metadata) -> bool {
         use std::os::unix::fs::MetadataExt;
         m.file_type().is_file() && m.nlink() == 1
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        m.file_type().is_file() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         m.file_type().is_file()
     }
@@ -25,9 +31,18 @@ fn same_file(a: &Metadata, b: &Metadata) -> bool {
     (a.dev(), a.ino()) == (b.dev(), b.ino())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn same_file(a: &Metadata, b: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    a.file_attributes() == b.file_attributes()
+        && a.creation_time() == b.creation_time()
+        && a.last_write_time() == b.last_write_time()
+        && a.file_size() == b.file_size()
+}
+
+#[cfg(not(any(unix, windows)))]
 fn same_file(_a: &Metadata, _b: &Metadata) -> bool {
-    true
+    false
 }
 
 /// Opens a regular file that is not a link (symbolic or, on unix, hard) nor a device or
@@ -50,6 +65,15 @@ pub fn open_plain(path: &Path) -> Result<File> {
     // check must not block the open.
     #[cfg(target_os = "linux")]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, 0o4000);
+    #[cfg(windows)]
+    {
+        // Do not traverse a reparse point swapped in at the final component.
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        std::os::windows::fs::OpenOptionsExt::custom_flags(
+            &mut options,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        );
+    }
     let file = options
         .open(path)
         .with_context(|| format!("reading {}", path.display()))?;
@@ -85,23 +109,6 @@ pub fn create_private(path: &Path, bytes: &[u8]) -> Result<()> {
         .with_context(|| format!("writing {}", path.display()))
 }
 
-/// Whether someone other than root may replace entries of `dir`. Windows folders are
-/// judged by their ACL instead (`winacl`).
-pub fn untrusted_dir(dir: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        fs::symlink_metadata(dir).map_or(true, |m| {
-            !m.is_dir() || m.uid() != 0 || m.mode() & 0o022 != 0
-        })
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = dir;
-        false
-    }
-}
-
 /// A new temporary directory of this process alone, removed on drop.
 pub struct PrivateDir(pub PathBuf);
 
@@ -133,6 +140,56 @@ impl Drop for PrivateDir {
     }
 }
 
+/// Lexically rejects absolute paths and path components that can leave the folder
+/// under either separator, including Windows drive and root forms.
+pub(crate) fn stays_in_dir(value: &str) -> bool {
+    let v = value.trim();
+    if v.is_empty() || v.starts_with('/') || v.starts_with('\\') {
+        return false;
+    }
+    let bytes = v.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return false;
+    }
+    !v.split(['/', '\\']).any(|part| part == "..")
+}
+
+/// Marker for a TLS path that names no file; `Snapshot::take` treats it as absent.
+#[derive(Debug)]
+struct MissingSource;
+
+impl std::fmt::Display for MissingSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("missing file")
+    }
+}
+
+impl std::error::Error for MissingSource {}
+
+/// Resolves a TLS path from the config against `dir`, rejecting absolute paths, parent
+/// traversal and links that lead out of it. Returns the canonical path to read.
+fn contained_source(dir: &Path, real_dir: &Path, value: &str, key: &str) -> Result<PathBuf> {
+    let refuse = || {
+        format!(
+            "{key} must name a file in {}: nothing outside it is read",
+            dir.display()
+        )
+    };
+    if !stays_in_dir(value) {
+        bail!("{}", refuse());
+    }
+    let source = dir.join(value);
+    if source.file_name().is_none() {
+        bail!("{}", refuse());
+    }
+    match fs::canonicalize(&source) {
+        Ok(real) if real.starts_with(real_dir) => Ok(real),
+        Ok(_) => bail!("{}", refuse()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(MissingSource.into()),
+        Err(_) => bail!("{}", refuse()),
+    }
+}
+
 /// A verified private copy of an instance's `agent.conf`, TLS files and host key.
 pub struct Snapshot {
     #[cfg_attr(not(test), allow(dead_code))]
@@ -150,6 +207,8 @@ impl Snapshot {
             .unwrap_or_else(|| Path::new("."));
         let text = read_plain_text(conf)?;
         let (values, _) = config::parse_conf(&text)?;
+        let real_dir =
+            fs::canonicalize(dir).with_context(|| format!("reading {}", dir.display()))?;
         let guard = PrivateDir::new()?;
         let copy = |source: &Path, name: &str| -> Result<()> {
             match fs::symlink_metadata(source) {
@@ -166,19 +225,17 @@ impl Snapshot {
                 .get(key)
                 .filter(|v| !v.trim().is_empty())
                 .map_or(name, String::as_str);
-            let source = dir.join(value);
-            if source.parent() != Some(dir) || source.file_name().is_none() {
-                bail!(
-                    "{key} must name a file in {}: nothing outside it is read",
-                    dir.display()
-                );
+            match contained_source(dir, &real_dir, value, key) {
+                Ok(source) => copy(&source, name)?,
+                Err(error) if error.downcast_ref::<MissingSource>().is_some() => {}
+                Err(error) => return Err(error),
             }
-            copy(&source, name)?;
         }
-        copy(
-            &dir.join(agent_core::KEY_FILE_NAME),
-            agent_core::KEY_FILE_NAME,
-        )?;
+        match contained_source(dir, &real_dir, agent_core::KEY_FILE_NAME, "host key") {
+            Ok(source) => copy(&source, agent_core::KEY_FILE_NAME)?,
+            Err(error) if error.downcast_ref::<MissingSource>().is_some() => {}
+            Err(error) => return Err(error),
+        }
         let copied = guard.0.join(plan::CONF_NAME);
         create_private(&copied, plan::rewrite_tls_paths(&text).as_bytes())?;
         Ok(Self {
@@ -239,6 +296,108 @@ mod tests {
         assert_eq!(fs::read_to_string(copy.join("client.key")).unwrap(), "key");
         drop(snapshot);
         assert!(!copy.exists() && conf.is_file());
+    }
+
+    #[test]
+    fn relative_tls_paths_inside_the_folder_are_snapshotted() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sql-01");
+        fs::create_dir_all(dir.join("certs")).unwrap();
+        fs::write(dir.join("certs").join("client.crt"), "crt").unwrap();
+        fs::write(dir.join("client.key"), "key").unwrap();
+        fs::write(dir.join("ca.crt"), "ca").unwrap();
+        let conf = dir.join("agent.conf");
+        fs::write(
+            &conf,
+            "INSTANCE_ID=sql-01\nTLS_CERT=certs/client.crt\nTLS_KEY=client.key\nTLS_CA=ca.crt\n",
+        )
+        .unwrap();
+        let snapshot = Snapshot::take(&conf).unwrap();
+        assert_eq!(
+            fs::read_to_string(snapshot.dir.join(plan::CERT_NAME)).unwrap(),
+            "crt"
+        );
+        assert_eq!(
+            fs::read_to_string(snapshot.dir.join(plan::KEY_NAME)).unwrap(),
+            "key"
+        );
+        assert_eq!(
+            fs::read_to_string(snapshot.dir.join(plan::CA_NAME)).unwrap(),
+            "ca"
+        );
+    }
+
+    #[test]
+    fn only_paths_that_stay_inside_the_folder_are_accepted() {
+        for allowed in [
+            "client.crt",
+            "./client.crt",
+            "certs/client.crt",
+            "a/b/c.pem",
+        ] {
+            assert!(stays_in_dir(allowed), "{allowed}");
+        }
+        let rejected = [
+            "../shadow",
+            "certs/../../shadow",
+            "/etc/passwd",
+            "",
+            "  ",
+            r"\rooted\file",
+            r"C:\Windows\system32",
+            r"C:drive-relative",
+            r"\\server\share\file",
+            #[cfg(windows)]
+            r"D:\secret\client.key",
+        ];
+        for value in rejected {
+            assert!(!stays_in_dir(value), "{value}");
+        }
+    }
+
+    #[test]
+    fn contained_source_returns_the_canonical_path() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sql-01");
+        fs::create_dir_all(dir.join("certs")).unwrap();
+        fs::write(dir.join("certs").join("a.txt"), "x").unwrap();
+        let real_dir = fs::canonicalize(&dir).unwrap();
+        let source = contained_source(&dir, &real_dir, "certs/a.txt", "TLS_CA").unwrap();
+        assert_eq!(
+            source,
+            fs::canonicalize(dir.join("certs").join("a.txt")).unwrap()
+        );
+    }
+
+    #[test]
+    fn same_file_compares_file_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("a");
+        let b = root.path().join("b");
+        fs::write(&a, "a").unwrap();
+        fs::write(&b, "longer").unwrap();
+        let ma = fs::metadata(&a).unwrap();
+        let mb = fs::metadata(&b).unwrap();
+        assert!(!same_file(&ma, &mb));
+        assert!(same_file(&ma, &fs::metadata(&a).unwrap()));
+    }
+
+    #[test]
+    fn a_link_escaping_the_folder_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, secret) = (root.path().join("sql-01"), root.path().join("secret"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&secret).unwrap();
+        fs::write(secret.join("ca.crt"), "outside").unwrap();
+        link_dir(&dir.join("escape"), &secret);
+        let conf = dir.join("agent.conf");
+        fs::write(
+            &conf,
+            "INSTANCE_ID=sql-01\nTLS_CERT=client.crt\nTLS_KEY=client.key\nTLS_CA=escape/ca.crt\n",
+        )
+        .unwrap();
+        let error = Snapshot::take(&conf).map(|_| ()).unwrap_err();
+        assert!(format!("{error:#}").contains("TLS_CA"), "{error:#}");
     }
 
     #[test]

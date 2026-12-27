@@ -2711,23 +2711,84 @@ func (*GetAgentUpdateInfoRequest) Descriptor() ([]byte, []int) {
 	return file_audit_v1_audit_proto_rawDescGZIP(), []int{31}
 }
 
+// NextKey names the optional next release signing key from the signed
+// latest.json manifest. public_key is the base64 raw Ed25519 public key.
+type NextKey struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	KeyId         string                 `protobuf:"bytes,1,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
+	PublicKey     string                 `protobuf:"bytes,2,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *NextKey) Reset() {
+	*x = NextKey{}
+	mi := &file_audit_v1_audit_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *NextKey) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*NextKey) ProtoMessage() {}
+
+func (x *NextKey) ProtoReflect() protoreflect.Message {
+	mi := &file_audit_v1_audit_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use NextKey.ProtoReflect.Descriptor instead.
+func (*NextKey) Descriptor() ([]byte, []int) {
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *NextKey) GetKeyId() string {
+	if x != nil {
+		return x.KeyId
+	}
+	return ""
+}
+
+func (x *NextKey) GetPublicKey() string {
+	if x != nil {
+		return x.PublicKey
+	}
+	return ""
+}
+
 // GetAgentUpdateInfoResponse describes the agent binary DownloadAgentUpdate
 // streams. version is the control-plane product version the binary was built
 // with, sha256 is the lowercase hex digest of the exact served bytes and size
-// is their length in bytes.
+// is their length in bytes. signature is the release Ed25519 signature over
+// version + "\n" + size + "\n" + sha256 and key_id identifies the signing key.
+// expires is the RFC3339 UTC expiry of the signed release manifest and
+// next_key is an optional signed rotation key.
 type GetAgentUpdateInfoResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Available     bool                   `protobuf:"varint,1,opt,name=available,proto3" json:"available,omitempty"`
 	Version       string                 `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
 	Sha256        string                 `protobuf:"bytes,3,opt,name=sha256,proto3" json:"sha256,omitempty"`
 	Size          uint64                 `protobuf:"varint,4,opt,name=size,proto3" json:"size,omitempty"`
+	Signature     []byte                 `protobuf:"bytes,5,opt,name=signature,proto3" json:"signature,omitempty"`
+	KeyId         string                 `protobuf:"bytes,6,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
+	Expires       string                 `protobuf:"bytes,7,opt,name=expires,proto3" json:"expires,omitempty"`
+	NextKey       *NextKey               `protobuf:"bytes,8,opt,name=next_key,json=nextKey,proto3" json:"next_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *GetAgentUpdateInfoResponse) Reset() {
 	*x = GetAgentUpdateInfoResponse{}
-	mi := &file_audit_v1_audit_proto_msgTypes[32]
+	mi := &file_audit_v1_audit_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2739,7 +2800,7 @@ func (x *GetAgentUpdateInfoResponse) String() string {
 func (*GetAgentUpdateInfoResponse) ProtoMessage() {}
 
 func (x *GetAgentUpdateInfoResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[32]
+	mi := &file_audit_v1_audit_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2752,7 +2813,7 @@ func (x *GetAgentUpdateInfoResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAgentUpdateInfoResponse.ProtoReflect.Descriptor instead.
 func (*GetAgentUpdateInfoResponse) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{32}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *GetAgentUpdateInfoResponse) GetAvailable() bool {
@@ -2783,6 +2844,34 @@ func (x *GetAgentUpdateInfoResponse) GetSize() uint64 {
 	return 0
 }
 
+func (x *GetAgentUpdateInfoResponse) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+func (x *GetAgentUpdateInfoResponse) GetKeyId() string {
+	if x != nil {
+		return x.KeyId
+	}
+	return ""
+}
+
+func (x *GetAgentUpdateInfoResponse) GetExpires() string {
+	if x != nil {
+		return x.Expires
+	}
+	return ""
+}
+
+func (x *GetAgentUpdateInfoResponse) GetNextKey() *NextKey {
+	if x != nil {
+		return x.NextKey
+	}
+	return nil
+}
+
 // DownloadAgentUpdateRequest asks for the agent binary.
 type DownloadAgentUpdateRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -2792,7 +2881,7 @@ type DownloadAgentUpdateRequest struct {
 
 func (x *DownloadAgentUpdateRequest) Reset() {
 	*x = DownloadAgentUpdateRequest{}
-	mi := &file_audit_v1_audit_proto_msgTypes[33]
+	mi := &file_audit_v1_audit_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2804,7 +2893,7 @@ func (x *DownloadAgentUpdateRequest) String() string {
 func (*DownloadAgentUpdateRequest) ProtoMessage() {}
 
 func (x *DownloadAgentUpdateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[33]
+	mi := &file_audit_v1_audit_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2817,7 +2906,7 @@ func (x *DownloadAgentUpdateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DownloadAgentUpdateRequest.ProtoReflect.Descriptor instead.
 func (*DownloadAgentUpdateRequest) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{33}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{34}
 }
 
 // DownloadAgentUpdateResponse is one chunk of the agent binary. Concatenating
@@ -2832,7 +2921,7 @@ type DownloadAgentUpdateResponse struct {
 
 func (x *DownloadAgentUpdateResponse) Reset() {
 	*x = DownloadAgentUpdateResponse{}
-	mi := &file_audit_v1_audit_proto_msgTypes[34]
+	mi := &file_audit_v1_audit_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2844,7 +2933,7 @@ func (x *DownloadAgentUpdateResponse) String() string {
 func (*DownloadAgentUpdateResponse) ProtoMessage() {}
 
 func (x *DownloadAgentUpdateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_audit_v1_audit_proto_msgTypes[34]
+	mi := &file_audit_v1_audit_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2857,7 +2946,7 @@ func (x *DownloadAgentUpdateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DownloadAgentUpdateResponse.ProtoReflect.Descriptor instead.
 func (*DownloadAgentUpdateResponse) Descriptor() ([]byte, []int) {
-	return file_audit_v1_audit_proto_rawDescGZIP(), []int{34}
+	return file_audit_v1_audit_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *DownloadAgentUpdateResponse) GetData() []byte {
@@ -3079,12 +3168,20 @@ const file_audit_v1_audit_proto_rawDesc = "" +
 	"\x0fcertificate_pem\x18\x01 \x01(\fR\x0ecertificatePem\x12\x1b\n" +
 	"\tchain_pem\x18\x02 \x01(\fR\bchainPem\x12$\n" +
 	"\x0enot_after_unix\x18\x03 \x01(\x03R\fnotAfterUnix\"\x1b\n" +
-	"\x19GetAgentUpdateInfoRequest\"\x80\x01\n" +
+	"\x19GetAgentUpdateInfoRequest\"?\n" +
+	"\aNextKey\x12\x15\n" +
+	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12\x1d\n" +
+	"\n" +
+	"public_key\x18\x02 \x01(\tR\tpublicKey\"\xfd\x01\n" +
 	"\x1aGetAgentUpdateInfoResponse\x12\x1c\n" +
 	"\tavailable\x18\x01 \x01(\bR\tavailable\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\x16\n" +
 	"\x06sha256\x18\x03 \x01(\tR\x06sha256\x12\x12\n" +
-	"\x04size\x18\x04 \x01(\x04R\x04size\"\x1c\n" +
+	"\x04size\x18\x04 \x01(\x04R\x04size\x12\x1c\n" +
+	"\tsignature\x18\x05 \x01(\fR\tsignature\x12\x15\n" +
+	"\x06key_id\x18\x06 \x01(\tR\x05keyId\x12\x18\n" +
+	"\aexpires\x18\a \x01(\tR\aexpires\x12,\n" +
+	"\bnext_key\x18\b \x01(\v2\x11.audit.v1.NextKeyR\anextKey\"\x1c\n" +
 	"\x1aDownloadAgentUpdateRequest\"1\n" +
 	"\x1bDownloadAgentUpdateResponse\x12\x12\n" +
 	"\x04data\x18\x01 \x01(\fR\x04data*q\n" +
@@ -3153,7 +3250,7 @@ func file_audit_v1_audit_proto_rawDescGZIP() []byte {
 }
 
 var file_audit_v1_audit_proto_enumTypes = make([]protoimpl.EnumInfo, 7)
-var file_audit_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 35)
+var file_audit_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 36)
 var file_audit_v1_audit_proto_goTypes = []any{
 	(Engine)(0),                         // 0: audit.v1.Engine
 	(Category)(0),                       // 1: audit.v1.Category
@@ -3194,14 +3291,15 @@ var file_audit_v1_audit_proto_goTypes = []any{
 	(*RenewCertificateRequest)(nil),     // 36: audit.v1.RenewCertificateRequest
 	(*RenewCertificateResponse)(nil),    // 37: audit.v1.RenewCertificateResponse
 	(*GetAgentUpdateInfoRequest)(nil),   // 38: audit.v1.GetAgentUpdateInfoRequest
-	(*GetAgentUpdateInfoResponse)(nil),  // 39: audit.v1.GetAgentUpdateInfoResponse
-	(*DownloadAgentUpdateRequest)(nil),  // 40: audit.v1.DownloadAgentUpdateRequest
-	(*DownloadAgentUpdateResponse)(nil), // 41: audit.v1.DownloadAgentUpdateResponse
-	(*timestamppb.Timestamp)(nil),       // 42: google.protobuf.Timestamp
+	(*NextKey)(nil),                     // 39: audit.v1.NextKey
+	(*GetAgentUpdateInfoResponse)(nil),  // 40: audit.v1.GetAgentUpdateInfoResponse
+	(*DownloadAgentUpdateRequest)(nil),  // 41: audit.v1.DownloadAgentUpdateRequest
+	(*DownloadAgentUpdateResponse)(nil), // 42: audit.v1.DownloadAgentUpdateResponse
+	(*timestamppb.Timestamp)(nil),       // 43: google.protobuf.Timestamp
 }
 var file_audit_v1_audit_proto_depIdxs = []int32{
-	42, // 0: audit.v1.AuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
-	42, // 1: audit.v1.AuditEvent.received_at:type_name -> google.protobuf.Timestamp
+	43, // 0: audit.v1.AuditEvent.occurred_at:type_name -> google.protobuf.Timestamp
+	43, // 1: audit.v1.AuditEvent.received_at:type_name -> google.protobuf.Timestamp
 	0,  // 2: audit.v1.AuditEvent.engine:type_name -> audit.v1.Engine
 	1,  // 3: audit.v1.AuditEvent.category:type_name -> audit.v1.Category
 	9,  // 4: audit.v1.ReportLogsBatch.entries:type_name -> audit.v1.AgentLogEntry
@@ -3226,31 +3324,32 @@ var file_audit_v1_audit_proto_depIdxs = []int32{
 	24, // 23: audit.v1.HeartbeatResponse.order:type_name -> audit.v1.AgentOrder
 	6,  // 24: audit.v1.DatabaseStatus.state:type_name -> audit.v1.DatabaseState
 	33, // 25: audit.v1.ReportDatabasesRequest.databases:type_name -> audit.v1.DatabaseStatus
-	7,  // 26: audit.v1.AuditService.ReportEvents:input_type -> audit.v1.AuditEvent
-	12, // 27: audit.v1.AuditService.ReportInventory:input_type -> audit.v1.InventoryBatch
-	16, // 28: audit.v1.AuditService.ReportBaseline:input_type -> audit.v1.BaselineBatch
-	10, // 29: audit.v1.AuditService.ReportLogs:input_type -> audit.v1.ReportLogsBatch
-	22, // 30: audit.v1.AuditService.FetchConfig:input_type -> audit.v1.FetchConfigRequest
-	34, // 31: audit.v1.AuditService.ReportDatabases:input_type -> audit.v1.ReportDatabasesRequest
-	23, // 32: audit.v1.AuditService.Heartbeat:input_type -> audit.v1.HeartbeatRequest
-	36, // 33: audit.v1.AuditService.RenewCertificate:input_type -> audit.v1.RenewCertificateRequest
-	38, // 34: audit.v1.AuditService.GetAgentUpdateInfo:input_type -> audit.v1.GetAgentUpdateInfoRequest
-	40, // 35: audit.v1.AuditService.DownloadAgentUpdate:input_type -> audit.v1.DownloadAgentUpdateRequest
-	8,  // 36: audit.v1.AuditService.ReportEvents:output_type -> audit.v1.ReportSummary
-	15, // 37: audit.v1.AuditService.ReportInventory:output_type -> audit.v1.ReportInventorySummary
-	18, // 38: audit.v1.AuditService.ReportBaseline:output_type -> audit.v1.BaselineSummary
-	11, // 39: audit.v1.AuditService.ReportLogs:output_type -> audit.v1.ReportLogsSummary
-	19, // 40: audit.v1.AuditService.FetchConfig:output_type -> audit.v1.AuditConfig
-	35, // 41: audit.v1.AuditService.ReportDatabases:output_type -> audit.v1.ReportDatabasesResponse
-	32, // 42: audit.v1.AuditService.Heartbeat:output_type -> audit.v1.HeartbeatResponse
-	37, // 43: audit.v1.AuditService.RenewCertificate:output_type -> audit.v1.RenewCertificateResponse
-	39, // 44: audit.v1.AuditService.GetAgentUpdateInfo:output_type -> audit.v1.GetAgentUpdateInfoResponse
-	41, // 45: audit.v1.AuditService.DownloadAgentUpdate:output_type -> audit.v1.DownloadAgentUpdateResponse
-	36, // [36:46] is the sub-list for method output_type
-	26, // [26:36] is the sub-list for method input_type
-	26, // [26:26] is the sub-list for extension type_name
-	26, // [26:26] is the sub-list for extension extendee
-	0,  // [0:26] is the sub-list for field type_name
+	39, // 26: audit.v1.GetAgentUpdateInfoResponse.next_key:type_name -> audit.v1.NextKey
+	7,  // 27: audit.v1.AuditService.ReportEvents:input_type -> audit.v1.AuditEvent
+	12, // 28: audit.v1.AuditService.ReportInventory:input_type -> audit.v1.InventoryBatch
+	16, // 29: audit.v1.AuditService.ReportBaseline:input_type -> audit.v1.BaselineBatch
+	10, // 30: audit.v1.AuditService.ReportLogs:input_type -> audit.v1.ReportLogsBatch
+	22, // 31: audit.v1.AuditService.FetchConfig:input_type -> audit.v1.FetchConfigRequest
+	34, // 32: audit.v1.AuditService.ReportDatabases:input_type -> audit.v1.ReportDatabasesRequest
+	23, // 33: audit.v1.AuditService.Heartbeat:input_type -> audit.v1.HeartbeatRequest
+	36, // 34: audit.v1.AuditService.RenewCertificate:input_type -> audit.v1.RenewCertificateRequest
+	38, // 35: audit.v1.AuditService.GetAgentUpdateInfo:input_type -> audit.v1.GetAgentUpdateInfoRequest
+	41, // 36: audit.v1.AuditService.DownloadAgentUpdate:input_type -> audit.v1.DownloadAgentUpdateRequest
+	8,  // 37: audit.v1.AuditService.ReportEvents:output_type -> audit.v1.ReportSummary
+	15, // 38: audit.v1.AuditService.ReportInventory:output_type -> audit.v1.ReportInventorySummary
+	18, // 39: audit.v1.AuditService.ReportBaseline:output_type -> audit.v1.BaselineSummary
+	11, // 40: audit.v1.AuditService.ReportLogs:output_type -> audit.v1.ReportLogsSummary
+	19, // 41: audit.v1.AuditService.FetchConfig:output_type -> audit.v1.AuditConfig
+	35, // 42: audit.v1.AuditService.ReportDatabases:output_type -> audit.v1.ReportDatabasesResponse
+	32, // 43: audit.v1.AuditService.Heartbeat:output_type -> audit.v1.HeartbeatResponse
+	37, // 44: audit.v1.AuditService.RenewCertificate:output_type -> audit.v1.RenewCertificateResponse
+	40, // 45: audit.v1.AuditService.GetAgentUpdateInfo:output_type -> audit.v1.GetAgentUpdateInfoResponse
+	42, // 46: audit.v1.AuditService.DownloadAgentUpdate:output_type -> audit.v1.DownloadAgentUpdateResponse
+	37, // [37:47] is the sub-list for method output_type
+	27, // [27:37] is the sub-list for method input_type
+	27, // [27:27] is the sub-list for extension type_name
+	27, // [27:27] is the sub-list for extension extendee
+	0,  // [0:27] is the sub-list for field type_name
 }
 
 func init() { file_audit_v1_audit_proto_init() }
@@ -3267,7 +3366,7 @@ func file_audit_v1_audit_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_audit_v1_audit_proto_rawDesc), len(file_audit_v1_audit_proto_rawDesc)),
 			NumEnums:      7,
-			NumMessages:   35,
+			NumMessages:   36,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

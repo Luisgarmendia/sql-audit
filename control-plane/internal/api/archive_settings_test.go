@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -208,27 +209,45 @@ func TestArchivePublicKeyUnavailableWithoutMasterKey(t *testing.T) {
 }
 
 func TestArchiveSettingsReportUnreadableSigningKey(t *testing.T) {
-	h, _, dataDir := newArchiveEnv(t)
+	h, st, dataDir := newArchiveEnv(t)
 	if got := storageReq(h, "GET", "/api/settings/archive", ""); strings.Contains(got.Body.String(), "key_error") {
 		t.Fatalf("healthy key reported an error: %s", got.Body)
 	}
 	if err := os.WriteFile(filepath.Join(dataDir, archive.KeyFileName), []byte("corrupt"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	const curated = "archive signing key is unavailable (restore the original archive-signing.key.enc and master key)"
 	w := storageReq(h, "GET", "/api/settings/archive", "")
 	var got struct {
 		KeyError string `json:"key_error"`
 	}
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || !strings.Contains(got.KeyError, "archive-signing.key.enc") {
-		t.Fatalf("GET = %d %s, want key_error naming the key file", w.Code, w.Body)
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.KeyError != curated {
+		t.Fatalf("GET = %d %s, want curated key_error %q", w.Code, w.Body, curated)
 	}
 	body, _ := json.Marshal(archiveJSON{Enabled: true, Destination: t.TempDir()})
 	w = putArchive(h, string(body))
-	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "wrong master key or corrupted") {
-		t.Fatalf("PUT = %d %s, want 503 with the cause", w.Code, w.Body)
+	if w.Code != http.StatusServiceUnavailable || strings.TrimSpace(w.Body.String()) != `{"error":"`+curated+`"}` {
+		t.Fatalf("PUT = %d %s, want 503 with the curated message", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), "wrong master key") || strings.Contains(w.Body.String(), "corrupted") {
+		t.Fatalf("PUT leaked the raw key error: %s", w.Body)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dataDir, archive.KeyFileName)); string(b) != "corrupt" {
 		t.Fatal("unreadable key file was overwritten")
+	}
+	// The archive day verification endpoint uses the same key helper and must
+	// carry the curated message, never the raw cause.
+	if err := st.PutArchivedUnit(context.Background(), store.ArchivedSegment{
+		ArchivedDay: store.ArchivedDay{Day: "2026-03-02"}, Seq: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w = storageReq(h, "POST", "/api/archive/days/2026-03-02/verify", "")
+	if w.Code != http.StatusServiceUnavailable || strings.TrimSpace(w.Body.String()) != `{"error":"`+curated+`"}` {
+		t.Fatalf("verify = %d %s, want 503 with the curated message", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), "wrong master key") || strings.Contains(w.Body.String(), "corrupted") {
+		t.Fatalf("verify leaked the raw key error: %s", w.Body)
 	}
 	// Disabling still works with an unreadable key.
 	if w := putArchive(h, `{"enabled":false,"destination":""}`); w.Code != http.StatusOK {

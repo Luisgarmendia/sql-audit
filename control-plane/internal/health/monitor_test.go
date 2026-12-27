@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -88,6 +89,7 @@ func newMonitorEnv(t *testing.T) *monitorEnv {
 
 func (e *monitorEnv) monitor(publicURL string) *health.Monitor {
 	d := rules.NewDeliverer(nil)
+	d.Client = &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DialContext: (&net.Dialer{}).DialContext}}
 	d.Backoff = []time.Duration{time.Millisecond}
 	return &health.Monitor{
 		Store:     e.st,

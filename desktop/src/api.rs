@@ -1,15 +1,17 @@
 //! Control plane HTTP API client and data models.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::{BufReader, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use rustls::pki_types::CertificateDer;
+use rustls_pki_types::pem::PemObject;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::alerts::{parse_templates, AlarmTemplate, RuleConditions};
@@ -19,7 +21,12 @@ use crate::format;
 use crate::i18n;
 use crate::logging;
 
-pub const DEFAULT_API_BASE: &str = "http://127.0.0.1:8080";
+pub const DEFAULT_API_BASE: &str = "https://127.0.0.1:8080";
+pub const DEPRECATED_TOKEN_FLAG_NOTICE: &str =
+    "--token is deprecated; use --token-file <path> instead";
+pub const PLAINTEXT_HTTP_LOOPBACK_WARNING: &str =
+    "warning: sending the bearer token over plaintext http:// to a loopback host; use https:// when possible";
+static PLAINTEXT_TOKEN_WARNING_LOGGED: AtomicBool = AtomicBool::new(false);
 pub const EVENT_PAGE_LIMIT: usize = 200;
 /// Audit list reads may scan a large events database; allow them 20s.
 pub const AUDIT_READ_TIMEOUT: Duration = Duration::from_secs(20);
@@ -590,6 +597,13 @@ where
     D: Deserializer<'de>,
 {
     Ok(Option::<i64>::deserialize(deserializer)?.unwrap_or(0))
+}
+
+fn null_as_u64<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<u64>::deserialize(deserializer)?.unwrap_or(0))
 }
 
 fn null_to_empty_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
@@ -1172,9 +1186,285 @@ pub fn update_badge(agent: &Agent) -> Option<String> {
     }
 }
 
+static RELEASE_UPDATE_PUBLIC_KEY: [u8; 32] = [
+    0x71, 0x26, 0xc9, 0xa8, 0x77, 0xf6, 0x5a, 0x2e, 0xae, 0xb5, 0x49, 0x60, 0x21, 0x08, 0xc7, 0xfd,
+    0x3b, 0xc6, 0xa6, 0x78, 0xca, 0x53, 0x3a, 0x73, 0x05, 0x59, 0x22, 0xaa, 0x7b, 0x27, 0xb0, 0x58,
+];
+const RELEASE_UPDATE_KEY_ID: &str = "sqlaudit-update-23ef580e";
+
+#[derive(Clone, Copy)]
+struct ReleaseTrust<'a> {
+    public_key: &'a [u8; 32],
+    key_id: &'a str,
+}
+
+const RELEASE_TRUST: ReleaseTrust<'static> = ReleaseTrust {
+    public_key: &RELEASE_UPDATE_PUBLIC_KEY,
+    key_id: RELEASE_UPDATE_KEY_ID,
+};
+
+/// Signed descriptor of the platform installer: Ed25519 over
+/// version + "\n" + size + "\n" + sha256.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct InstallerDescriptor {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub version: String,
+    #[serde(default, deserialize_with = "null_as_u64")]
+    pub size: u64,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub sha256: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub key_id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub signature: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub expires: String,
+    #[serde(default)]
+    pub next_key: Option<NextKey>,
+}
+
+/// Optional next release signing key carried by a signed manifest.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct NextKey {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub key_id: String,
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub public_key: String,
+}
+
+fn decode_base64_standard(input: &str) -> Option<Vec<u8>> {
+    let bytes = input.trim().as_bytes();
+    if bytes.is_empty() || bytes.len() % 4 != 0 {
+        return None;
+    }
+    fn value(byte: u8) -> Option<u32> {
+        match byte {
+            b'A'..=b'Z' => Some((byte - b'A') as u32),
+            b'a'..=b'z' => Some((byte - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((byte - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    let chunks = bytes.len() / 4;
+    for (index, chunk) in bytes.chunks(4).enumerate() {
+        let last = index + 1 == chunks;
+        let a = value(chunk[0])?;
+        let b = value(chunk[1])?;
+        out.push(((a << 2) | (b >> 4)) as u8);
+        if chunk[2] == b'=' {
+            if chunk[3] != b'=' || !last {
+                return None;
+            }
+            continue;
+        }
+        let c = value(chunk[2])?;
+        out.push((((b & 15) << 4) | (c >> 2)) as u8);
+        if chunk[3] == b'=' {
+            if !last {
+                return None;
+            }
+            continue;
+        }
+        let d = value(chunk[3])?;
+        out.push((((c & 3) << 6) | d) as u8);
+    }
+    Some(out)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    context.update(bytes);
+    let digest = context.finish();
+    let mut out = String::with_capacity(64);
+    for byte in digest.as_ref() {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+impl InstallerDescriptor {
+    fn canonical_payload(&self) -> Vec<u8> {
+        format!(
+            "{}\n{}\n{}",
+            self.version.trim(),
+            self.size,
+            self.sha256.trim().to_ascii_lowercase()
+        )
+        .into_bytes()
+    }
+
+    #[allow(dead_code)]
+    fn verify_with(&self, trust: ReleaseTrust<'_>) -> Result<(), String> {
+        self.verify_with_trust(trust, None)
+    }
+
+    fn verify_with_trust(
+        &self,
+        trust: ReleaseTrust<'_>,
+        next_key: Option<&TrustedKey>,
+    ) -> Result<(), String> {
+        if self.key_id.trim().is_empty() || self.signature.trim().is_empty() {
+            return Err("missing signature or key_id".to_string());
+        }
+        let signature = decode_base64_standard(&self.signature)
+            .filter(|bytes| bytes.len() == 64)
+            .ok_or_else(|| "malformed signature".to_string())?;
+        let mut matched = false;
+        let mut last_error = None;
+        if self.key_id == trust.key_id {
+            matched = true;
+            match ring::signature::UnparsedPublicKey::new(
+                &ring::signature::ED25519,
+                trust.public_key,
+            )
+            .verify(&self.canonical_payload(), &signature)
+            {
+                Ok(()) => return Ok(()),
+                Err(_) => last_error = Some("signature does not match the descriptor".to_string()),
+            }
+        }
+        if let Some(next) = next_key {
+            if self.key_id == next.key_id {
+                matched = true;
+                if ring::signature::UnparsedPublicKey::new(
+                    &ring::signature::ED25519,
+                    &next.public_key,
+                )
+                .verify(&self.canonical_payload(), &signature)
+                .is_ok()
+                {
+                    return Ok(());
+                }
+                if last_error.is_none() {
+                    last_error = Some("signature does not match the descriptor".to_string());
+                }
+            }
+        }
+        if matched {
+            Err(last_error.unwrap_or_else(|| "signature does not match the descriptor".to_string()))
+        } else {
+            Err("unknown key_id".to_string())
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TrustedKey {
+    key_id: String,
+    public_key: [u8; 32],
+}
+
+fn decode_next_key(next: &NextKey) -> Option<TrustedKey> {
+    let key_id = next.key_id.trim();
+    if key_id.is_empty() {
+        return None;
+    }
+    let raw = decode_base64_standard(next.public_key.trim())?;
+    let public_key: [u8; 32] = raw.try_into().ok()?;
+    Some(TrustedKey {
+        key_id: key_id.to_string(),
+        public_key,
+    })
+}
+
+fn update_trust_path() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("APPDATA")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .map(|dir| dir.join("SQL Audit Platform").join("update-next-key.json"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|value| !value.is_empty())
+                    .map(|home| PathBuf::from(home).join(".config"))
+            })?;
+        Some(base.join("sql-audit-platform").join("update-next-key.json"))
+    }
+}
+
+fn load_persisted_next_key(path: &Path) -> Option<NextKey> {
+    let raw = std::fs::read(path).ok()?;
+    let next: NextKey = serde_json::from_slice(&raw).ok()?;
+    decode_next_key(&next)?;
+    Some(next)
+}
+
+fn persist_next_key(path: &Path, next: &NextKey) -> Result<(), String> {
+    let trusted = decode_next_key(next).ok_or_else(|| "invalid next_key".to_string())?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let normalized = NextKey {
+        key_id: trusted.key_id,
+        public_key: next.public_key.trim().to_string(),
+    };
+    let raw = serde_json::to_vec(&normalized).map_err(|error| error.to_string())?;
+    std::fs::write(path, raw).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn check_descriptor_expiry(expires: &str, now: DateTime<Utc>) -> Result<(), String> {
+    let trimmed = expires.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let expiry = DateTime::parse_from_rfc3339(trimmed)
+        .map_err(|error| format!("manifest expires is not RFC3339: {error}"))?
+        .with_timezone(&Utc);
+    if now >= expiry {
+        return Err("manifest descriptor expired".to_string());
+    }
+    Ok(())
+}
+
+fn verify_installer_download(
+    bytes: &[u8],
+    descriptor: Option<&InstallerDescriptor>,
+    trust: ReleaseTrust<'_>,
+) -> Result<(), String> {
+    verify_installer_download_with_trust(bytes, descriptor, trust, None, Utc::now())
+}
+
+fn verify_installer_download_with_trust(
+    bytes: &[u8],
+    descriptor: Option<&InstallerDescriptor>,
+    trust: ReleaseTrust<'_>,
+    next_key: Option<&TrustedKey>,
+    now: DateTime<Utc>,
+) -> Result<(), String> {
+    let descriptor = descriptor.ok_or_else(|| "missing installer signature".to_string())?;
+    descriptor.verify_with_trust(trust, next_key)?;
+    check_descriptor_expiry(&descriptor.expires, now)?;
+    if bytes.len() as u64 != descriptor.size {
+        return Err("installer size does not match the signed descriptor".to_string());
+    }
+    let actual_sha = sha256_hex(bytes);
+    if !actual_sha.eq_ignore_ascii_case(descriptor.sha256.trim()) {
+        return Err("installer sha256 does not match the signed descriptor".to_string());
+    }
+    Ok(())
+}
+
 /// `GET /api/update`: the control plane's cached update check plus its running
-/// version. The host has already verified the release signature, so the
-/// console only renders this answer.
+/// version. The console verifies the signed installer descriptor before
+/// offering an update.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct UpdateStatus {
     #[serde(default, deserialize_with = "null_as_empty_string")]
@@ -1196,6 +1486,19 @@ pub struct UpdateStatus {
     /// Notes of the running version; omitted when it has none.
     #[serde(default)]
     pub current_notes: Option<ReleaseNotes>,
+    /// Signed platform installer descriptor; absent on older servers or
+    /// unsigned releases.
+    #[serde(default)]
+    pub installer: Option<InstallerDescriptor>,
+    /// Set only after the descriptor verified with the pinned release key.
+    #[serde(skip)]
+    installer_verified: bool,
+    /// Optional manifest expiry (RFC3339 UTC) when sent top-level.
+    #[serde(default, deserialize_with = "null_as_empty_string")]
+    pub expires: String,
+    /// Optional next signing key when sent top-level.
+    #[serde(default)]
+    pub next_key: Option<NextKey>,
 }
 
 /// Published notes of one version. Items keep their `**bold**` and `` `code` ``
@@ -1254,14 +1557,18 @@ impl UpdateStatus {
         (!error.is_empty()).then_some(error)
     }
 
-    /// Latest version the console may offer. A failed check never offers an
-    /// update, even if the host also set `update_available`.
+    /// Latest version the console may offer. A failed check or an unsigned or
+    /// invalid installer descriptor never offers an update.
     pub fn offered_latest(&self) -> Option<&str> {
-        if self.failure().is_some() || !self.update_available {
+        if self.failure().is_some() || !self.update_available || !self.installer_verified {
             return None;
         }
         let latest = self.latest_version.trim();
-        (!latest.is_empty()).then_some(latest)
+        if latest.is_empty() {
+            return None;
+        }
+        let installer = self.installer.as_ref()?;
+        (installer.version.trim() == latest).then_some(latest)
     }
 
     /// Notes to read before updating; `None` when there is no update or the
@@ -1312,8 +1619,85 @@ pub fn fetch_update_status(
     token: &str,
     tls: &TlsConfig,
 ) -> Result<UpdateStatus, FetchError> {
+    let trust_path = update_trust_path();
+    fetch_update_status_with_path(
+        base,
+        token,
+        tls,
+        RELEASE_TRUST,
+        trust_path.as_deref(),
+        Utc::now(),
+    )
+}
+
+fn verify_update_status(status: &mut UpdateStatus, trust: ReleaseTrust<'_>) {
+    verify_update_status_with_path(status, trust, None, Utc::now());
+}
+
+fn verify_update_status_with_path(
+    status: &mut UpdateStatus,
+    trust: ReleaseTrust<'_>,
+    next_key_path: Option<&Path>,
+    now: DateTime<Utc>,
+) {
+    let persisted = next_key_path.and_then(load_persisted_next_key);
+    let trusted_next = persisted.as_ref().and_then(decode_next_key);
+    let effective_next = status
+        .installer
+        .as_ref()
+        .and_then(|descriptor| descriptor.next_key.as_ref())
+        .or(status.next_key.as_ref())
+        .cloned();
+    let expires = status
+        .installer
+        .as_ref()
+        .map(|descriptor| descriptor.expires.as_str())
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(status.expires.as_str())
+        .to_string();
+    let verified = status.installer.as_ref().is_some_and(|descriptor| {
+        descriptor.version.trim() == status.latest_version.trim()
+            && descriptor
+                .verify_with_trust(trust, trusted_next.as_ref())
+                .is_ok()
+            && check_descriptor_expiry(&expires, now).is_ok()
+    });
+    status.installer_verified = verified;
+    if verified {
+        if let (Some(next), Some(path)) = (effective_next, next_key_path) {
+            if decode_next_key(&next).is_some() {
+                if let Err(error) = persist_next_key(path, &next) {
+                    logging::warn(format!("update next key not persisted: {error}"));
+                }
+            }
+        }
+    }
+}
+
+fn fetch_update_status_trusted(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    trust: ReleaseTrust<'_>,
+) -> Result<UpdateStatus, FetchError> {
     let agent = tls.agent(Duration::from_secs(8));
-    get_json(&agent, base, token, UPDATE_PATH)
+    let mut status: UpdateStatus = get_json(&agent, base, token, UPDATE_PATH)?;
+    verify_update_status(&mut status, trust);
+    Ok(status)
+}
+
+fn fetch_update_status_with_path(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    trust: ReleaseTrust<'_>,
+    next_key_path: Option<&Path>,
+    now: DateTime<Utc>,
+) -> Result<UpdateStatus, FetchError> {
+    let agent = tls.agent(Duration::from_secs(8));
+    let mut status: UpdateStatus = get_json(&agent, base, token, UPDATE_PATH)?;
+    verify_update_status_with_path(&mut status, trust, next_key_path, now);
+    Ok(status)
 }
 
 pub const UPDATE_CHECK_PATH: &str = "/api/update/check";
@@ -1328,9 +1712,18 @@ pub fn check_update_status(
 ) -> Result<UpdateStatus, FetchError> {
     // The host may query the release server, so allow more than a plain read.
     let agent = tls.agent(Duration::from_secs(30));
+    let trust_path = update_trust_path();
     match request_json("POST", &agent, base, token, UPDATE_CHECK_PATH) {
         Err((_, Some(403))) => fetch_update_status(base, token, tls),
-        other => other.map_err(|(err, _)| err),
+        other => other.map_err(|(err, _)| err).map(|mut status: UpdateStatus| {
+            verify_update_status_with_path(
+                &mut status,
+                RELEASE_TRUST,
+                trust_path.as_deref(),
+                Utc::now(),
+            );
+            status
+        }),
     }
 }
 
@@ -1342,13 +1735,41 @@ pub struct PlatformInstaller {
     pub disposition: Option<String>,
 }
 
+fn installer_signature_error() -> String {
+    match i18n::current() {
+        i18n::Lang::Es => "la firma del instalador no es válida".to_string(),
+        i18n::Lang::En => "the installer signature is invalid".to_string(),
+    }
+}
+
 /// `GET /api/update/installer`: streams the platform installer. The endpoint
 /// is admin-only and may not exist on an older control plane, so its errors
-/// are mapped to a localized notice.
+/// are mapped to a localized notice. The downloaded bytes are verified against
+/// the signed descriptor headers before they are returned for saving.
 pub fn fetch_platform_installer(
     base: &str,
     token: &str,
     tls: &TlsConfig,
+) -> Result<PlatformInstaller, String> {
+    let trust_path = update_trust_path();
+    fetch_platform_installer_with_path(base, token, tls, RELEASE_TRUST, trust_path.as_deref())
+}
+
+fn fetch_platform_installer_trusted(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    trust: ReleaseTrust<'_>,
+) -> Result<PlatformInstaller, String> {
+    fetch_platform_installer_with_path(base, token, tls, trust, None)
+}
+
+fn fetch_platform_installer_with_path(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+    trust: ReleaseTrust<'_>,
+    next_key_path: Option<&Path>,
 ) -> Result<PlatformInstaller, String> {
     let response = send_request_full(
         base,
@@ -1367,6 +1788,33 @@ pub fn fetch_platform_installer(
         ));
         message
     })?;
+    let descriptor = response.update_headers.descriptor();
+    let persisted = next_key_path.and_then(load_persisted_next_key);
+    let trusted_next = persisted.as_ref().and_then(decode_next_key);
+    if let Err(reason) = verify_installer_download_with_trust(
+        &response.bytes,
+        descriptor.as_ref(),
+        trust,
+        trusted_next.as_ref(),
+        Utc::now(),
+    ) {
+        let message = installer_signature_error();
+        logging::error(i18n::t_fmt(
+            "api.log_installer_error",
+            &[("message", &logging::short_error(&reason, 300))],
+        ));
+        return Err(message);
+    }
+    if let (Some(next), Some(path)) = (
+        descriptor.as_ref().and_then(|d| d.next_key.as_ref()),
+        next_key_path,
+    ) {
+        if decode_next_key(next).is_some() {
+            if let Err(error) = persist_next_key(path, next) {
+                logging::warn(format!("update next key not persisted: {error}"));
+            }
+        }
+    }
     logging::info(i18n::t_fmt(
         "api.log_installer_info",
         &[
@@ -3338,6 +3786,8 @@ pub fn token_search_paths() -> Vec<String> {
 
 /// Resolves the admin token: `--token` > `SQLAUDIT_TOKEN` > `--token-file` >
 /// `SQLAUDIT_TOKEN_FILE` > `controld-data/admin.token` > platform install paths.
+/// `--token` stays accepted for compatibility; callers show
+/// [`DEPRECATED_TOKEN_FLAG_NOTICE`] pointing at `--token-file`.
 /// `env` and `read_file` are injected so the order is testable without touching
 /// the environment or filesystem. Unreadable or blank sources fall through to
 /// the next one.
@@ -3372,6 +3822,75 @@ fn resolve_token_for(
     files
         .into_iter()
         .find_map(|path| non_blank(read_file(&path)))
+}
+
+/// Deprecation notice when the legacy `--token` flag appears in argv.
+pub fn deprecated_token_notice(args: &[String]) -> Option<&'static str> {
+    args.iter()
+        .skip(1)
+        .find(|arg| *arg == "--token" || arg.starts_with("--token="))
+        .map(|_| DEPRECATED_TOKEN_FLAG_NOTICE)
+}
+
+fn base_scheme_and_host(base: &str) -> Option<(&str, &str)> {
+    let trimmed = base.trim();
+    let scheme_end = trimmed.find("://")?;
+    let scheme = &trimmed[..scheme_end];
+    let rest = &trimmed[scheme_end + 3..];
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if let Some(stripped) = host_port.strip_prefix('[') {
+        stripped.split(']').next().unwrap_or(stripped)
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    (!host.is_empty()).then_some((scheme, host))
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim().trim_end_matches('.');
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "::1" | "localhost"
+    )
+}
+
+/// Checks whether a bearer token may be sent to `base`.
+///
+/// Plaintext `http://` to a non-loopback host is refused with a clear error.
+/// Plaintext `http://` to loopback is accepted and yields the warning text.
+/// HTTPS and token-less requests need no warning.
+pub fn token_transport_check(base: &str, token: &str) -> Result<Option<&'static str>, String> {
+    if token.trim().is_empty() {
+        return Ok(None);
+    }
+    let Some((scheme, host)) = base_scheme_and_host(base) else {
+        return Ok(None);
+    };
+    if !scheme.eq_ignore_ascii_case("http") {
+        return Ok(None);
+    }
+    if is_loopback_host(host) {
+        return Ok(Some(PLAINTEXT_HTTP_LOOPBACK_WARNING));
+    }
+    Err(format!(
+        "refusing to send the bearer token over plaintext http:// to non-loopback host {host}; use https:// or a loopback address (127.0.0.1, ::1, localhost) instead"
+    ))
+}
+
+/// Validates token transport, logging the loopback plaintext warning once per
+/// process run. Returns the refusal message for non-loopback plaintext HTTP.
+pub fn report_token_transport(base: &str, token: &str) -> Result<(), String> {
+    match token_transport_check(base, token)? {
+        Some(warning) => {
+            if !PLAINTEXT_TOKEN_WARNING_LOGGED.swap(true, Ordering::Relaxed) {
+                logging::warn(warning);
+            }
+            Ok(())
+        }
+        None => Ok(()),
+    }
 }
 
 /// Resolves the extra CA certificate bundle path: `--ca-cert` > `SQLAUDIT_CA_CERT`.
@@ -3495,9 +4014,8 @@ pub fn fetch_overview(base: &str, token: &str, tls: &TlsConfig) -> Result<Overvi
 }
 
 fn parse_ca_pem(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, String> {
-    let mut reader = BufReader::new(pem);
     let mut certs = Vec::new();
-    for item in rustls_pemfile::certs(&mut reader) {
+    for item in CertificateDer::pem_slice_iter(pem) {
         certs.push(item.map_err(|err| {
             i18n::t_fmt("api.invalid_pem", &[("err", &err.to_string())])
         })?);
@@ -3519,9 +4037,10 @@ fn build_custom_tls_config(
     let mut roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
-    if let Ok(native) = rustls_native_certs::load_native_certs() {
-        roots.add_parsable_certificates(native);
-    }
+    // 0.8 reports per-store load errors in `errors` instead of a Result:
+    // keep the previous behaviour of ignoring them and trusting what loaded.
+    let native = rustls_native_certs::load_native_certs();
+    roots.add_parsable_certificates(native.certs);
     let (valid, invalid) = roots.add_parsable_certificates(certs);
     if valid == 0 {
         return Err(if invalid > 0 {
@@ -4096,6 +4615,9 @@ fn request_json<T: DeserializeOwned>(
     token: &str,
     path: &str,
 ) -> Result<T, (FetchError, Option<u16>)> {
+    if let Err(message) = report_token_transport(base, token) {
+        return Err((FetchError::Other(message), None));
+    }
     let url = format!("{base}{path}");
     let (language_header, language) = accept_language_header(i18n::current());
     let request = agent
@@ -4616,11 +5138,56 @@ pub fn send_request_coded(
     send_request_full(base, token, tls, method, path, body, timeout).map(|response| response.bytes)
 }
 
+#[derive(Debug, Clone, Default)]
+struct UpdateSignatureHeaders {
+    version: Option<String>,
+    size: Option<String>,
+    sha256: Option<String>,
+    key_id: Option<String>,
+    signature: Option<String>,
+    expires: Option<String>,
+    next_key_id: Option<String>,
+    next_key_public_key: Option<String>,
+}
+
+impl UpdateSignatureHeaders {
+    fn descriptor(&self) -> Option<InstallerDescriptor> {
+        let next_key = match (
+            self.next_key_id.as_ref(),
+            self.next_key_public_key.as_ref(),
+        ) {
+            (Some(key_id), Some(public_key))
+                if !key_id.trim().is_empty() && !public_key.trim().is_empty() =>
+            {
+                Some(NextKey {
+                    key_id: key_id.trim().to_string(),
+                    public_key: public_key.trim().to_string(),
+                })
+            }
+            _ => None,
+        };
+        Some(InstallerDescriptor {
+            version: self.version.as_ref()?.trim().to_string(),
+            size: self.size.as_ref()?.trim().parse().ok()?,
+            sha256: self.sha256.as_ref()?.trim().to_string(),
+            key_id: self.key_id.as_ref()?.trim().to_string(),
+            signature: self.signature.as_ref()?.trim().to_string(),
+            expires: self
+                .expires
+                .as_ref()
+                .map(|value| value.trim().to_string())
+                .unwrap_or_default(),
+            next_key,
+        })
+    }
+}
+
 /// Raw answer of a request: status, body and `Content-Disposition`.
 struct RawResponse {
     status: u16,
     bytes: Vec<u8>,
     disposition: Option<String>,
+    update_headers: UpdateSignatureHeaders,
 }
 
 /// Like [`send_request_full`], also keeping the raw error body so callers can
@@ -4634,6 +5201,9 @@ fn send_request_full_body(
     body: Option<&Value>,
     timeout: Duration,
 ) -> Result<RawResponse, (ApiError, String)> {
+    if let Err(message) = report_token_transport(base, token) {
+        return Err((ApiError::from(message), String::new()));
+    }
     let agent = tls.agent(timeout);
     let (language_header, language) = accept_language_header(i18n::current());
     let mut request = agent
@@ -4651,6 +5221,18 @@ fn send_request_full_body(
         Ok(response) => {
             let status = response.status();
             let disposition = response.header("Content-Disposition").map(str::to_string);
+            let update_headers = UpdateSignatureHeaders {
+                version: response.header("X-Update-Version").map(str::to_string),
+                size: response.header("X-Update-Size").map(str::to_string),
+                sha256: response.header("X-Update-Sha256").map(str::to_string),
+                key_id: response.header("X-Update-Key-Id").map(str::to_string),
+                signature: response.header("X-Update-Signature").map(str::to_string),
+                expires: response.header("X-Update-Expires").map(str::to_string),
+                next_key_id: response.header("X-Update-Next-Key-Id").map(str::to_string),
+                next_key_public_key: response
+                    .header("X-Update-Next-Public-Key")
+                    .map(str::to_string),
+            };
             let mut bytes = Vec::new();
             response
                 .into_reader()
@@ -4679,6 +5261,7 @@ fn send_request_full_body(
                 status,
                 bytes,
                 disposition,
+                update_headers,
             })
         }
         Err(ureq::Error::Status(code, response)) => {
@@ -6788,6 +7371,117 @@ mod tests {
         ] {
             assert!(error_cert_hosts(body).is_empty(), "{body}");
         }
+    }
+
+    #[test]
+    fn default_api_base_is_https_loopback() {
+        assert_eq!(DEFAULT_API_BASE, "https://127.0.0.1:8080");
+        assert_eq!(
+            resolve_api_base(strings(&["sql-audit-desktop"]), None),
+            "https://127.0.0.1:8080"
+        );
+        assert_eq!(
+            resolve_api_base(strings(&["sql-audit-desktop"]), Some("  ".into())),
+            "https://127.0.0.1:8080"
+        );
+    }
+
+    #[test]
+    fn bearer_token_is_refused_over_plaintext_http_to_a_non_loopback_host() {
+        let error = send_request(
+            "http://192.0.2.1:8080",
+            "tok",
+            &TlsConfig::default(),
+            "GET",
+            "/api/overview",
+            None,
+            Duration::from_millis(100),
+        )
+        .unwrap_err();
+        assert!(error.contains("plaintext"), "{error}");
+        assert!(error.contains("192.0.2.1"), "{error}");
+        assert!(error.contains("https://"), "{error}");
+
+        let agent = TlsConfig::default().agent(Duration::from_millis(100));
+        let (error, status) = request_json::<Overview>(
+            "GET",
+            &agent,
+            "http://192.0.2.1:8080",
+            "tok",
+            "/api/overview",
+        )
+        .unwrap_err();
+        assert_eq!(status, None);
+        match error {
+            FetchError::Other(message) => {
+                assert!(message.contains("plaintext"), "{message}");
+                assert!(message.contains("192.0.2.1"), "{message}");
+            }
+            FetchError::Unauthorized => panic!("expected a transport refusal"),
+        }
+    }
+
+    #[test]
+    fn loopback_plaintext_with_token_is_allowed_with_a_warning() {
+        for base in [
+            "http://127.0.0.1:8080",
+            "http://localhost:9000",
+            "http://LOCALHOST/",
+            "http://[::1]:8080",
+        ] {
+            assert_eq!(
+                token_transport_check(base, "tok"),
+                Ok(Some(PLAINTEXT_HTTP_LOOPBACK_WARNING)),
+                "{base}"
+            );
+        }
+        assert!(PLAINTEXT_HTTP_LOOPBACK_WARNING.contains("plaintext"));
+        assert!(PLAINTEXT_HTTP_LOOPBACK_WARNING.contains("warning"));
+        assert!(PLAINTEXT_HTTP_LOOPBACK_WARNING.contains("http://"));
+        assert_eq!(
+            token_transport_check("https://192.0.2.1:8080", "tok"),
+            Ok(None)
+        );
+        assert_eq!(
+            token_transport_check("http://192.0.2.1:8080", ""),
+            Ok(None)
+        );
+        assert_eq!(
+            token_transport_check("http://192.0.2.1:8080", "   "),
+            Ok(None)
+        );
+        let error = token_transport_check("http://192.0.2.1:8080", "tok").unwrap_err();
+        assert!(error.contains("plaintext"), "{error}");
+        assert!(error.contains("192.0.2.1"), "{error}");
+        assert!(error.contains("https://"), "{error}");
+    }
+
+    #[test]
+    fn token_flag_is_accepted_but_deprecated_towards_token_file() {
+        for argv in [
+            strings(&["sql-audit-desktop", "--token", "legacy"]),
+            strings(&["sql-audit-desktop", "--token=legacy"]),
+        ] {
+            assert_eq!(
+                deprecated_token_notice(&argv),
+                Some(DEPRECATED_TOKEN_FLAG_NOTICE)
+            );
+        }
+        assert!(DEPRECATED_TOKEN_FLAG_NOTICE.contains("--token-file"));
+        assert!(DEPRECATED_TOKEN_FLAG_NOTICE.contains("--token"));
+        assert!(DEPRECATED_TOKEN_FLAG_NOTICE.contains("deprecated"));
+        assert_eq!(
+            deprecated_token_notice(&strings(&[
+                "sql-audit-desktop",
+                "--token-file",
+                "legacy"
+            ])),
+            None
+        );
+        assert_eq!(
+            token_with_platform(&["--token", "legacy"], TokenPlatform::Other, &[], &[]).as_deref(),
+            Some("legacy")
+        );
     }
 
     #[test]
@@ -9219,10 +9913,15 @@ mod tests {
             .unwrap()
             .with_timezone(&Utc);
         // Newer signed release: offered with its checked_at.
-        let available: UpdateStatus = serde_json::from_str(
+        let mut available: UpdateStatus = serde_json::from_str(
             r#"{"current_version":"0.1.6","latest_version":"0.1.7","update_available":true,"checked_at":"2026-02-01T09:00:00Z","error":""}"#,
         )
         .unwrap();
+        available.installer = Some(InstallerDescriptor {
+            version: "0.1.7".into(),
+            ..InstallerDescriptor::default()
+        });
+        available.installer_verified = true;
         assert_eq!(available.failure(), None);
         assert_eq!(available.offered_latest(), Some("0.1.7"));
         assert_eq!(
@@ -9258,10 +9957,15 @@ mod tests {
 
     #[test]
     fn sidebar_notice_only_when_an_update_is_offered() {
-        let offered: UpdateStatus = serde_json::from_str(
+        let mut offered: UpdateStatus = serde_json::from_str(
             r#"{"current_version":"0.1.6","latest_version":"0.1.7","update_available":true,"checked_at":"2026-02-01T09:00:00Z","error":""}"#,
         )
         .unwrap();
+        offered.installer = Some(InstallerDescriptor {
+            version: "0.1.7".into(),
+            ..InstallerDescriptor::default()
+        });
+        offered.installer_verified = true;
         assert_eq!(
             offered.sidebar_notice().as_deref(),
             Some("Actualización disponible → v0.1.7")
@@ -11113,9 +11817,15 @@ mod release_notes_tests {
     }
 
     fn offered(extra: &str) -> UpdateStatus {
-        status(&format!(
+        let mut status = status(&format!(
             r#"{{"current_version":"0.1.42","latest_version":"0.1.43","update_available":true{extra}}}"#
-        ))
+        ));
+        status.installer = Some(InstallerDescriptor {
+            version: "0.1.43".into(),
+            ..InstallerDescriptor::default()
+        });
+        status.installer_verified = true;
+        status
     }
 
     #[test]
@@ -13277,32 +13987,40 @@ pub fn enroll_auth_mfa(
     parse_auth_mfa_enrollment(&bytes)
 }
 
-/// `POST /api/auth/mfa/confirm` (directory session only).
+/// `POST /api/auth/mfa/confirm` (directory session only). It requires the
+/// account password again; request body copies of the code and password are
+/// wiped before returning and never logged.
 pub fn confirm_auth_mfa(
     base: &str,
     token: &str,
     tls: &TlsConfig,
     code: &str,
+    password: &str,
 ) -> Result<MfaEnrolled, String> {
     let path = auth_mfa_confirm_path();
-    let mut body = json!({ "code": code });
+    let mut body = json!({ "code": code, "password": password });
     let result = send_request(base, token, tls, "POST", &path, Some(&body), ACTION_TIMEOUT);
     crate::auth::wipe_code(&mut body);
+    crate::auth::wipe_passwords(&mut body);
     let bytes = result?;
     parse_auth_mfa_enrolled(&bytes)
 }
 
-/// `POST /api/auth/mfa/disable` (directory session only).
+/// `POST /api/auth/mfa/disable` (directory session only). It requires the
+/// account password again; request body copies of the code and password are
+/// wiped before returning and never logged.
 pub fn disable_auth_mfa(
     base: &str,
     token: &str,
     tls: &TlsConfig,
     code: &str,
+    password: &str,
 ) -> Result<MfaEnrolled, String> {
     let path = auth_mfa_disable_path();
-    let mut body = json!({ "code": code });
+    let mut body = json!({ "code": code, "password": password });
     let result = send_request(base, token, tls, "POST", &path, Some(&body), ACTION_TIMEOUT);
     crate::auth::wipe_code(&mut body);
+    crate::auth::wipe_passwords(&mut body);
     let bytes = result?;
     parse_auth_mfa_enrolled(&bytes)
 }
@@ -13331,11 +14049,17 @@ mod security_api_tests {
     fn serve(
         answers: Vec<(u16, &'static str)>,
     ) -> (String, std::thread::JoinHandle<Vec<(String, String)>>) {
+        serve_with_headers(answers.into_iter().map(|(code, body)| (code, body, "")).collect())
+    }
+
+    fn serve_with_headers(
+        answers: Vec<(u16, &'static str, &'static str)>,
+    ) -> (String, std::thread::JoinHandle<Vec<(String, String)>>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let handle = std::thread::spawn(move || {
             let mut seen = Vec::new();
-            for (code, body) in answers {
+            for (code, body, headers) in answers {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
@@ -13358,7 +14082,7 @@ mod security_api_tests {
                     .unwrap_or_default();
                 seen.push((line, sent_body));
                 let response = format!(
-                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 stream.write_all(response.as_bytes()).unwrap();
@@ -13584,9 +14308,9 @@ mod security_api_tests {
         assert!(status.enrolled);
         let enrollment = enroll_auth_mfa(&base, "tok", &tls).unwrap();
         assert_eq!(enrollment.recovery_codes.len(), 10);
-        let confirmed = confirm_auth_mfa(&base, "tok", &tls, "123456").unwrap();
+        let confirmed = confirm_auth_mfa(&base, "tok", &tls, "123456", " pw-confirm ").unwrap();
         assert!(confirmed.enrolled);
-        let disabled = disable_auth_mfa(&base, "tok", &tls, "AAAA-BBBB").unwrap();
+        let disabled = disable_auth_mfa(&base, "tok", &tls, "AAAA-BBBB", " pw-disable ").unwrap();
         assert!(!disabled.enrolled);
 
         let seen = server.join().unwrap();
@@ -13603,11 +14327,41 @@ mod security_api_tests {
         assert_eq!(seen[1].1, "");
         assert_eq!(
             serde_json::from_str::<Value>(&seen[2].1).unwrap(),
-            json!({"code":"123456"})
+            json!({"code":"123456","password":" pw-confirm "})
         );
         assert_eq!(
             serde_json::from_str::<Value>(&seen[3].1).unwrap(),
-            json!({"code":"AAAA-BBBB"})
+            json!({"code":"AAAA-BBBB","password":" pw-disable "})
+        );
+    }
+
+    #[test]
+    fn mfa_reauth_errors_keep_password_failure_and_retry_after() {
+        let tls = TlsConfig::default();
+        let (base, server) = serve_with_headers(vec![
+            (401, r#"{"error":"invalid username or password"}"#, ""),
+            (
+                429,
+                r#"{"error":"too many failed attempts; try again later"}"#,
+                "Retry-After: 90\r\n",
+            ),
+        ]);
+        let err = confirm_auth_mfa(&base, "tok", &tls, "123456", "bad-pw").unwrap_err();
+        assert!(err.contains("HTTP 401"), "{err}");
+        assert!(err.contains("invalid username or password"), "{err}");
+        assert!(!err.contains("bad-pw"), "password must not be echoed: {err}");
+        let err = disable_auth_mfa(&base, "tok", &tls, "123456", "pw").unwrap_err();
+        assert!(err.contains("HTTP 429"), "{err}");
+        assert!(err.contains("Retry-After: 90"), "{err}");
+
+        let seen = server.join().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&seen[0].1).unwrap(),
+            json!({"code":"123456","password":"bad-pw"})
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&seen[1].1).unwrap(),
+            json!({"code":"123456","password":"pw"})
         );
     }
 
@@ -13629,10 +14383,448 @@ mod security_api_tests {
         assert!(err.contains("mfa requires a directory session"), "{err}");
         let err = enroll_auth_mfa(&base, "tok", &tls).unwrap_err();
         assert!(err.contains("mfa is already enrolled"), "{err}");
-        let err = confirm_auth_mfa(&base, "tok", &tls, "000000").unwrap_err();
+        let err = confirm_auth_mfa(&base, "tok", &tls, "000000", "pw").unwrap_err();
         assert!(err.contains("invalid code"), "{err}");
-        let err = disable_auth_mfa(&base, "tok", &tls, "000000").unwrap_err();
+        let err = disable_auth_mfa(&base, "tok", &tls, "000000", "pw").unwrap_err();
         assert!(err.contains("mfa is not enrolled"), "{err}");
         assert_eq!(server.join().unwrap().len(), 5);
+    }
+}
+
+#[cfg(test)]
+mod update_signature_tests {
+    use super::*;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use std::io::{Read, Write};
+
+    fn test_key(seed: [u8; 32]) -> (Ed25519KeyPair, [u8; 32]) {
+        let pair = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+        let public: [u8; 32] = pair.public_key().as_ref().try_into().unwrap();
+        (pair, public)
+    }
+
+    fn encode_base64(bytes: &[u8]) -> String {
+        const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+            out.push(TABLE[(b[0] >> 2) as usize] as char);
+            out.push(TABLE[(((b[0] & 3) << 4) | (b[1] >> 4)) as usize] as char);
+            out.push(if chunk.len() > 1 {
+                TABLE[(((b[1] & 15) << 2) | (b[2] >> 6)) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                TABLE[(b[2] & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+        out
+    }
+
+    fn signed_descriptor(
+        pair: &Ed25519KeyPair,
+        key_id: &str,
+        version: &str,
+        body: &[u8],
+    ) -> InstallerDescriptor {
+        let sha256 = sha256_hex(body);
+        let payload = format!("{version}\n{}\n{sha256}", body.len());
+        let signature = pair.sign(payload.as_bytes());
+        InstallerDescriptor {
+            version: version.to_string(),
+            size: body.len() as u64,
+            sha256,
+            key_id: key_id.to_string(),
+            signature: encode_base64(signature.as_ref()),
+            ..InstallerDescriptor::default()
+        }
+    }
+
+    #[test]
+    fn installer_signature_and_sha256_are_verified_before_saving() {
+        let (pair, public) = test_key([3u8; 32]);
+        let (_, other_public) = test_key([4u8; 32]);
+        let trust = ReleaseTrust {
+            public_key: &public,
+            key_id: "test-key",
+        };
+        let other_trust = ReleaseTrust {
+            public_key: &other_public,
+            key_id: "test-key",
+        };
+        let body = b"MZ signed installer bytes";
+        let descriptor = signed_descriptor(&pair, "test-key", "0.1.7", body);
+
+        assert!(verify_installer_download(body, Some(&descriptor), trust).is_ok());
+        assert!(verify_installer_download(body, Some(&descriptor), other_trust).is_err());
+
+        let mut tampered = descriptor.clone();
+        tampered.version = "0.1.8".into();
+        assert!(verify_installer_download(body, Some(&tampered), trust).is_err());
+        let mut tampered = descriptor.clone();
+        tampered.size += 1;
+        assert!(verify_installer_download(body, Some(&tampered), trust).is_err());
+        let mut tampered = descriptor.clone();
+        tampered.sha256 = "00".repeat(32);
+        assert!(verify_installer_download(body, Some(&tampered), trust).is_err());
+        let mut tampered = descriptor.clone();
+        tampered.key_id = "other-key".into();
+        assert!(verify_installer_download(body, Some(&tampered), trust).is_err());
+        let mut tampered = descriptor.clone();
+        tampered.signature.clear();
+        assert!(verify_installer_download(body, Some(&tampered), trust).is_err());
+        assert!(verify_installer_download(body, None, trust).is_err());
+        let mut changed_body = body.to_vec();
+        changed_body[0] ^= 1;
+        assert!(verify_installer_download(&changed_body, Some(&descriptor), trust).is_err());
+    }
+
+    #[test]
+    fn update_status_only_offers_a_verified_installer_descriptor() {
+        let (pair, public) = test_key([5u8; 32]);
+        let trust = ReleaseTrust {
+            public_key: &public,
+            key_id: "test-key",
+        };
+        let body = b"installer";
+        let descriptor = signed_descriptor(&pair, "test-key", "0.1.7", body);
+        let json = serde_json::json!({
+            "current_version":"0.1.6",
+            "latest_version":"0.1.7",
+            "update_available":true,
+            "checked_at":"2026-02-01T09:00:00Z",
+            "error":"",
+            "installer": descriptor,
+        });
+        let mut status: UpdateStatus = serde_json::from_value(json).unwrap();
+        assert_eq!(status.offered_latest(), None);
+        verify_update_status(&mut status, trust);
+        assert_eq!(status.offered_latest(), Some("0.1.7"));
+
+        let mut wrong_latest = status.clone();
+        wrong_latest.latest_version = "0.1.8".into();
+        verify_update_status(&mut wrong_latest, trust);
+        assert_eq!(wrong_latest.offered_latest(), None);
+
+        let mut bad_sig = status.clone();
+        if let Some(installer) = bad_sig.installer.as_mut() {
+            installer.size += 1;
+        }
+        verify_update_status(&mut bad_sig, trust);
+        assert_eq!(bad_sig.offered_latest(), None);
+
+        let mut unsigned: UpdateStatus = serde_json::from_str(
+            r#"{"current_version":"0.1.6","latest_version":"0.1.7","update_available":true,"checked_at":"","error":""}"#,
+        )
+        .unwrap();
+        verify_update_status(&mut unsigned, trust);
+        assert_eq!(unsigned.offered_latest(), None);
+    }
+
+    fn serve_once(response: String) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        base
+    }
+
+    #[test]
+    fn platform_installer_download_verifies_response_headers_and_bytes() {
+        let (pair, public) = test_key([6u8; 32]);
+        let trust = ReleaseTrust {
+            public_key: &public,
+            key_id: "test-key",
+        };
+        let body = b"MZ signed installer";
+        let descriptor = signed_descriptor(&pair, "test-key", "0.1.7", body);
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"setup.exe\"\r\nX-Update-Version: {}\r\nX-Update-Size: {}\r\nX-Update-Sha256: {}\r\nX-Update-Key-Id: {}\r\nX-Update-Signature: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            descriptor.version,
+            descriptor.size,
+            descriptor.sha256,
+            descriptor.key_id,
+            descriptor.signature,
+            body.len()
+        );
+        let base = serve_once(format!("{response}{}", String::from_utf8_lossy(body)));
+        let downloaded =
+            fetch_platform_installer_trusted(&base, "tok", &TlsConfig::default(), trust).unwrap();
+        assert_eq!(downloaded.bytes, body);
+
+        let base = serve_once(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            String::from_utf8_lossy(body)
+        ));
+        assert!(fetch_platform_installer_trusted(&base, "tok", &TlsConfig::default(), trust).is_err());
+
+        let tampered = b"MZ tampered installer";
+        let base = serve_once(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nX-Update-Version: {}\r\nX-Update-Size: {}\r\nX-Update-Sha256: {}\r\nX-Update-Key-Id: {}\r\nX-Update-Signature: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            descriptor.version,
+            descriptor.size,
+            descriptor.sha256,
+            descriptor.key_id,
+            descriptor.signature,
+            tampered.len(),
+            String::from_utf8_lossy(tampered)
+        ));
+        assert!(fetch_platform_installer_trusted(&base, "tok", &TlsConfig::default(), trust).is_err());
+    }
+
+    #[test]
+    fn update_status_fetch_verifies_the_installer_signature() {
+        let (pair, public) = test_key([7u8; 32]);
+        let trust = ReleaseTrust {
+            public_key: &public,
+            key_id: "test-key",
+        };
+        let body = b"installer";
+        let descriptor = signed_descriptor(&pair, "test-key", "0.1.7", body);
+        let status_json = serde_json::json!({
+            "current_version":"0.1.6",
+            "latest_version":"0.1.7",
+            "update_available":true,
+            "checked_at":"2026-02-01T09:00:00Z",
+            "error":"",
+            "installer": descriptor,
+        })
+        .to_string();
+        let base = serve_once(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            status_json.len(),
+            status_json
+        ));
+        let status =
+            fetch_update_status_trusted(&base, "tok", &TlsConfig::default(), trust).unwrap();
+        assert_eq!(status.offered_latest(), Some("0.1.7"));
+
+        let mut tampered = descriptor;
+        tampered.size += 2;
+        let status_json = serde_json::json!({
+            "current_version":"0.1.6",
+            "latest_version":"0.1.7",
+            "update_available":true,
+            "checked_at":"2026-02-01T09:00:00Z",
+            "error":"",
+            "installer": tampered,
+        })
+        .to_string();
+        let base = serve_once(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            status_json.len(),
+            status_json
+        ));
+        let status =
+            fetch_update_status_trusted(&base, "tok", &TlsConfig::default(), trust).unwrap();
+        assert_eq!(status.offered_latest(), None);
+    }
+}
+
+#[cfg(test)]
+mod update_freshness_tests {
+    use super::*;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    fn test_key(seed: [u8; 32]) -> (Ed25519KeyPair, [u8; 32]) {
+        let pair = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+        let public: [u8; 32] = pair.public_key().as_ref().try_into().unwrap();
+        (pair, public)
+    }
+
+    fn encode_base64(bytes: &[u8]) -> String {
+        const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+            out.push(TABLE[(b[0] >> 2) as usize] as char);
+            out.push(TABLE[(((b[0] & 3) << 4) | (b[1] >> 4)) as usize] as char);
+            out.push(if chunk.len() > 1 {
+                TABLE[(((b[1] & 15) << 2) | (b[2] >> 6)) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                TABLE[(b[2] & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+        out
+    }
+
+    fn signed_descriptor(
+        pair: &Ed25519KeyPair,
+        key_id: &str,
+        version: &str,
+        body: &[u8],
+    ) -> InstallerDescriptor {
+        let sha256 = sha256_hex(body);
+        let payload = format!("{version}\n{}\n{sha256}", body.len());
+        let signature = pair.sign(payload.as_bytes());
+        InstallerDescriptor {
+            version: version.to_string(),
+            size: body.len() as u64,
+            sha256,
+            key_id: key_id.to_string(),
+            signature: encode_base64(signature.as_ref()),
+            ..InstallerDescriptor::default()
+        }
+    }
+
+    fn status_for(descriptor: InstallerDescriptor) -> UpdateStatus {
+        serde_json::from_value(json!({
+            "current_version": "0.1.6",
+            "latest_version": descriptor.version,
+            "update_available": true,
+            "checked_at": "2026-02-01T09:00:00Z",
+            "error": "",
+            "installer": descriptor,
+        }))
+        .unwrap()
+    }
+
+    fn temp_path(tag: &str) -> (PathBuf, PathBuf) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "sql-audit-update-freshness-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("next-key.json");
+        (dir, path)
+    }
+
+    #[test]
+    fn expired_descriptor_is_refused_and_future_expires_is_accepted() {
+        let (pair, public) = test_key([13u8; 32]);
+        let trust = ReleaseTrust {
+            public_key: &public,
+            key_id: "test-key",
+        };
+        let body = b"installer";
+        let now = DateTime::parse_from_rfc3339("2026-02-01T09:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let mut expired = signed_descriptor(&pair, "test-key", "0.1.7", body);
+        expired.expires = "2026-01-31T09:00:00Z".into();
+        let mut status = status_for(expired);
+        verify_update_status_with_path(&mut status, trust, None, now);
+        assert_eq!(status.offered_latest(), None);
+
+        let mut valid = signed_descriptor(&pair, "test-key", "0.1.7", body);
+        valid.expires = "2026-02-02T09:00:00Z".into();
+        let mut status = status_for(valid);
+        verify_update_status_with_path(&mut status, trust, None, now);
+        assert_eq!(status.offered_latest(), Some("0.1.7"));
+
+        // Top-level expiry from a newer control plane is enforced too.
+        let top_level = signed_descriptor(&pair, "test-key", "0.1.7", body);
+        let mut status = status_for(top_level);
+        status.expires = "2026-01-31T09:00:00Z".into();
+        verify_update_status_with_path(&mut status, trust, None, now);
+        assert_eq!(status.offered_latest(), None);
+    }
+
+    #[test]
+    fn next_key_is_persisted_after_a_valid_manifest_and_accepts_a_next_key_signed_update() {
+        let (pinned_pair, pinned_public) = test_key([21u8; 32]);
+        let (next_pair, next_public) = test_key([22u8; 32]);
+        let trust = ReleaseTrust {
+            public_key: &pinned_public,
+            key_id: "test-key",
+        };
+        let body = b"installer";
+        let now = DateTime::parse_from_rfc3339("2026-02-01T09:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let (dir, path) = temp_path("persist");
+
+        let mut first = signed_descriptor(&pinned_pair, "test-key", "0.1.7", body);
+        first.expires = "2026-02-02T09:00:00Z".into();
+        first.next_key = Some(NextKey {
+            key_id: "next-key".into(),
+            public_key: encode_base64(&next_public),
+        });
+        let mut status = status_for(first);
+        verify_update_status_with_path(&mut status, trust, Some(&path), now);
+        assert_eq!(status.offered_latest(), Some("0.1.7"));
+        let stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["key_id"], "next-key");
+        assert_eq!(stored["public_key"], encode_base64(&next_public));
+
+        let mut rotated = signed_descriptor(&next_pair, "next-key", "0.1.8", body);
+        rotated.expires = "2026-02-02T09:00:00Z".into();
+        let mut status = status_for(rotated);
+        verify_update_status_with_path(&mut status, trust, Some(&path), now);
+        assert_eq!(status.offered_latest(), Some("0.1.8"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn next_key_on_a_tampered_or_expired_manifest_is_ignored() {
+        let (pinned_pair, pinned_public) = test_key([31u8; 32]);
+        let (_, next_public) = test_key([32u8; 32]);
+        let trust = ReleaseTrust {
+            public_key: &pinned_public,
+            key_id: "test-key",
+        };
+        let body = b"installer";
+        let now = DateTime::parse_from_rfc3339("2026-02-01T09:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let next_key = NextKey {
+            key_id: "next-key".into(),
+            public_key: encode_base64(&next_public),
+        };
+
+        let (dir, path) = temp_path("tampered");
+        let mut tampered = signed_descriptor(&pinned_pair, "test-key", "0.1.7", body);
+        tampered.version = "0.1.8".into();
+        tampered.expires = "2026-02-02T09:00:00Z".into();
+        tampered.next_key = Some(next_key.clone());
+        let mut status = status_for(tampered);
+        verify_update_status_with_path(&mut status, trust, Some(&path), now);
+        assert_eq!(status.offered_latest(), None);
+        assert!(!path.exists(), "tampered manifest persisted next_key");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (dir, path) = temp_path("expired");
+        let mut expired = signed_descriptor(&pinned_pair, "test-key", "0.1.7", body);
+        expired.expires = "2026-01-31T09:00:00Z".into();
+        expired.next_key = Some(next_key);
+        let mut status = status_for(expired);
+        verify_update_status_with_path(&mut status, trust, Some(&path), now);
+        assert_eq!(status.offered_latest(), None);
+        assert!(!path.exists(), "expired manifest persisted next_key");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn installer_download_refuses_an_expired_descriptor() {
+        let (pair, public) = test_key([41u8; 32]);
+        let trust = ReleaseTrust {
+            public_key: &public,
+            key_id: "test-key",
+        };
+        let body = b"MZ signed installer";
+        let mut expired = signed_descriptor(&pair, "test-key", "0.1.7", body);
+        expired.expires = "2000-01-01T00:00:00Z".into();
+        assert!(verify_installer_download(body, Some(&expired), trust).is_err());
+        let mut valid = signed_descriptor(&pair, "test-key", "0.1.7", body);
+        valid.expires = "2099-01-01T00:00:00Z".into();
+        assert!(verify_installer_download(body, Some(&valid), trust).is_ok());
     }
 }

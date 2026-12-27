@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sqlaudit/control-plane/internal/netguard"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
@@ -189,7 +190,7 @@ type Deliverer struct {
 // NewDeliverer returns a Deliverer with the 5s HTTP timeout. smtp may be nil
 // when email is not available.
 func NewDeliverer(smtp *SMTPSettings) *Deliverer {
-	return &Deliverer{Client: &http.Client{Timeout: webhookTimeout}, SMTP: smtp}
+	return &Deliverer{Client: netguard.NewClient(webhookTimeout), SMTP: smtp}
 }
 
 // Deliver sends n through ch, which must carry its plaintext URL (see

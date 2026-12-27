@@ -21,9 +21,14 @@ const (
 	TOTPDigits = 6
 	TOTPPeriod = 30 * time.Second
 
-	totpSecretBytes = 20
-	recoveryCodeLen = 5
-	recoveryCount   = 10
+	totpSecretBytes    = 20
+	recoveryCodeBytes  = 10
+	recoveryCodeHexLen = recoveryCodeBytes * 2
+	recoveryCount      = 10
+	recoveryHashPrefix = "hmac-sha256:"
+	legacyHashPrefix   = "hmac-sha256-legacy:"
+	recoveryKeyContext = "sqlaudit-mfa-recovery-code-v1\x00"
+	recoveryLegacyCtx  = "sqlaudit-mfa-recovery-legacy-v1\x00"
 )
 
 // MFAIdentity is the normalized directory username used as the MFA enrollment
@@ -117,20 +122,60 @@ func VerifyTOTP(secret, code string, now time.Time, lastStep int64) (int64, bool
 	return matched, true
 }
 
-// HashRecoveryCode returns the lowercase hex SHA-256 of the normalized
-// (trimmed, uppercase) recovery code.
-func HashRecoveryCode(code string) string {
-	sum := sha256.Sum256([]byte(strings.ToUpper(strings.TrimSpace(code))))
+func normalizeRecoveryCode(code string) string {
+	return strings.ToUpper(strings.TrimSpace(code))
+}
+
+func keyedRecoveryHash(masterKey []byte, context, value string) string {
+	mac := hmac.New(sha256.New, masterKey)
+	_, _ = mac.Write([]byte(context))
+	_, _ = mac.Write([]byte(value))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func legacyRecoveryHash(normalized string) string {
+	sum := sha256.Sum256([]byte(normalized))
 	return hex.EncodeToString(sum[:])
 }
 
-// GenerateRecoveryCodes returns ten unique single-use recovery codes (five
-// random bytes rendered as 10 uppercase hex characters) and their hashes.
-func GenerateRecoveryCodes() (codes, hashes []string, err error) {
+// HashRecoveryCode returns the lowercase keyed HMAC-SHA256 hash (with a
+// version prefix) of the normalized (trimmed, uppercase) recovery code.
+func HashRecoveryCode(masterKey []byte, code string) string {
+	return recoveryHashPrefix + keyedRecoveryHash(masterKey, recoveryKeyContext, normalizeRecoveryCode(code))
+}
+
+// IsLegacyRecoveryHash reports whether hash is a stored old-format recovery
+// hash: 64 lowercase hex characters of the unkeyed SHA-256 of the code.
+func IsLegacyRecoveryHash(hash string) bool {
+	if len(hash) != 64 {
+		return false
+	}
+	for i := 0; i < len(hash); i++ {
+		c := hash[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// UpgradeLegacyRecoveryHash wraps an old-format SHA-256 hash with the master
+// key so the remaining legacy code can still verify while stored in the new
+// keyed format.
+func UpgradeLegacyRecoveryHash(masterKey []byte, hash string) string {
+	return legacyHashPrefix + keyedRecoveryHash(masterKey, recoveryLegacyCtx, hash)
+}
+
+// GenerateRecoveryCodes returns ten unique single-use recovery codes (ten
+// random bytes rendered as 20 uppercase hex characters) and their keyed hashes.
+func GenerateRecoveryCodes(masterKey []byte) (codes, hashes []string, err error) {
+	if len(masterKey) == 0 {
+		return nil, nil, errors.New("generate recovery code: master key is required")
+	}
 	codes = make([]string, 0, recoveryCount)
 	hashes = make([]string, 0, recoveryCount)
 	seen := make(map[string]bool, recoveryCount)
-	raw := make([]byte, recoveryCodeLen)
+	raw := make([]byte, recoveryCodeBytes)
 	for len(codes) < recoveryCount {
 		if _, err := rand.Read(raw); err != nil {
 			return nil, nil, fmt.Errorf("generate recovery code: %w", err)
@@ -141,21 +186,38 @@ func GenerateRecoveryCodes() (codes, hashes []string, err error) {
 		}
 		seen[code] = true
 		codes = append(codes, code)
-		hashes = append(hashes, HashRecoveryCode(code))
+		hashes = append(hashes, HashRecoveryCode(masterKey, code))
 	}
 	return codes, hashes, nil
 }
 
 // MatchRecoveryHash compares a normalized recovery code against stored hashes
-// in constant time and returns the matching stored hash.
-func MatchRecoveryHash(hashes []string, code string) (string, bool) {
-	normalized := strings.ToUpper(strings.TrimSpace(code))
+// in constant time and returns the matching stored hash. It accepts both new
+// keyed hashes and hashes stored in the old unkeyed SHA-256 format.
+func MatchRecoveryHash(masterKey []byte, hashes []string, code string) (string, bool) {
+	normalized := normalizeRecoveryCode(code)
 	if normalized == "" {
 		return "", false
 	}
-	want := HashRecoveryCode(normalized)
+	legacy := legacyRecoveryHash(normalized)
+	direct, upgraded := "", ""
 	matched := ""
 	for _, hash := range hashes {
+		var want string
+		switch {
+		case strings.HasPrefix(hash, legacyHashPrefix):
+			if upgraded == "" {
+				upgraded = UpgradeLegacyRecoveryHash(masterKey, legacy)
+			}
+			want = upgraded
+		case strings.HasPrefix(hash, recoveryHashPrefix):
+			if direct == "" {
+				direct = HashRecoveryCode(masterKey, normalized)
+			}
+			want = direct
+		default:
+			want = legacy
+		}
 		if subtle.ConstantTimeCompare([]byte(hash), []byte(want)) == 1 {
 			matched = hash
 		}

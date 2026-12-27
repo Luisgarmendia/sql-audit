@@ -16,6 +16,7 @@ import (
 const (
 	defaultSessionHours = 8
 	maxLoginNameLen     = 256
+	maxSessionLifetime  = time.Duration(maxSessionHours) * time.Hour
 
 	errLoginNotConfigured = "directory login is not configured"
 	errLoginInvalid       = "invalid username or password"
@@ -166,6 +167,10 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	case err != nil:
 		s.log.Error("login directory error", "event", "login_failure", "username", name, "client_ip", ip, "reason", "directory_error", "error", err)
+		if locked, d := s.throttleFor(ipKey).Fail(ipKey, now); locked {
+			s.log.Warn("login lockout", "event", "login_lockout", "username", name, "client_ip", ip, "reason", "too_many_failures", "scope", "ip", "lock_s", int(d.Seconds()))
+		}
+		s.failDelay(r.Context(), start)
 		writeError(w, http.StatusBadGateway, "directory unavailable")
 		return
 	}
@@ -187,7 +192,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnauthorized, "mfa_required")
 			return
 		}
-		kind, step, hash := matchMFACode(enrollment, code, now)
+		kind, step, hash := matchMFACode(s.smtpKey, enrollment, code, now)
 		accepted := false
 		switch kind {
 		case mfaCodeTOTP:
@@ -198,7 +203,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			}
 			accepted = ok
 		case mfaCodeRecovery:
-			ok, err := s.store.ConsumeMFARecoveryHash(r.Context(), mfaUsername, hash)
+			ok, err := s.store.ConsumeMFARecoveryHash(r.Context(), s.smtpKey, mfaUsername, hash)
 			if err != nil {
 				s.internalError(w, "consume mfa recovery code failed", err)
 				return
@@ -221,7 +226,13 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if hours <= 0 {
 		hours = defaultSessionHours
 	}
+	if hours > maxSessionHours {
+		hours = maxSessionHours
+	}
 	expires := now.Add(time.Duration(hours) * time.Hour)
+	if hard := now.Add(maxSessionLifetime); expires.After(hard) {
+		expires = hard
+	}
 	if err := s.store.CreateSession(r.Context(), store.Session{
 		TokenHash: auth.HashToken(token), Username: user.Username, DisplayName: user.DisplayName, Role: user.Role,
 		CreatedAt: now, ExpiresAt: expires, LastSeenAt: now,
@@ -231,6 +242,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	s.throttle.Reset(userKey)
 	s.log.Info("login succeeded", "event", "login_success", "username", user.Username, "client_ip", ip, "role", user.Role)
+	noStore(w)
 	writeJSON(w, http.StatusOK, loginResponse{Token: token, ExpiresAt: formatTime(expires), User: user})
 }
 

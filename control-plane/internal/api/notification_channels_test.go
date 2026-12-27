@@ -37,6 +37,13 @@ type channelJSON struct {
 	UpdatedAt  string   `json:"updated_at"`
 }
 
+// channelLoopbackClient lets API tests reach httptest servers on 127.0.0.1
+// through the exported Deliverer.Client field; production constructors keep
+// the netguard transport.
+func channelLoopbackClient() *http.Client {
+	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DialContext: (&net.Dialer{}).DialContext}}
+}
+
 func newChannelHandler(t *testing.T, smtp *rules.SMTPSettings) (http.Handler, *store.Store, *bytes.Buffer) {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "audit.db"))
@@ -50,8 +57,21 @@ func newChannelHandler(t *testing.T, smtp *rules.SMTPSettings) (http.Handler, *s
 		smtp = rules.NewSMTPSettings(rules.SMTPConfig{})
 	}
 	d := rules.NewDeliverer(smtp)
+	d.Client = channelLoopbackClient()
 	d.Backoff = []time.Duration{time.Millisecond, time.Millisecond}
 	return withToken(api.NewHandler(st, log, testAdminToken, api.WithSMTPSettings(smtp, channelMasterKey), api.WithDeliverer(d))), st, &logs
+}
+
+func createChannelStored(t *testing.T, st *store.Store, ch store.NotificationChannel) store.NotificationChannel {
+	t.Helper()
+	if ch.Name == "" {
+		t.Fatal("stored channel needs a name")
+	}
+	out, err := st.CreateNotificationChannel(context.Background(), channelMasterKey, ch, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("create stored channel %q: %v", ch.Name, err)
+	}
+	return out
 }
 
 func createChannel(t *testing.T, h http.Handler, body string) channelJSON {
@@ -144,6 +164,10 @@ func TestNotificationChannelsValidation(t *testing.T) {
 		{"webhook url not http", `{"name":"x","type":"webhook","url":"ftp://h/x"}`},
 		{"teams url without host", `{"name":"x","type":"teams","url":"https://"}`},
 		{"slack with recipients", `{"name":"x","type":"slack","url":"` + ok + `","recipients":["a@x.com"]}`},
+		{"slack loopback url", `{"name":"x","type":"slack","url":"http://127.0.0.1:8080/hook"}`},
+		{"webhook private url", `{"name":"x","type":"webhook","url":"http://10.0.0.1/hook"}`},
+		{"slack link-local url", `{"name":"x","type":"slack","url":"http://169.254.169.254/hook"}`},
+		{"webhook unspecified url", `{"name":"x","type":"webhook","url":"http://0.0.0.0/hook"}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			h, st, _ := newChannelHandler(t, nil)
@@ -246,8 +270,8 @@ func TestNotificationChannelTestEndpoint(t *testing.T) {
 		w.WriteHeader(int(status.Load()))
 	}))
 	defer srv.Close()
-	h, _, logs := newChannelHandler(t, nil)
-	teams := createChannel(t, h, `{"name":"T","type":"teams","url":"`+srv.URL+`/SECRETTOKEN"}`)
+	h, st, logs := newChannelHandler(t, nil)
+	teams := createChannelStored(t, st, store.NotificationChannel{Name: "T", Type: store.ChannelTeams, URL: srv.URL + "/SECRETTOKEN"})
 
 	// A disabled channel can still be tested; the message goes through the delivery path.
 	if w := alarmReq(h, "PATCH", channelsPath+"/"+teams.ID, `{"enabled":false}`); w.Code != 200 {
@@ -275,6 +299,30 @@ func TestNotificationChannelTestEndpoint(t *testing.T) {
 	got = decode[testResult](t, alarmReq(h, "POST", channelsPath+"/"+teams.ID+"/test", ""))
 	if got.Status != "failed" || got.Category != "http_5xx" || calls.Load() != 5 {
 		t.Fatalf("5xx test = %+v calls=%d (want 3 more attempts)", got, calls.Load())
+	}
+}
+
+func TestNotificationChannelTestRefusesInternalTargetByDefault(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	st := mustStore(t)
+	ch := createChannelStored(t, st, store.NotificationChannel{Name: "T", Type: store.ChannelTeams, URL: srv.URL + "/SECRETTOKEN"})
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	h := withToken(api.NewHandler(st, log, testAdminToken, api.WithSMTPSettings(rules.NewSMTPSettings(rules.SMTPConfig{}), channelMasterKey)))
+	w := alarmReq(h, "POST", channelsPath+"/"+ch.ID+"/test", "")
+	got := decode[testResult](t, w)
+	if w.Code != 200 || got.Status != "failed" || got.Category != "configuration" || !strings.Contains(got.Message, "not allowed") {
+		t.Fatalf("test = %d %s, want configuration refusal", w.Code, w.Body)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("internal endpoint contacted %d times", hits.Load())
+	}
+	if strings.Contains(w.Body.String(), "SECRETTOKEN") {
+		t.Fatalf("response leaks the url: %s", w.Body)
 	}
 }
 

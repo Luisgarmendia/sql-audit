@@ -5,16 +5,18 @@ import (
 	"crypto/x509"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/sqlaudit/control-plane/internal/auth"
+	"github.com/sqlaudit/control-plane/internal/netguard"
 	"github.com/sqlaudit/control-plane/internal/store"
 )
 
 const (
 	defaultLDAPURL       = "ldaps://dc.example.com:636"
-	maxSessionHours      = 24 * 30
+	maxSessionHours      = 168
 	errLDAPStoreMissing  = "directory settings storage is not available"
 	errLDAPNotConfigured = "directory is not configured"
 
@@ -22,6 +24,10 @@ const (
 	maxGroupQueryLen = 128
 	maxGroupResults  = 25
 )
+
+// ldapTargetCheck resolves and vets the saved LDAP host. Package tests replace
+// it through a test-only helper to keep fake directory fixtures working.
+var ldapTargetCheck = netguard.ValidateHost
 
 // LDAPStore is the directory settings persistence the API needs.
 type LDAPStore interface {
@@ -161,7 +167,7 @@ func (s *server) putLDAP(w http.ResponseWriter, r *http.Request) {
 	if req.BindPassword != nil && *req.BindPassword != "" {
 		next.BindPassword = *req.BindPassword
 	}
-	if msg := validateLDAP(next); msg != "" {
+	if msg := validateLDAP(r.Context(), next); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
@@ -185,10 +191,19 @@ func (s *server) putLDAP(w http.ResponseWriter, r *http.Request) {
 }
 
 // validateLDAP returns a client-facing message for the first invalid field.
-func validateLDAP(c store.LDAPSettings) string {
+func validateLDAP(ctx context.Context, c store.LDAPSettings) string {
 	if c.URL != "" || c.Enabled {
 		if err := auth.ValidateURL(c.URL, c.StartTLS); err != nil {
 			return err.Error()
+		}
+		if c.URL != "" {
+			u, err := url.Parse(c.URL)
+			if err != nil || u.Hostname() == "" {
+				return "url must be ldaps://host[:port] or ldap://host[:port] with start_tls"
+			}
+			if err := ldapTargetCheck(ctx, u.Hostname()); err != nil {
+				return err.Error()
+			}
 		}
 	}
 	if !strings.Contains(c.UserFilter, "{username}") {
@@ -198,7 +213,7 @@ func validateLDAP(c store.LDAPSettings) string {
 		return "ca_pem must contain a PEM certificate"
 	}
 	if c.SessionHours < 1 || c.SessionHours > maxSessionHours {
-		return "session_hours must be between 1 and 720"
+		return "session_hours must be between 1 and 168"
 	}
 	if c.Enabled {
 		if c.BaseDN == "" {
@@ -214,6 +229,21 @@ func validateLDAP(c store.LDAPSettings) string {
 type ldapTestResponse struct {
 	OK   bool      `json:"ok"`
 	User auth.User `json:"user"`
+}
+
+// directoryErrorMessage maps a stable directory error code to a curated text
+// safe to show to administrators; raw causes stay in the server log only.
+func directoryErrorMessage(code string) string {
+	switch code {
+	case auth.CodeUnreachable:
+		return "the directory server could not be reached"
+	case auth.CodeTLS:
+		return "the directory TLS connection failed"
+	case auth.CodeBindFailed:
+		return "the directory server rejected the bind credentials"
+	default:
+		return "the directory request failed"
+	}
 }
 
 // handleLDAPTest checks a directory account against the saved settings, even
@@ -250,7 +280,8 @@ func (s *server) handleLDAPTest(w http.ResponseWriter, r *http.Request) {
 		writeCodedError(w, http.StatusForbidden, "user is not in an allowed group", "not_in_group")
 	case err != nil:
 		s.log.Warn("directory test failed", "error", err)
-		writeCodedError(w, http.StatusBadGateway, "directory test failed: "+err.Error(), auth.ErrorCode(err), auth.CertHosts(err)...)
+		code := auth.ErrorCode(err)
+		writeCodedError(w, http.StatusBadGateway, directoryErrorMessage(code), code, auth.CertHosts(err)...)
 	default:
 		writeJSON(w, http.StatusOK, ldapTestResponse{OK: true, User: user})
 	}
@@ -296,7 +327,8 @@ func (s *server) handleLDAPGroups(w http.ResponseWriter, r *http.Request) {
 	groups, err := searcher.SearchGroups(r.Context(), toAuthConfig(cur), query, maxGroupResults+1)
 	if err != nil {
 		s.log.Warn("directory group search failed", "error", err)
-		writeCodedError(w, http.StatusBadGateway, "directory group search failed: "+err.Error(), auth.ErrorCode(err), auth.CertHosts(err)...)
+		code := auth.ErrorCode(err)
+		writeCodedError(w, http.StatusBadGateway, directoryErrorMessage(code), code, auth.CertHosts(err)...)
 		return
 	}
 	out := ldapGroupsResponse{Groups: groups}

@@ -408,14 +408,19 @@ pub fn ownership_commands(dir: &Path, entries: &[String]) -> Vec<Vec<String>> {
     out
 }
 
+/// Escapes `%` so cmd.exe cannot expand environment variables in an embedded path.
+fn escape_cmd_percent(path: &str) -> String {
+    path.replace('%', "%%")
+}
+
 /// Raw `cmd /C` argument that, after a short pause, deletes the running `exe` and then
 /// `dir` (the latter fails harmlessly while kept data is left in it). The outer quotes
-/// are stripped by cmd, so the inner quoted paths survive.
+/// are stripped by cmd, so the inner quoted paths survive. Percent signs in both paths
+/// are doubled so cmd.exe never expands them as environment variables.
 pub fn self_delete_command(exe: &str, dir: &str) -> String {
-    format!(
-        "\"ping -n 3 127.0.0.1 >nul & del /f /q \"{exe}\" & rmdir \"{}\" 2>nul\"",
-        dir.trim_end_matches('\\')
-    )
+    let exe = escape_cmd_percent(exe);
+    let dir = escape_cmd_percent(dir.trim_end_matches('\\'));
+    format!("\"ping -n 3 127.0.0.1 >nul & del /f /q \"{exe}\" & rmdir \"{dir}\" 2>nul\"")
 }
 
 /// Install directory a unit written by [`systemd_unit`] points at (from its `ExecStart`).
@@ -920,6 +925,14 @@ mod tests {
         assert_eq!(
             self_delete_command(r"C:\a b\agent-bin.exe", r"C:\a b\"),
             r#""ping -n 3 127.0.0.1 >nul & del /f /q "C:\a b\agent-bin.exe" & rmdir "C:\a b" 2>nul""#
+        );
+    }
+
+    #[test]
+    fn self_delete_escapes_percent_signs_for_cmd() {
+        assert_eq!(
+            self_delete_command(r"C:\100%\agent-bin.exe", r"C:\100%\"),
+            r#""ping -n 3 127.0.0.1 >nul & del /f /q "C:\100%%\agent-bin.exe" & rmdir "C:\100%%" 2>nul""#
         );
     }
 

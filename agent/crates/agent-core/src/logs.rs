@@ -168,14 +168,18 @@ fn redact_key_values(input: &str) -> String {
     while i < chars.len() {
         let c = chars[i];
         if c == '=' || c == ':' {
-            let mut start = i;
+            let mut end = i;
+            while end > 0 && chars[end - 1].is_whitespace() {
+                end -= 1;
+            }
+            let mut start = end;
             while start > 0
                 && !chars[start - 1].is_whitespace()
                 && !matches!(chars[start - 1], ';' | ',' | '(' | '[' | '{' | '"' | '\'')
             {
                 start -= 1;
             }
-            let key: String = chars[start..i].iter().collect();
+            let key: String = chars[start..end].iter().collect();
             if is_secret_key(&key) {
                 out.push(c);
                 i += 1;
@@ -405,9 +409,7 @@ fn compact_spool(path: &Path, max_bytes: u64) -> io::Result<u64> {
     if !body.is_empty() {
         body.push('\n');
     }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, body.as_bytes())?;
-    fs::rename(&tmp, path)?;
+    crate::safefs::write_atomic(path, body.as_bytes())?;
     Ok(used)
 }
 
@@ -627,6 +629,10 @@ mod tests {
             ("Authorization: Bearer abc.def", "abc.def"),
             ("tls_key=C:\\keys\\client.key", "client.key"),
             ("secret: \"two words\"", "two words"),
+            ("SQL_PASSWORD = \"hunter2\" rejected", "hunter2"),
+            ("SQL_PASSWORD = hunter2 rejected", "hunter2"),
+            ("password: hunter2", "hunter2"),
+            ("password : hunter2", "hunter2"),
         ] {
             let out = redact(input);
             assert!(!out.contains(secret), "secret leaked in {out:?}");

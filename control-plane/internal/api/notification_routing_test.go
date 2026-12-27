@@ -310,8 +310,8 @@ func TestChannelTestIsRecordedInTheHistory(t *testing.T) {
 	var hits int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits++ }))
 	defer srv.Close()
-	h, _, _ := newChannelHandler(t, nil)
-	ch := createChannel(t, h, `{"name":"T","type":"slack","url":"`+srv.URL+`/SECRETTOKEN"}`)
+	h, st, _ := newChannelHandler(t, nil)
+	ch := createChannelStored(t, st, store.NotificationChannel{Name: "T", Type: store.ChannelSlack, URL: srv.URL + "/SECRETTOKEN"})
 	if w := alarmReq(h, "POST", channelsPath+"/"+ch.ID+"/test", ""); w.Code != 200 || hits != 1 {
 		t.Fatalf("test = %d %s hits %d", w.Code, w.Body, hits)
 	}

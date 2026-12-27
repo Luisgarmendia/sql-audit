@@ -186,7 +186,11 @@ func (s *server) resolvePrincipal(r *http.Request, adminConfigured bool, want [s
 		return principal{}, http.StatusInternalServerError
 	}
 	now := s.now()
-	if !now.Before(sess.ExpiresAt) {
+	effectiveExpiry := sess.ExpiresAt
+	if hard := sess.CreatedAt.Add(maxSessionLifetime); effectiveExpiry.After(hard) {
+		effectiveExpiry = hard
+	}
+	if !now.Before(effectiveExpiry) {
 		if err := s.store.DeleteSession(r.Context(), hash); err != nil {
 			s.log.Warn("delete expired session failed", "error", err)
 		}
@@ -202,7 +206,7 @@ func (s *server) resolvePrincipal(r *http.Request, adminConfigured bool, want [s
 	}
 	return principal{
 		user:   auth.User{Username: sess.Username, DisplayName: sess.DisplayName, Role: sess.Role},
-		method: methodLDAP, expiresAt: sess.ExpiresAt, tokenHash: hash,
+		method: methodLDAP, expiresAt: effectiveExpiry, tokenHash: hash,
 	}, http.StatusOK
 }
 

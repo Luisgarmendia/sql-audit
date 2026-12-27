@@ -24,7 +24,10 @@ type archiveSettingsResponse struct {
 	KeyError string `json:"key_error,omitempty"`
 }
 
-const signingKeyHint = "restore the original archive-signing.key.enc and master key"
+const (
+	signingKeyHint        = "restore the original archive-signing.key.enc and master key"
+	signingKeyUnavailable = "archive signing key is unavailable (" + signingKeyHint + ")"
+)
 
 // keyProblem returns a clear description of why the signing key is unusable,
 // or "" when it is fine (or when no data directory is configured).
@@ -33,7 +36,8 @@ func (s *server) keyProblem() string {
 		return ""
 	}
 	if _, err := archive.EnsureKey(s.dataDir, s.smtpKey); err != nil {
-		return err.Error() + " (" + signingKeyHint + ")"
+		s.log.Error("archive signing key unavailable", "error", err)
+		return signingKeyUnavailable
 	}
 	return ""
 }
@@ -86,7 +90,7 @@ func (s *server) putArchiveSettings(w http.ResponseWriter, r *http.Request) {
 		// The signing key must exist before the first export can happen.
 		if _, err := archive.EnsureKey(s.dataDir, s.smtpKey); err != nil {
 			s.log.Error("archive signing key unavailable", "error", err)
-			writeError(w, http.StatusServiceUnavailable, "archive signing key is unavailable: "+err.Error()+" ("+signingKeyHint+")")
+			writeError(w, http.StatusServiceUnavailable, signingKeyUnavailable)
 			return
 		}
 	} else if dest != "" && !filepath.IsAbs(dest) {
@@ -112,7 +116,7 @@ func (s *server) handleArchivePublicKey(w http.ResponseWriter, r *http.Request) 
 	key, err := archive.EnsureKey(s.dataDir, s.smtpKey)
 	if err != nil {
 		s.log.Error("archive signing key unavailable", "error", err)
-		writeError(w, http.StatusServiceUnavailable, "archive signing key is unavailable")
+		writeError(w, http.StatusServiceUnavailable, signingKeyUnavailable)
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-pem-file")

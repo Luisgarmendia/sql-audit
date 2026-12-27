@@ -17,7 +17,7 @@ use crate::update::StagedUpdate;
 use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -87,8 +87,11 @@ impl FileOps for RealFs {
     }
 
     fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
-        std::fs::copy(from, to)?;
-        std::fs::OpenOptions::new().write(true).open(to)?.sync_all()
+        let mut src = std::fs::File::open(from)?;
+        crate::safefs::write_atomic_with(to, |dst| {
+            std::io::copy(&mut src, dst)?;
+            Ok(())
+        })
     }
 
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
@@ -96,18 +99,7 @@ impl FileOps for RealFs {
     }
 
     fn write(&self, path: &Path, data: &[u8]) -> io::Result<()> {
-        let tmp = with_suffix(path, ".tmp");
-        let result = (|| {
-            let mut file = std::fs::File::create(&tmp)?;
-            file.write_all(data)?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&tmp, path)
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        result
+        crate::safefs::write_atomic(path, data)
     }
 
     fn exists(&self, path: &Path) -> bool {

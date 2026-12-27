@@ -336,20 +336,8 @@ impl Cursor {
 
 /// Writes `path` whole or not at all, and only returns once it is on disk.
 pub(crate) fn write_durably(path: &Path, body: &[u8]) -> Result<(), SourceError> {
-    use std::io::Write;
-    let tmp = beside(path, ".tmp");
-    let write = || -> std::io::Result<()> {
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(body)?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, path)?;
-        #[cfg(unix)]
-        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::File::open(dir)?.sync_all()?;
-        }
-        Ok(())
-    };
-    write().map_err(|e| SourceError::Read(format!("writing {}: {e}", path.display())))
+    crate::safefs::write_atomic(path, body)
+        .map_err(|e| SourceError::Read(format!("writing {}: {e}", path.display())))
 }
 
 fn beside(path: &Path, suffix: &str) -> PathBuf {

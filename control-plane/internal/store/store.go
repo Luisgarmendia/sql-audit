@@ -77,9 +77,43 @@ func eventInsertArgs(e Event) []any {
 	}
 }
 
+// restrictSQLiteFile sets mode 0600 on a SQLite database file, ignoring a
+// missing WAL or SHM companion.
+func restrictSQLiteFile(path string) error {
+	if err := os.Chmod(path, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func restrictSQLiteFiles(path string) error {
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if err := restrictSQLiteFile(p); err != nil {
+			return fmt.Errorf("chmod %s: %w", p, err)
+		}
+	}
+	return nil
+}
+
+// ensurePrivateSQLiteFile creates the database file 0600 when missing and
+// tightens an existing file before SQLite can write to it.
+func ensurePrivateSQLiteFile(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return fmt.Errorf("create database file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close database file: %w", err)
+	}
+	return restrictSQLiteFile(path)
+}
+
 // Open opens (creating if needed) the SQLite database at path and applies
 // pending migrations.
 func Open(path string) (*Store, error) {
+	if err := ensurePrivateSQLiteFile(path); err != nil {
+		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
+	}
 	dsn := path + "?_pragma=busy_timeout(15000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -88,6 +122,10 @@ func Open(path string) (*Store, error) {
 	if err := migrate(context.Background(), db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
+	}
+	if err := restrictSQLiteFiles(path); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("secure sqlite %s: %w", path, err)
 	}
 	s := &Store{db: db, ftsAvailable: ftsProbe() == nil}
 	if err := s.reconcileSearchIndex(context.Background()); err != nil {

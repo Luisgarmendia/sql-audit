@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/sqlaudit/control-plane/internal/auth"
 )
 
 const mfaSecretAADPrefix = "sqlaudit-mfa-secret-v1:"
@@ -128,6 +130,10 @@ func (s *Store) CreateMFAEnrollment(ctx context.Context, masterKey []byte, usern
 		username, base64.StdEncoding.EncodeToString(blob), string(hashesJSON), now.UTC().Format(timeLayout)); err != nil {
 		return fmt.Errorf("create mfa enrollment: %w", err)
 	}
+	// Any MFA enrollment change invalidates every session of that user.
+	if _, err := deleteSessionsForUsername(ctx, tx, username); err != nil {
+		return fmt.Errorf("create mfa enrollment: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("create mfa enrollment: %w", err)
 	}
@@ -138,10 +144,16 @@ func (s *Store) CreateMFAEnrollment(ctx context.Context, masterKey []byte, usern
 // the accepted TOTP step and confirmation time. It reports whether a pending
 // enrollment was confirmed.
 func (s *Store) ConfirmMFAEnrollment(ctx context.Context, username string, now time.Time, step int64) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE mfa_enrollments
+	username = normalizeMFAUsername(username)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("confirm mfa enrollment: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `UPDATE mfa_enrollments
 		SET pending = 0, confirmed_at = ?, last_step = ?
 		WHERE username = ? AND pending = 1`,
-		now.UTC().Format(timeLayout), step, normalizeMFAUsername(username))
+		now.UTC().Format(timeLayout), step, username)
 	if err != nil {
 		return false, fmt.Errorf("confirm mfa enrollment: %w", err)
 	}
@@ -149,13 +161,28 @@ func (s *Store) ConfirmMFAEnrollment(ctx context.Context, username string, now t
 	if err != nil {
 		return false, fmt.Errorf("confirm mfa enrollment: %w", err)
 	}
-	return n > 0, nil
+	if n == 0 {
+		return false, nil
+	}
+	if _, err := deleteSessionsForUsername(ctx, tx, username); err != nil {
+		return false, fmt.Errorf("confirm mfa enrollment: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("confirm mfa enrollment: %w", err)
+	}
+	return true, nil
 }
 
 // DeleteMFAEnrollment removes the enrollment for username and reports whether
-// one existed.
+// one existed. Removing an enrollment invalidates every session of the user.
 func (s *Store) DeleteMFAEnrollment(ctx context.Context, username string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM mfa_enrollments WHERE username = ?`, normalizeMFAUsername(username))
+	username = normalizeMFAUsername(username)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("delete mfa enrollment: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `DELETE FROM mfa_enrollments WHERE username = ?`, username)
 	if err != nil {
 		return false, fmt.Errorf("delete mfa enrollment: %w", err)
 	}
@@ -163,7 +190,16 @@ func (s *Store) DeleteMFAEnrollment(ctx context.Context, username string) (bool,
 	if err != nil {
 		return false, fmt.Errorf("delete mfa enrollment: %w", err)
 	}
-	return n > 0, nil
+	if n == 0 {
+		return false, nil
+	}
+	if _, err := deleteSessionsForUsername(ctx, tx, username); err != nil {
+		return false, fmt.Errorf("delete mfa enrollment: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("delete mfa enrollment: %w", err)
+	}
+	return true, nil
 }
 
 // AcceptMFAStep records a TOTP step for a confirmed enrollment only when it is
@@ -183,8 +219,9 @@ func (s *Store) AcceptMFAStep(ctx context.Context, username string, step int64) 
 }
 
 // ConsumeMFARecoveryHash removes one occurrence of hash from a confirmed
-// enrollment's recovery hashes. It reports whether a hash was removed.
-func (s *Store) ConsumeMFARecoveryHash(ctx context.Context, username, hash string) (bool, error) {
+// enrollment's recovery hashes and upgrades any remaining old-format hashes to
+// the keyed format. It reports whether a hash was removed.
+func (s *Store) ConsumeMFARecoveryHash(ctx context.Context, masterKey []byte, username, hash string) (bool, error) {
 	username = normalizeMFAUsername(username)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -218,6 +255,11 @@ func (s *Store) ConsumeMFARecoveryHash(ctx context.Context, username, hash strin
 		return false, nil
 	}
 	hashes = append(hashes[:idx], hashes[idx+1:]...)
+	for i, h := range hashes {
+		if auth.IsLegacyRecoveryHash(h) {
+			hashes[i] = auth.UpgradeLegacyRecoveryHash(masterKey, h)
+		}
+	}
 	if hashes == nil {
 		hashes = []string{}
 	}

@@ -1,13 +1,14 @@
 //! Agent self-update client (S22-S24): ask controld what it serves and stage a
 //! verified copy of a strictly newer binary.
 //!
-//! Staging is download-and-verify only. The streamed bytes go to a partial file
-//! under the agent data directory, must match the exact size and sha256 of the
-//! info response, and are renamed to a staged name only after both match. The
-//! digest is computed with `ring` and checked against what controld reports over
-//! the same mTLS channel: an integrity check, not a publisher signature. The
-//! running executable, the configuration and the disk buffer are never touched;
-//! applying a staged binary is a separate step (see the `apply` module).
+//! Staging is download-and-verify only. The info response must carry a valid
+//! Ed25519 publisher signature from the pinned release key over version, size
+//! and sha256 before any download starts. The streamed bytes go to a partial
+//! file under the agent data directory, must match the exact size and sha256 of
+//! the signed descriptor, and the staged bytes are re-verified before the
+//! binary is executed for `--version`. The running executable, the configuration
+//! and the disk buffer are never touched; applying a staged binary is a separate
+//! step (see the `apply` module).
 
 use crate::apply::{
     check_binary_version, is_rejected, record_rejected, record_staged, RealFs, RealVersionProbe,
@@ -19,13 +20,17 @@ use crate::pb::{
     DownloadAgentUpdateRequest, DownloadAgentUpdateResponse, GetAgentUpdateInfoRequest,
     GetAgentUpdateInfoResponse,
 };
+use base64::Engine as _;
+use chrono::DateTime;
 use ring::digest::{Context, SHA256};
+use ring::signature;
+use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::io::AsyncWriteExt;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 use tonic::metadata::MetadataValue;
 use tonic::{Request, Streaming};
@@ -35,6 +40,192 @@ pub const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// Longest wait for the next streamed chunk before the download is abandoned.
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Largest advertised update size accepted (256 MiB).
+const MAX_UPDATE_SIZE: u64 = 256 * 1024 * 1024;
+
+/// File under the staging directory holding the accepted next signing key.
+const NEXT_KEY_FILE: &str = "next-key.json";
+
+/// Pinned release Ed25519 public key (raw 32 bytes; same key as
+/// control-plane/internal/update/update.go ReleasePublicKeyPEM).
+const RELEASE_UPDATE_PUBLIC_KEY: [u8; 32] = [
+    0x71, 0x26, 0xc9, 0xa8, 0x77, 0xf6, 0x5a, 0x2e, 0xae, 0xb5, 0x49, 0x60, 0x21, 0x08, 0xc7, 0xfd,
+    0x3b, 0xc6, 0xa6, 0x78, 0xca, 0x53, 0x3a, 0x73, 0x05, 0x59, 0x22, 0xaa, 0x7b, 0x27, 0xb0, 0x58,
+];
+
+/// Identifier of the pinned release signing key.
+const RELEASE_UPDATE_KEY_ID: &str = "sqlaudit-update-23ef580e";
+
+fn canonical_update_payload(version: &str, size: u64, sha256: &str) -> String {
+    format!("{version}\n{size}\n{sha256}")
+}
+
+fn signature_invalid(reason: impl Into<String>) -> UpdateError {
+    UpdateError::SignatureInvalid {
+        reason: reason.into(),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredNextKey {
+    key_id: String,
+    public_key: String,
+}
+
+#[derive(Debug, Clone)]
+struct TrustedNextKey {
+    key_id: String,
+    public_key: [u8; 32],
+}
+
+fn next_key_path(staging_dir: &Path) -> PathBuf {
+    staging_dir.join(NEXT_KEY_FILE)
+}
+
+fn decode_next_key_public(public_key: &str) -> Option<[u8; 32]> {
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(public_key.trim())
+        .ok()?;
+    raw.try_into().ok()
+}
+
+fn parse_next_key(next: &crate::pb::NextKey) -> Option<TrustedNextKey> {
+    let key_id = next.key_id.trim();
+    if key_id.is_empty() {
+        return None;
+    }
+    let public_key = decode_next_key_public(&next.public_key)?;
+    Some(TrustedNextKey {
+        key_id: key_id.to_string(),
+        public_key,
+    })
+}
+
+fn load_persisted_next_key(staging_dir: &Path) -> Option<TrustedNextKey> {
+    let raw = std::fs::read(next_key_path(staging_dir)).ok()?;
+    let stored: StoredNextKey = serde_json::from_slice(&raw).ok()?;
+    let key_id = stored.key_id.trim();
+    if key_id.is_empty() {
+        return None;
+    }
+    Some(TrustedNextKey {
+        key_id: key_id.to_string(),
+        public_key: decode_next_key_public(&stored.public_key)?,
+    })
+}
+
+fn persist_next_key(staging_dir: &Path, key: &TrustedNextKey) -> io::Result<()> {
+    std::fs::create_dir_all(staging_dir)?;
+    let stored = StoredNextKey {
+        key_id: key.key_id.clone(),
+        public_key: base64::engine::general_purpose::STANDARD.encode(key.public_key),
+    };
+    let raw = serde_json::to_vec(&stored).map_err(io::Error::other)?;
+    let path = next_key_path(staging_dir);
+    crate::safefs::write_atomic_with(&path, |file| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        use std::io::Write as _;
+        file.write_all(&raw)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_signature_with_keys(
+    version: &str,
+    size: u64,
+    sha256: &str,
+    key_id: &str,
+    signature: &[u8],
+    pinned_key: &[u8; 32],
+    pinned_key_id: &str,
+    next_key: Option<&TrustedNextKey>,
+) -> Result<(), UpdateError> {
+    if key_id.trim().is_empty() || signature.is_empty() {
+        return Err(signature_invalid("missing signature or key_id"));
+    }
+    let payload = canonical_update_payload(version, size, sha256);
+    let mut matched = false;
+    let mut last_error = None;
+    if key_id == pinned_key_id {
+        matched = true;
+        match signature::UnparsedPublicKey::new(&signature::ED25519, pinned_key)
+            .verify(payload.as_bytes(), signature)
+        {
+            Ok(()) => return Ok(()),
+            Err(_) => last_error = Some("signature does not match version, size and sha256"),
+        }
+    }
+    if let Some(next) = next_key {
+        if key_id == next.key_id {
+            matched = true;
+            if signature::UnparsedPublicKey::new(&signature::ED25519, &next.public_key)
+                .verify(payload.as_bytes(), signature)
+                .is_ok()
+            {
+                return Ok(());
+            }
+            if last_error.is_none() {
+                last_error = Some("signature does not match version, size and sha256");
+            }
+        }
+    }
+    if matched {
+        return Err(signature_invalid(
+            last_error.unwrap_or("signature does not match version, size and sha256"),
+        ));
+    }
+    Err(signature_invalid(format!(
+        "unknown key_id {key_id:?}, want {pinned_key_id:?}"
+    )))
+}
+
+fn verify_update_descriptor(
+    info: &GetAgentUpdateInfoResponse,
+    public_key: &[u8; 32],
+    expected_key_id: &str,
+    next_key: Option<&TrustedNextKey>,
+) -> Result<(), UpdateError> {
+    verify_signature_with_keys(
+        &info.version,
+        info.size,
+        &info.sha256,
+        &info.key_id,
+        &info.signature,
+        public_key,
+        expected_key_id,
+        next_key,
+    )
+}
+
+fn validate_expires(expires: &str, now_unix: i64) -> Result<(), UpdateError> {
+    let trimmed = expires.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let expiry =
+        DateTime::parse_from_rfc3339(trimmed).map_err(|error| UpdateError::InvalidExpires {
+            value: trimmed.to_string(),
+            reason: error.to_string(),
+        })?;
+    if now_unix >= expiry.timestamp() {
+        return Err(UpdateError::Expired {
+            expires: trimmed.to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
 
 /// Directory of staged agent updates under the agent data directory.
 pub fn staging_dir(data_dir: &Path) -> PathBuf {
@@ -61,15 +252,6 @@ fn make_executable(path: &Path) -> io::Result<()> {
     {
         let _ = path;
         Ok(())
-    }
-}
-
-/// Name of the in-progress download; removed on every failure.
-fn partial_file_name() -> &'static str {
-    if cfg!(windows) {
-        "agent-bin.exe.download"
-    } else {
-        "agent-bin.download"
     }
 }
 
@@ -121,6 +303,22 @@ pub enum UpdateError {
     /// The downloaded binary did not answer `--version` (S42).
     #[error("update binary version (announced {announced}) could not be read: {reason}")]
     VersionUnavailable { announced: String, reason: String },
+    /// The advertised download exceeds the fixed size cap.
+    #[error("update size {size} exceeds maximum {max}")]
+    SizeTooLarge { size: u64, max: u64 },
+    /// The update descriptor or staged bytes do not carry a valid release
+    /// signature from the pinned publisher key.
+    #[error("update descriptor signature is invalid: {reason}")]
+    SignatureInvalid { reason: String },
+    /// The signed manifest expiry is in the past.
+    #[error("update descriptor expired at {expires}")]
+    Expired { expires: String },
+    /// The signed manifest expiry could not be parsed as RFC3339.
+    #[error("update descriptor has invalid expires {value:?}: {reason}")]
+    InvalidExpires { value: String, reason: String },
+    /// The descriptor next_key is malformed.
+    #[error("update descriptor next_key is invalid: {reason}")]
+    NextKeyInvalid { reason: String },
 }
 
 impl From<tonic::Status> for UpdateError {
@@ -142,6 +340,8 @@ pub struct AgentUpdater {
     current_version: String,
     staging_dir: PathBuf,
     interval: Duration,
+    publisher_key: [u8; 32],
+    publisher_key_id: String,
     probe: Arc<dyn VersionProbe>,
 }
 
@@ -159,8 +359,19 @@ impl AgentUpdater {
             current_version: current_version.into(),
             staging_dir,
             interval: UPDATE_CHECK_INTERVAL,
+            publisher_key: RELEASE_UPDATE_PUBLIC_KEY,
+            publisher_key_id: RELEASE_UPDATE_KEY_ID.to_string(),
             probe: Arc::new(RealVersionProbe),
         }
+    }
+
+    /// Replaces the pinned publisher verification key (tests). Production uses
+    /// the embedded release Ed25519 key.
+    #[must_use]
+    pub fn with_publisher_key(mut self, public_key: [u8; 32], key_id: impl Into<String>) -> Self {
+        self.publisher_key = public_key;
+        self.publisher_key_id = key_id.into();
+        self
     }
 
     /// Replaces the probe that runs `--version` on the download (tests).
@@ -272,6 +483,36 @@ impl AgentUpdater {
             );
             return Ok(None);
         }
+        let trusted_next_key = load_persisted_next_key(&self.staging_dir);
+        verify_update_descriptor(
+            &info,
+            &self.publisher_key,
+            &self.publisher_key_id,
+            trusted_next_key.as_ref(),
+        )?;
+        if let Err(error) = validate_expires(&info.expires, now_unix()) {
+            tracing::warn!(
+                expires = %info.expires,
+                %error,
+                "agent update descriptor unavailable; not offering the update"
+            );
+            return Err(error);
+        }
+        if let Some(next) = info.next_key.as_ref() {
+            let parsed = parse_next_key(next).ok_or_else(|| UpdateError::NextKeyInvalid {
+                reason: "key_id or base64 32-byte public_key is invalid".to_string(),
+            })?;
+            persist_next_key(&self.staging_dir, &parsed).map_err(|source| UpdateError::Io {
+                path: next_key_path(&self.staging_dir).display().to_string(),
+                source,
+            })?;
+        }
+        if info.size > MAX_UPDATE_SIZE {
+            return Err(UpdateError::SizeTooLarge {
+                size: info.size,
+                max: MAX_UPDATE_SIZE,
+            });
+        }
         if is_rejected(&RealFs, &self.staging_dir, &info.version) {
             tracing::info!(
                 version = %info.version,
@@ -283,13 +524,16 @@ impl AgentUpdater {
             .download_agent_update(with_platform(DownloadAgentUpdateRequest {}))
             .await?
             .into_inner();
-        self.stage(&info, stream).await.map(Some)
+        self.stage(&info, stream, trusted_next_key.as_ref())
+            .await
+            .map(Some)
     }
 
     async fn stage(
         &self,
         info: &GetAgentUpdateInfoResponse,
         mut stream: Streaming<DownloadAgentUpdateResponse>,
+        next_key: Option<&TrustedNextKey>,
     ) -> Result<StagedUpdate, UpdateError> {
         tokio::fs::create_dir_all(&self.staging_dir)
             .await
@@ -297,10 +541,28 @@ impl AgentUpdater {
                 path: self.staging_dir.display().to_string(),
                 source,
             })?;
-        let partial = self.staging_dir.join(partial_file_name());
         let staged = self.staging_dir.join(staged_file_name());
+        let target = staged.clone();
+        let (partial, file) =
+            tokio::task::spawn_blocking(move || crate::safefs::create_temp_sibling(&target))
+                .await
+                .map_err(|error| UpdateError::Io {
+                    path: staged.display().to_string(),
+                    source: io::Error::other(error),
+                })?
+                .map_err(|source| UpdateError::Io {
+                    path: staged.display().to_string(),
+                    source,
+                })?;
         let result = self
-            .write_verified(info, &mut stream, &partial, &staged)
+            .write_verified(
+                info,
+                &mut stream,
+                &partial,
+                &staged,
+                tokio::fs::File::from_std(file),
+                next_key,
+            )
             .await;
         if result.is_err() {
             remove_partial(&partial).await;
@@ -314,14 +576,13 @@ impl AgentUpdater {
         stream: &mut Streaming<DownloadAgentUpdateResponse>,
         partial: &Path,
         staged: &Path,
+        mut file: tokio::fs::File,
+        next_key: Option<&TrustedNextKey>,
     ) -> Result<StagedUpdate, UpdateError> {
         let io_error = |path: &Path, source: io::Error| UpdateError::Io {
             path: path.display().to_string(),
             source,
         };
-        let mut file = tokio::fs::File::create(partial)
-            .await
-            .map_err(|source| io_error(partial, source))?;
         let mut hasher = Context::new(&SHA256);
         let mut written: u64 = 0;
         loop {
@@ -370,6 +631,57 @@ impl AgentUpdater {
         tokio::fs::rename(partial, staged)
             .await
             .map_err(|source| io_error(staged, source))?;
+        let mut staged_file = match tokio::fs::File::open(staged).await {
+            Ok(file) => file,
+            Err(source) => {
+                let _ = tokio::fs::remove_file(staged).await;
+                return Err(io_error(staged, source));
+            }
+        };
+        let mut staged_size: u64 = 0;
+        let mut staged_hasher = Context::new(&SHA256);
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            let read = match staged_file.read(&mut buffer).await {
+                Ok(0) => break,
+                Ok(read) => read,
+                Err(source) => {
+                    let _ = tokio::fs::remove_file(staged).await;
+                    return Err(io_error(staged, source));
+                }
+            };
+            staged_size = staged_size.saturating_add(read as u64);
+            staged_hasher.update(&buffer[..read]);
+        }
+        drop(staged_file);
+        let staged_sha = to_hex(staged_hasher.finish().as_ref());
+        if staged_size != info.size {
+            let _ = tokio::fs::remove_file(staged).await;
+            return Err(UpdateError::SizeMismatch {
+                expected: info.size,
+                actual: staged_size,
+            });
+        }
+        if staged_sha != info.sha256 {
+            let _ = tokio::fs::remove_file(staged).await;
+            return Err(UpdateError::ShaMismatch {
+                expected: info.sha256.clone(),
+                actual: staged_sha,
+            });
+        }
+        if let Err(error) = verify_signature_with_keys(
+            &info.version,
+            staged_size,
+            &staged_sha,
+            &info.key_id,
+            &info.signature,
+            &self.publisher_key,
+            &self.publisher_key_id,
+            next_key,
+        ) {
+            let _ = tokio::fs::remove_file(staged).await;
+            return Err(error);
+        }
         // Created 0644 by the download; the probe and, after the swap, the service run it.
         make_executable(staged).map_err(|source| io_error(staged, source))?;
         self.verify_version(staged, &info.version).await?;

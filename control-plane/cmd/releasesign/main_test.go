@@ -1,18 +1,23 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sqlaudit/control-plane/internal/packhost"
 	"github.com/sqlaudit/control-plane/internal/update"
 )
 
@@ -68,6 +73,10 @@ func TestSignWritesEnvelope(t *testing.T) {
 	raw, err := os.ReadFile(latestPath + ".sig")
 	if err != nil {
 		t.Fatalf("read signature: %v", err)
+	}
+	payload, err = os.ReadFile(latestPath)
+	if err != nil {
+		t.Fatalf("read signed descriptor: %v", err)
 	}
 	if bytes.HasSuffix(raw, []byte("\n")) {
 		t.Errorf("envelope has a trailing newline: %q", raw)
@@ -197,5 +206,261 @@ func TestVerifyMissingSignature(t *testing.T) {
 func TestLatestRequired(t *testing.T) {
 	if err := run(nil, io.Discard, io.Discard); err == nil {
 		t.Fatal("run accepted a missing -latest")
+	}
+}
+
+func makeTestInstaller(t *testing.T, agent []byte) []byte {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = pub
+	files := []packhost.File{
+		{Name: "controld.exe", Data: []byte("controld")},
+		{Name: "sql-audit-desktop.exe", Data: []byte("desktop")},
+		{Name: "sqlaudit-tui.exe", Data: []byte("tui")},
+		{Name: "agent-bin/agent-bin.exe", Data: agent},
+		{Name: "agent-bin/sqlaudit-agent-setup.exe", Data: []byte("agent-setup")},
+	}
+	zipBytes, err := packhost.BuildZip(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installer, err := packhost.Assemble([]byte("MZ-stub"), zipBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return installer
+}
+
+func makeTestAgentTarball(t *testing.T, version string, agent []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	name := "sqlaudit-agent-" + version + "-linux-amd64/agent-bin"
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(agent)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(agent); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestUpdateSignaturesAddsInstallerAndAgentDescriptors(t *testing.T) {
+	dir := t.TempDir()
+	installerName := "sqlaudit-platform-setup-1.2.3.exe"
+	installerAgent := []byte("windows agent binary")
+	linuxAgent := []byte("linux agent binary")
+	installer := makeTestInstaller(t, installerAgent)
+	installerPath := filepath.Join(dir, installerName)
+	writeFile(t, installerPath, installer)
+	tarballPath := filepath.Join(dir, "sqlaudit-agent-1.2.3-linux-amd64.tar.gz")
+	writeFile(t, tarballPath, makeTestAgentTarball(t, "1.2.3", linuxAgent))
+	latestPath := filepath.Join(dir, "latest.json")
+	descriptor := `{"version":"1.2.3","installer":"` + installerName + `","sha256":"` + packhost.SHA256Hex(installer) + `","manifest":"m.json"}`
+	writeFile(t, latestPath, []byte(descriptor))
+
+	key, pub := ephemeralKey(t)
+	t.Setenv("SQLAUDIT_UPDATE_SIGNING_KEY", key)
+	err := run([]string{
+		"-update-signatures", "-latest", latestPath,
+		"-installer", installerPath,
+		"-agent", "windows/amd64=" + installerPath,
+		"-agent", "linux/amd64=" + tarballPath,
+	}, io.Discard, io.Discard)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	raw, err := os.ReadFile(latestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Version            string                        `json:"version"`
+		InstallerSignature *update.ArtifactSignature     `json:"installer_signature"`
+		AgentUpdates       []update.AgentUpdateSignature `json:"agent_updates"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("decode %s: %v", raw, err)
+	}
+	if got.InstallerSignature == nil {
+		t.Fatalf("missing installer_signature: %s", raw)
+	}
+	if got.InstallerSignature.Size != uint64(len(installer)) || got.InstallerSignature.SHA256 != packhost.SHA256Hex(installer) {
+		t.Fatalf("installer signature = %+v", got.InstallerSignature)
+	}
+	if err := got.InstallerSignature.Verify(pub, update.ReleaseKeyID); err != nil {
+		t.Fatalf("installer signature invalid: %v", err)
+	}
+	if len(got.AgentUpdates) != 2 {
+		t.Fatalf("agent_updates = %+v, want 2", got.AgentUpdates)
+	}
+	want := map[string][]byte{"windows/amd64": installerAgent, "linux/amd64": linuxAgent}
+	for _, a := range got.AgentUpdates {
+		body, ok := want[a.OS+"/"+a.Arch]
+		if !ok {
+			t.Fatalf("unexpected agent update %+v", a)
+		}
+		if a.Version != "1.2.3" || a.Size != uint64(len(body)) || a.SHA256 != packhost.SHA256Hex(body) {
+			t.Errorf("%s/%s descriptor = %+v", a.OS, a.Arch, a)
+		}
+		if err := a.Verify(pub, update.ReleaseKeyID); err != nil {
+			t.Errorf("%s/%s signature invalid: %v", a.OS, a.Arch, err)
+		}
+	}
+}
+
+func TestUpdateSignaturesFailsClosedWithoutChangingLatest(t *testing.T) {
+	dir := t.TempDir()
+	installerName := "sqlaudit-platform-setup-1.2.3.exe"
+	installer := makeTestInstaller(t, []byte("agent"))
+	installerPath := filepath.Join(dir, installerName)
+	writeFile(t, installerPath, installer)
+	latestPath := filepath.Join(dir, "latest.json")
+	original := `{"version":"1.2.3","installer":"` + installerName + `","sha256":"` + strings.Repeat("0", 64) + `","manifest":"m.json"}`
+	writeFile(t, latestPath, []byte(original))
+	key, _ := ephemeralKey(t)
+	t.Setenv("SQLAUDIT_UPDATE_SIGNING_KEY", key)
+	if err := run([]string{"-update-signatures", "-latest", latestPath, "-installer", installerPath}, io.Discard, io.Discard); err == nil {
+		t.Fatal("signed a mismatching installer")
+	}
+	after, _ := os.ReadFile(latestPath)
+	if string(after) != original {
+		t.Fatalf("latest.json changed after a failed run: %s", after)
+	}
+	cleanPath := filepath.Join(dir, "clean.json")
+	writeFile(t, cleanPath, []byte(original))
+	unsetenv(t, "SQLAUDIT_UPDATE_SIGNING_KEY")
+	if err := run([]string{"-update-signatures", "-latest", cleanPath, "-agent", "linux/amd64=" + installerPath}, io.Discard, io.Discard); err == nil {
+		t.Fatal("signed without a signing key")
+	}
+}
+
+func TestSignEmbedsExpiresAndNextKeyAndKeepsSignatureVerifiable(t *testing.T) {
+	dir := t.TempDir()
+	latestPath := filepath.Join(dir, "latest.json")
+	writeFile(t, latestPath, []byte(`{"version":"1.2.3","installer":"setup.exe"}`))
+	key, pub := ephemeralKey(t)
+	nextPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextPubB64 := base64.StdEncoding.EncodeToString(nextPub)
+	t.Setenv("SQLAUDIT_UPDATE_SIGNING_KEY", key)
+
+	expires := "2030-01-02T03:04:05Z"
+	if err := run([]string{
+		"-latest", latestPath,
+		"-expires", expires,
+		"-next-key-id", "next-release-key",
+		"-next-public-key", nextPubB64,
+	}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("run sign: %v", err)
+	}
+	raw, err := os.ReadFile(latestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("decode latest.json: %v", err)
+	}
+	var gotExpires string
+	if err := json.Unmarshal(doc["expires"], &gotExpires); err != nil || gotExpires != expires {
+		t.Fatalf("expires = %q (%v), want %q", gotExpires, err, expires)
+	}
+	var next update.NextKey
+	if err := json.Unmarshal(doc["next_key"], &next); err != nil {
+		t.Fatalf("decode next_key: %v", err)
+	}
+	if next.KeyID != "next-release-key" || next.PublicKey != nextPubB64 {
+		t.Fatalf("next_key = %+v", next)
+	}
+	sigRaw, err := os.ReadFile(latestPath + ".sig")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := update.ParseEnvelope(sigRaw)
+	if err != nil {
+		t.Fatalf("parse envelope: %v", err)
+	}
+	if err := update.Verify(pub, update.ReleaseKeyID, raw, env); err != nil {
+		t.Fatalf("signature does not cover expires/next_key: %v", err)
+	}
+	if err := run([]string{"-latest", latestPath, "-verify"}, io.Discard, io.Discard); err == nil {
+		t.Fatal("-verify accepted an ephemeral-key signature against the embedded release key")
+	}
+}
+
+func TestSignDefaultsExpiresToThirtyDaysAhead(t *testing.T) {
+	dir := t.TempDir()
+	latestPath := filepath.Join(dir, "latest.json")
+	writeFile(t, latestPath, []byte(`{"version":"1.2.3"}`))
+	key, _ := ephemeralKey(t)
+	t.Setenv("SQLAUDIT_UPDATE_SIGNING_KEY", key)
+	before := time.Now().UTC()
+	if err := run([]string{"-latest", latestPath}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("run sign: %v", err)
+	}
+	after := time.Now().UTC()
+	raw, err := os.ReadFile(latestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Expires string `json:"expires"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("decode latest.json: %v", err)
+	}
+	got, err := time.Parse(time.RFC3339, doc.Expires)
+	if err != nil {
+		t.Fatalf("expires %q is not RFC3339: %v", doc.Expires, err)
+	}
+	min := before.Add(30*24*time.Hour - time.Minute)
+	max := after.Add(30*24*time.Hour + time.Minute)
+	if got.Before(min) || got.After(max) {
+		t.Fatalf("expires = %v, want about 30 days ahead of %v", got, before)
+	}
+}
+
+func TestSignRejectsInvalidNextKeyOrExpiresWithoutChangingLatest(t *testing.T) {
+	dir := t.TempDir()
+	latestPath := filepath.Join(dir, "latest.json")
+	original := `{"version":"1.2.3"}`
+	writeFile(t, latestPath, []byte(original))
+	key, _ := ephemeralKey(t)
+	t.Setenv("SQLAUDIT_UPDATE_SIGNING_KEY", key)
+	validNext, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := [][]string{
+		{"-next-key-id", "next-key"},
+		{"-next-public-key", base64.StdEncoding.EncodeToString(validNext)},
+		{"-next-key-id", "next-key", "-next-public-key", base64.StdEncoding.EncodeToString([]byte("short"))},
+		{"-expires", "not-rfc3339"},
+	}
+	for _, flags := range cases {
+		args := append([]string{"-latest", latestPath}, flags...)
+		if err := run(args, io.Discard, io.Discard); err == nil {
+			t.Fatalf("run accepted invalid flags %v", flags)
+		}
+		after, _ := os.ReadFile(latestPath)
+		if string(after) != original {
+			t.Fatalf("latest.json changed after rejected flags %v: %s", flags, after)
+		}
+		if _, err := os.Stat(latestPath + ".sig"); err == nil {
+			t.Fatalf("signature written after rejected flags %v", flags)
+		}
 	}
 }

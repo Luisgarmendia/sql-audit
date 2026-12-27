@@ -9,11 +9,13 @@ use rcgen::{
     CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, Ia5String, IsCa,
     KeyPair, KeyUsagePurpose, SanType, PKCS_ECDSA_P256_SHA256,
 };
+use ring::signature::{UnparsedPublicKey, VerificationAlgorithm};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use x509_parser::certificate::X509Certificate;
 use x509_parser::extensions::GeneralName;
 use x509_parser::pem::{parse_x509_pem, Pem};
 
@@ -101,7 +103,7 @@ impl NewKey {
 #[derive(Clone)]
 pub struct ValidatedRenewal {
     cert_pem: Vec<u8>,
-    chain_ca_pem: Option<Vec<u8>>,
+    chain_pem: Vec<u8>,
 }
 
 struct ParsedCert {
@@ -109,6 +111,134 @@ struct ParsedCert {
     uri_sans: Vec<String>,
     not_after_unix: i64,
     spki_raw: Vec<u8>,
+}
+
+/// Owned certificate fields needed to verify a signature chain without holding
+/// a borrow on the PEM buffer.
+struct CertMaterial {
+    raw: Vec<u8>,
+    subject: Vec<u8>,
+    issuer: Vec<u8>,
+    tbs: Vec<u8>,
+    signature: Vec<u8>,
+    signature_algorithm: String,
+    public_key: Vec<u8>,
+    curve: Option<String>,
+    is_ca: bool,
+}
+
+fn cert_material(cert: &X509Certificate<'_>) -> CertMaterial {
+    let public_key = cert.public_key();
+    let curve = public_key
+        .algorithm
+        .parameters
+        .as_ref()
+        .and_then(|parameters| parameters.as_oid().ok())
+        .map(|oid| oid.to_id_string());
+    CertMaterial {
+        raw: cert.as_raw().to_vec(),
+        subject: cert.subject().as_raw().to_vec(),
+        issuer: cert.issuer().as_raw().to_vec(),
+        tbs: cert.tbs_certificate.as_ref().to_vec(),
+        signature: cert.signature_value.data.to_vec(),
+        signature_algorithm: cert.signature_algorithm.algorithm.to_id_string(),
+        public_key: public_key.subject_public_key.data.to_vec(),
+        curve,
+        is_ca: cert.is_ca(),
+    }
+}
+
+fn material_from_pem(pem: &[u8]) -> Result<CertMaterial, &'static str> {
+    let (_, block) = parse_x509_pem(pem).map_err(|_| "not a PEM certificate")?;
+    if block.label != "CERTIFICATE" {
+        return Err("PEM block is not a certificate");
+    }
+    let cert = block
+        .parse_x509()
+        .map_err(|_| "malformed X.509 certificate")?;
+    Ok(cert_material(&cert))
+}
+
+fn parse_certificates(pem: &[u8]) -> Result<Vec<CertMaterial>, &'static str> {
+    let mut out = Vec::new();
+    for block in Pem::iter_from_buffer(pem) {
+        let block = block.map_err(|_| "malformed PEM certificate")?;
+        if block.label != "CERTIFICATE" {
+            return Err("PEM block is not a certificate");
+        }
+        let cert = block
+            .parse_x509()
+            .map_err(|_| "malformed X.509 certificate")?;
+        out.push(cert_material(&cert));
+    }
+    Ok(out)
+}
+
+fn verification_algorithm(
+    child: &CertMaterial,
+    issuer: &CertMaterial,
+) -> Option<&'static dyn VerificationAlgorithm> {
+    use ring::signature::{
+        ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA384_ASN1, ECDSA_P384_SHA256_ASN1,
+        ECDSA_P384_SHA384_ASN1, ED25519, RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_2048_8192_SHA384,
+        RSA_PKCS1_2048_8192_SHA512,
+    };
+    match child.signature_algorithm.as_str() {
+        "1.2.840.10045.4.3.2" => match issuer.curve.as_deref() {
+            Some("1.2.840.10045.3.1.7") => Some(&ECDSA_P256_SHA256_ASN1),
+            Some("1.3.132.0.34") => Some(&ECDSA_P384_SHA256_ASN1),
+            _ => None,
+        },
+        "1.2.840.10045.4.3.3" => match issuer.curve.as_deref() {
+            Some("1.2.840.10045.3.1.7") => Some(&ECDSA_P256_SHA384_ASN1),
+            Some("1.3.132.0.34") => Some(&ECDSA_P384_SHA384_ASN1),
+            _ => None,
+        },
+        "1.2.840.113549.1.1.11" => Some(&RSA_PKCS1_2048_8192_SHA256),
+        "1.2.840.113549.1.1.12" => Some(&RSA_PKCS1_2048_8192_SHA384),
+        "1.2.840.113549.1.1.13" => Some(&RSA_PKCS1_2048_8192_SHA512),
+        "1.3.101.112" => Some(&ED25519),
+        _ => None,
+    }
+}
+
+fn verify_signed_by(child: &CertMaterial, issuer: &CertMaterial) -> bool {
+    if child.issuer != issuer.subject {
+        return false;
+    }
+    let Some(algorithm) = verification_algorithm(child, issuer) else {
+        return false;
+    };
+    UnparsedPublicKey::new(algorithm, &issuer.public_key)
+        .verify(&child.tbs, &child.signature)
+        .is_ok()
+}
+
+fn chains_to_roots(
+    cert: &CertMaterial,
+    intermediates: &[CertMaterial],
+    roots: &[CertMaterial],
+    visited: &mut [bool],
+) -> bool {
+    for root in roots {
+        if cert.raw == root.raw || verify_signed_by(cert, root) {
+            return true;
+        }
+    }
+    for (index, intermediate) in intermediates.iter().enumerate() {
+        if visited[index] || !intermediate.is_ca {
+            continue;
+        }
+        if verify_signed_by(cert, intermediate) {
+            visited[index] = true;
+            let verified = chains_to_roots(intermediate, intermediates, roots, visited);
+            visited[index] = false;
+            if verified {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn identity_uri(identity: &str) -> String {
@@ -243,23 +373,43 @@ pub fn generate_csr(identity: &str) -> Result<(NewKey, Vec<u8>), RenewalError> {
     Ok((new_key, csr_pem))
 }
 
-fn chain_ca_pem(chain_pem: &[u8]) -> Option<Vec<u8>> {
-    if chain_pem.iter().all(|b| b.is_ascii_whitespace()) {
-        return None;
+fn verify_renewal_chain(
+    cert_pem: &[u8],
+    chain_pem: &[u8],
+    trusted_ca_pem: &[u8],
+) -> Result<Option<Vec<u8>>, &'static str> {
+    let trusted_roots = parse_certificates(trusted_ca_pem)?;
+    if trusted_roots.is_empty() {
+        return Err("trusted CA is not a PEM certificate");
     }
-    let mut saw_ca = false;
-    for block in Pem::iter_from_buffer(chain_pem) {
-        let block = block.ok()?;
-        if block.label != "CERTIFICATE" {
-            return None;
-        }
-        let cert = block.parse_x509().ok()?;
-        if !cert.is_ca() {
-            return None;
-        }
-        saw_ca = true;
+    if trusted_roots.iter().any(|root| !root.is_ca) {
+        return Err("trusted CA is not a CA certificate");
     }
-    saw_ca.then(|| chain_pem.to_vec())
+    let leaf = material_from_pem(cert_pem)?;
+    let chain = if chain_pem.iter().all(|b| b.is_ascii_whitespace()) {
+        Vec::new()
+    } else {
+        let chain = parse_certificates(chain_pem)?;
+        if chain.is_empty() {
+            return Err("certificate chain contains no certificate");
+        }
+        chain
+    };
+    for cert in &chain {
+        let mut visited = vec![false; chain.len()];
+        if !chains_to_roots(cert, &chain, &trusted_roots, &mut visited) {
+            return Err("certificate chain does not verify against the trusted CA");
+        }
+    }
+    let mut visited = vec![false; chain.len()];
+    if !chains_to_roots(&leaf, &chain, &trusted_roots, &mut visited) {
+        return Err("certificate does not chain to the trusted CA");
+    }
+    if !chain.is_empty() && chain.iter().all(|cert| cert.is_ca) {
+        Ok(Some(chain_pem.to_vec()))
+    } else {
+        Ok(None)
+    }
 }
 
 /// Verifies a `RenewCertificate` response against the identity and new key.
@@ -280,9 +430,18 @@ pub fn validate_renewal_response(
     if cert.not_after_unix != response.not_after_unix {
         return Err(RenewalError::InvalidResponse("not_after mismatch"));
     }
+    if !response.chain_pem.iter().all(|b| b.is_ascii_whitespace())
+        && parse_certificates(&response.chain_pem)
+            .map_err(RenewalError::InvalidResponse)?
+            .is_empty()
+    {
+        return Err(RenewalError::InvalidResponse(
+            "certificate chain contains no certificate",
+        ));
+    }
     Ok(ValidatedRenewal {
         cert_pem: response.certificate_pem.clone(),
-        chain_ca_pem: chain_ca_pem(&response.chain_pem),
+        chain_pem: response.chain_pem.clone(),
     })
 }
 
@@ -389,7 +548,7 @@ fn install_blocking(
     ca_cert: &Path,
     key_pem: &[u8],
     cert_pem: &[u8],
-    chain_ca_pem: Option<&[u8]>,
+    chain_pem: &[u8],
 ) -> Result<(), RenewalError> {
     let old_key = fs::read(client_key).map_err(|source| RenewalError::Read {
         path: client_key.display().to_string(),
@@ -409,11 +568,16 @@ fn install_blocking(
             })
         }
     };
+    let trusted_ca = old_ca
+        .as_deref()
+        .ok_or(RenewalError::InvalidResponse("trusted CA is missing"))?;
+    let chain_ca_pem = verify_renewal_chain(cert_pem, chain_pem, trusted_ca)
+        .map_err(RenewalError::InvalidResponse)?;
     let old_key_mode = existing_mode(client_key, 0o600);
     let cert_mode = existing_mode(client_cert, 0o644);
     let ca_mode = existing_mode(ca_cert, 0o644);
     let ca_update = match chain_ca_pem {
-        Some(chain) if old_ca.as_deref() != Some(chain) => Some(chain.to_vec()),
+        Some(chain) if old_ca.as_deref() != Some(chain.as_slice()) => Some(chain),
         _ => None,
     };
 
@@ -492,7 +656,7 @@ pub async fn install_renewal(
     let ca_cert = ca_cert.to_path_buf();
     let key_pem = new_key.key_pem.clone();
     let cert_pem = validated.cert_pem.clone();
-    let chain_ca_pem = validated.chain_ca_pem.clone();
+    let chain_pem = validated.chain_pem.clone();
     tokio::task::spawn_blocking(move || {
         install_blocking(
             &client_cert,
@@ -500,7 +664,7 @@ pub async fn install_renewal(
             &ca_cert,
             &key_pem,
             &cert_pem,
-            chain_ca_pem.as_deref(),
+            &chain_pem,
         )
     })
     .await

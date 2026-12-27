@@ -15,6 +15,7 @@ mod logs;
 mod mock;
 mod orders;
 mod renewal;
+pub mod safefs;
 mod secret;
 mod source;
 mod sqlserver;

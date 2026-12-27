@@ -3,7 +3,9 @@ package api_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base32"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -57,10 +59,23 @@ func mfaState(t *testing.T, e *loginEnv, token string) mfaStatusOut {
 	return decodeInto[mfaStatusOut](t, w.Body.Bytes())
 }
 
-func confirmMFA(t *testing.T, e *loginEnv, token, code string) *httptest.ResponseRecorder {
+func mfaCodeBody(code, password string) string {
+	body, _ := json.Marshal(map[string]string{"code": code, "password": password})
+	return string(body)
+}
+
+func confirmMFA(t *testing.T, e *loginEnv, token, code, password string) *httptest.ResponseRecorder {
 	t.Helper()
-	body, _ := json.Marshal(map[string]string{"code": code})
-	return e.call("POST", "/api/auth/mfa/confirm", string(body), token, "")
+	return e.call("POST", "/api/auth/mfa/confirm", mfaCodeBody(code, password), token, "")
+}
+
+func loginWithCode(t *testing.T, e *loginEnv, user, pass, code string) loginOut {
+	t.Helper()
+	w := e.call("POST", "/api/auth/login", mfaLoginBody(user, pass, code), "", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("login %s with code = %d %s", user, w.Code, w.Body)
+	}
+	return decodeInto[loginOut](t, w.Body.Bytes())
 }
 
 func TestMFANonDirectorySessionForbidden(t *testing.T) {
@@ -109,10 +124,10 @@ func TestMFAEnrollConfirmDisableLifecycle(t *testing.T) {
 	if got := mfaState(t, e, tok); got.Enrolled || got.Pending {
 		t.Fatalf("initial mfa state = %+v, want false/false", got)
 	}
-	if w := confirmMFA(t, e, tok, "123456"); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"no pending enrollment"}` {
+	if w := confirmMFA(t, e, tok, "123456", "pw-alice"); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"no pending enrollment"}` {
 		t.Fatalf("confirm without pending = %d %s", w.Code, w.Body)
 	}
-	if w := e.call("POST", "/api/auth/mfa/disable", `{"code":"123456"}`, tok, ""); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"mfa is not enrolled"}` {
+	if w := e.call("POST", "/api/auth/mfa/disable", mfaCodeBody("123456", "pw-alice"), tok, ""); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"mfa is not enrolled"}` {
 		t.Fatalf("disable not enrolled = %d %s", w.Code, w.Body)
 	}
 
@@ -136,7 +151,7 @@ func TestMFAEnrollConfirmDisableLifecycle(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for _, code := range out.RecoveryCodes {
-		if len(code) != 10 || seen[code] {
+		if len(code) != 20 || seen[code] {
 			t.Fatalf("recovery code %q invalid or duplicated", code)
 		}
 		seen[code] = true
@@ -146,47 +161,168 @@ func TestMFAEnrollConfirmDisableLifecycle(t *testing.T) {
 			}
 		}
 	}
+	// Enroll invalidated the session that requested it; pending MFA still lets
+	// the password-only login through so the user can confirm.
+	tok = e.login(t, "alice", "pw-alice").Token
 	if got := mfaState(t, e, tok); !got.Pending || got.Enrolled {
 		t.Fatalf("state after enroll = %+v, want pending true enrolled false", got)
 	}
 
-	if w := confirmMFA(t, e, tok, "abc123"); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"invalid code"}` {
+	if w := confirmMFA(t, e, tok, "abc123", "pw-alice"); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"invalid code"}` {
 		t.Fatalf("confirm bad code = %d %s", w.Code, w.Body)
 	}
 	if got := mfaState(t, e, tok); !got.Pending || got.Enrolled {
 		t.Fatalf("rejected confirm changed state: %+v", got)
 	}
 	code := totpAt(t, out.Secret, *e.clock)
-	if w := confirmMFA(t, e, tok, code); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"enrolled":true}` {
+	if w := confirmMFA(t, e, tok, code, "pw-alice"); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"enrolled":true}` {
 		t.Fatalf("confirm = %d %s", w.Code, w.Body)
 	}
+	// Confirm invalidated every session; a fresh login needs the TOTP code.
+	e.advance(30 * time.Second)
+	code = totpAt(t, out.Secret, *e.clock)
+	tok = loginWithCode(t, e, "alice", "pw-alice", code).Token
 	if got := mfaState(t, e, tok); !got.Enrolled || got.Pending {
 		t.Fatalf("state after confirm = %+v, want enrolled true pending false", got)
 	}
-	if w := confirmMFA(t, e, tok, code); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"no pending enrollment"}` {
+	if w := confirmMFA(t, e, tok, code, "pw-alice"); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"no pending enrollment"}` {
 		t.Fatalf("confirm confirmed = %d %s", w.Code, w.Body)
 	}
 	if w := e.call("POST", "/api/auth/mfa/enroll", "", tok, ""); w.Code != http.StatusConflict || strings.TrimSpace(w.Body.String()) != `{"error":"mfa is already enrolled"}` {
 		t.Fatalf("enroll already enrolled = %d %s", w.Code, w.Body)
 	}
-	if w := e.call("POST", "/api/auth/mfa/disable", `{"code":"abc123"}`, tok, ""); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"invalid code"}` {
+	if w := e.call("POST", "/api/auth/mfa/disable", mfaCodeBody("abc123", "pw-alice"), tok, ""); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"invalid code"}` {
 		t.Fatalf("disable bad code = %d %s", w.Code, w.Body)
 	}
 	if got := mfaState(t, e, tok); !got.Enrolled || got.Pending {
 		t.Fatalf("rejected disable changed state: %+v", got)
 	}
-	// Confirmation consumed the current step, so use the next one.
+	// The login consumed the current step, so use the next one.
 	e.advance(30 * time.Second)
 	nextCode := totpAt(t, out.Secret, *e.clock)
-	disableBody, _ := json.Marshal(map[string]string{"code": nextCode})
-	if w := e.call("POST", "/api/auth/mfa/disable", string(disableBody), tok, ""); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"enrolled":false}` {
+	if w := e.call("POST", "/api/auth/mfa/disable", mfaCodeBody(nextCode, "pw-alice"), tok, ""); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"enrolled":false}` {
 		t.Fatalf("disable = %d %s", w.Code, w.Body)
 	}
+	tok = e.login(t, "alice", "pw-alice").Token
 	if got := mfaState(t, e, tok); got.Enrolled || got.Pending {
 		t.Fatalf("state after disable = %+v, want false/false", got)
 	}
-	if w := confirmMFA(t, e, tok, nextCode); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"no pending enrollment"}` {
+	if w := confirmMFA(t, e, tok, nextCode, "pw-alice"); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"no pending enrollment"}` {
 		t.Fatalf("confirm after disable = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestMFAReauthRequiresPasswordAndThrottles(t *testing.T) {
+	t.Run("confirm requires the account password", func(t *testing.T) {
+		e := newLoginEnv(t)
+		e.enable(t)
+		tok := e.login(t, "alice", "pw-alice").Token
+		out := enrollMFA(t, e, tok)
+		tok = e.login(t, "alice", "pw-alice").Token
+		code := totpAt(t, out.Secret, *e.clock)
+		for _, password := range []string{"", "wrong"} {
+			w := confirmMFA(t, e, tok, code, password)
+			if w.Code != http.StatusUnauthorized || strings.TrimSpace(w.Body.String()) != `{"error":"invalid username or password"}` {
+				t.Fatalf("confirm password %q = %d %s, want 401", password, w.Code, w.Body)
+			}
+			if got := mfaState(t, e, tok); !got.Pending || got.Enrolled {
+				t.Fatalf("rejected password changed state: %+v", got)
+			}
+		}
+		if w := confirmMFA(t, e, tok, "abc123", "pw-alice"); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"invalid code"}` {
+			t.Fatalf("confirm bad code = %d %s", w.Code, w.Body)
+		}
+		if w := confirmMFA(t, e, tok, code, "pw-alice"); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"enrolled":true}` {
+			t.Fatalf("confirm valid = %d %s", w.Code, w.Body)
+		}
+
+		e.advance(30 * time.Second)
+		code = totpAt(t, out.Secret, *e.clock)
+		tok = loginWithCode(t, e, "alice", "pw-alice", code).Token
+		e.advance(30 * time.Second)
+		nextCode := totpAt(t, out.Secret, *e.clock)
+		for _, password := range []string{"", "wrong"} {
+			w := e.call("POST", "/api/auth/mfa/disable", mfaCodeBody(nextCode, password), tok, "")
+			if w.Code != http.StatusUnauthorized || strings.TrimSpace(w.Body.String()) != `{"error":"invalid username or password"}` {
+				t.Fatalf("disable password %q = %d %s, want 401", password, w.Code, w.Body)
+			}
+			if got := mfaState(t, e, tok); !got.Enrolled {
+				t.Fatalf("rejected password changed state: %+v", got)
+			}
+		}
+		if w := e.call("POST", "/api/auth/mfa/disable", mfaCodeBody(nextCode, "pw-alice"), tok, ""); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"enrolled":false}` {
+			t.Fatalf("disable valid = %d %s", w.Code, w.Body)
+		}
+	})
+
+	t.Run("repeated bad codes lock confirm and disable", func(t *testing.T) {
+		e := newLoginEnv(t)
+		e.enable(t)
+		tok := e.login(t, "alice", "pw-alice").Token
+		out := enrollMFA(t, e, tok)
+		tok = e.login(t, "alice", "pw-alice").Token
+		for i := 0; i < auth.ThrottleUserMaxFailures; i++ {
+			if w := confirmMFA(t, e, tok, "abc123", "pw-alice"); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"invalid code"}` {
+				t.Fatalf("confirm bad code %d = %d %s", i, w.Code, w.Body)
+			}
+		}
+		calls := e.dir.callCount()
+		code := totpAt(t, out.Secret, *e.clock)
+		w := e.call("POST", "/api/auth/mfa/confirm", mfaCodeBody(code, "pw-alice"), tok, "198.51.100.20:5000")
+		if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" {
+			t.Fatalf("locked confirm = %d %s retry=%q, want 429", w.Code, w.Body, w.Header().Get("Retry-After"))
+		}
+		if e.dir.callCount() != calls {
+			t.Fatal("directory contacted while confirm is locked out")
+		}
+		if got := mfaState(t, e, tok); !got.Pending || got.Enrolled {
+			t.Fatalf("locked confirm changed state: %+v", got)
+		}
+
+		e.advance(5*time.Minute + time.Second)
+		code = totpAt(t, out.Secret, *e.clock)
+		if w := confirmMFA(t, e, tok, code, "pw-alice"); w.Code != http.StatusOK {
+			t.Fatalf("confirm after lockout expiry = %d %s", w.Code, w.Body)
+		}
+		e.advance(30 * time.Second)
+		code = totpAt(t, out.Secret, *e.clock)
+		tok = loginWithCode(t, e, "alice", "pw-alice", code).Token
+		e.advance(30 * time.Second)
+		for i := 0; i < auth.ThrottleUserMaxFailures; i++ {
+			if w := e.call("POST", "/api/auth/mfa/disable", mfaCodeBody("abc123", "pw-alice"), tok, ""); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"invalid code"}` {
+				t.Fatalf("disable bad code %d = %d %s", i, w.Code, w.Body)
+			}
+		}
+		calls = e.dir.callCount()
+		nextCode := totpAt(t, out.Secret, *e.clock)
+		w = e.call("POST", "/api/auth/mfa/disable", mfaCodeBody(nextCode, "pw-alice"), tok, "198.51.100.21:5000")
+		if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" {
+			t.Fatalf("locked disable = %d %s retry=%q, want 429", w.Code, w.Body, w.Header().Get("Retry-After"))
+		}
+		if e.dir.callCount() != calls {
+			t.Fatal("directory contacted while disable is locked out")
+		}
+		if got := mfaState(t, e, tok); !got.Enrolled || got.Pending {
+			t.Fatalf("locked disable changed state: %+v", got)
+		}
+		e.advance(5*time.Minute + time.Second)
+		nextCode = totpAt(t, out.Secret, *e.clock)
+		if w := e.call("POST", "/api/auth/mfa/disable", mfaCodeBody(nextCode, "pw-alice"), tok, ""); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"enrolled":false}` {
+			t.Fatalf("disable after lockout expiry = %d %s", w.Code, w.Body)
+		}
+	})
+}
+
+func TestMFAEnrollResponseIsNotCacheable(t *testing.T) {
+	e := newLoginEnv(t)
+	e.enable(t)
+	tok := e.login(t, "alice", "pw-alice").Token
+	w := e.call("POST", "/api/auth/mfa/enroll", "", tok, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("enroll = %d %s", w.Code, w.Body)
+	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("enroll Cache-Control = %q, want no-store", got)
 	}
 }
 
@@ -195,24 +331,96 @@ func TestMFAEnrollPendingRegeneratesForViewer(t *testing.T) {
 	e.enable(t)
 	tok := e.login(t, "bob", "pw-bob").Token // viewer may enroll
 	first := enrollMFA(t, e, tok)
+	tok = e.login(t, "bob", "pw-bob").Token
 	if got := mfaState(t, e, tok); !got.Pending {
 		t.Fatalf("state after first enroll = %+v, want pending", got)
 	}
 	second := enrollMFA(t, e, tok)
+	tok = e.login(t, "bob", "pw-bob").Token
 	if second.Secret == first.Secret || strings.Join(second.RecoveryCodes, ",") == strings.Join(first.RecoveryCodes, ",") {
 		t.Fatal("pending re-enroll did not regenerate secret and recovery codes")
 	}
 	firstCode := totpAt(t, first.Secret, *e.clock)
-	if w := confirmMFA(t, e, tok, firstCode); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"invalid code"}` {
+	if w := confirmMFA(t, e, tok, firstCode, "pw-bob"); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"invalid code"}` {
 		t.Fatalf("confirm with replaced secret = %d %s", w.Code, w.Body)
 	}
 	secondCode := totpAt(t, second.Secret, *e.clock)
-	if w := confirmMFA(t, e, tok, secondCode); w.Code != http.StatusOK {
+	if w := confirmMFA(t, e, tok, secondCode, "pw-bob"); w.Code != http.StatusOK {
 		t.Fatalf("confirm regenerated secret = %d %s", w.Code, w.Body)
 	}
+	e.advance(30 * time.Second)
+	tok = loginWithCode(t, e, "bob", "pw-bob", totpAt(t, second.Secret, *e.clock)).Token
 	if got := mfaState(t, e, tok); !got.Enrolled || got.Pending {
 		t.Fatalf("final state = %+v, want enrolled", got)
 	}
+}
+
+func TestMFASessionInvalidation(t *testing.T) {
+	t.Run("enroll invalidates every session of the user", func(t *testing.T) {
+		e := newLoginEnv(t)
+		e.enable(t)
+		alice1 := e.login(t, "alice", "pw-alice").Token
+		alice2 := e.login(t, "alice", "pw-alice").Token
+		bob := e.login(t, "bob", "pw-bob").Token
+		enrollMFA(t, e, alice1)
+		for _, tok := range []string{alice1, alice2} {
+			if w := e.call("GET", "/api/auth/me", "", tok, ""); w.Code != http.StatusUnauthorized {
+				t.Fatalf("alice session after enroll = %d %s, want 401", w.Code, w.Body)
+			}
+		}
+		if w := e.call("GET", "/api/auth/me", "", bob, ""); w.Code != http.StatusOK {
+			t.Fatalf("bob session affected by alice enroll = %d %s", w.Code, w.Body)
+		}
+	})
+
+	t.Run("confirm invalidates every session of the user", func(t *testing.T) {
+		e := newLoginEnv(t)
+		e.enable(t)
+		tok := e.login(t, "alice", "pw-alice").Token
+		out := enrollMFA(t, e, tok)
+		alice1 := e.login(t, "alice", "pw-alice").Token
+		alice2 := e.login(t, "alice", "pw-alice").Token
+		bob := e.login(t, "bob", "pw-bob").Token
+		if w := confirmMFA(t, e, alice1, totpAt(t, out.Secret, *e.clock), "pw-alice"); w.Code != http.StatusOK {
+			t.Fatalf("confirm = %d %s", w.Code, w.Body)
+		}
+		for _, tok := range []string{tok, alice1, alice2} {
+			if w := e.call("GET", "/api/auth/me", "", tok, ""); w.Code != http.StatusUnauthorized {
+				t.Fatalf("alice session after confirm = %d %s, want 401", w.Code, w.Body)
+			}
+		}
+		if w := e.call("GET", "/api/auth/me", "", bob, ""); w.Code != http.StatusOK {
+			t.Fatalf("bob session affected by alice confirm = %d %s", w.Code, w.Body)
+		}
+	})
+
+	t.Run("disable invalidates every session of the user", func(t *testing.T) {
+		e := newLoginEnv(t)
+		e.enable(t)
+		tok := e.login(t, "alice", "pw-alice").Token
+		out := enrollMFA(t, e, tok)
+		pending := e.login(t, "alice", "pw-alice").Token
+		if w := confirmMFA(t, e, pending, totpAt(t, out.Secret, *e.clock), "pw-alice"); w.Code != http.StatusOK {
+			t.Fatalf("confirm = %d %s", w.Code, w.Body)
+		}
+		e.advance(30 * time.Second)
+		alice1 := loginWithCode(t, e, "alice", "pw-alice", totpAt(t, out.Secret, *e.clock)).Token
+		alice2 := loginWithCode(t, e, "alice", "pw-alice", out.RecoveryCodes[0]).Token
+		bob := e.login(t, "bob", "pw-bob").Token
+		e.advance(30 * time.Second)
+		w := e.call("POST", "/api/auth/mfa/disable", mfaCodeBody(totpAt(t, out.Secret, *e.clock), "pw-alice"), alice1, "")
+		if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"enrolled":false}` {
+			t.Fatalf("disable = %d %s", w.Code, w.Body)
+		}
+		for _, tok := range []string{tok, pending, alice1, alice2} {
+			if w := e.call("GET", "/api/auth/me", "", tok, ""); w.Code != http.StatusUnauthorized {
+				t.Fatalf("alice session after disable = %d %s, want 401", w.Code, w.Body)
+			}
+		}
+		if w := e.call("GET", "/api/auth/me", "", bob, ""); w.Code != http.StatusOK {
+			t.Fatalf("bob session affected by alice disable = %d %s", w.Code, w.Body)
+		}
+	})
 }
 
 func TestMFAConfirmDisableBodyAndMethods(t *testing.T) {
@@ -251,8 +459,9 @@ func TestLoginWithMFARequiredInvalidValidAndRecovery(t *testing.T) {
 	key := bytes.Repeat([]byte{9}, 32)
 	tok := e.login(t, "alice", "pw-alice").Token
 	out := enrollMFA(t, e, tok)
+	tok = e.login(t, "alice", "pw-alice").Token
 	confirmCode := totpAt(t, out.Secret, *e.clock)
-	if w := confirmMFA(t, e, tok, confirmCode); w.Code != http.StatusOK {
+	if w := confirmMFA(t, e, tok, confirmCode, "pw-alice"); w.Code != http.StatusOK {
 		t.Fatalf("confirm = %d %s", w.Code, w.Body)
 	}
 	sessionCount := func() int {
@@ -328,7 +537,7 @@ func TestLoginWithMFARequiredInvalidValidAndRecovery(t *testing.T) {
 	if err != nil || !ok || len(enrollment.RecoveryHashes) != 8 {
 		t.Fatalf("enrollment after two recovery codes = %+v ok=%v err=%v", enrollment, ok, err)
 	}
-	for _, used := range []string{auth.HashRecoveryCode(rec), auth.HashRecoveryCode(out.RecoveryCodes[1])} {
+	for _, used := range []string{auth.HashRecoveryCode(key, rec), auth.HashRecoveryCode(key, out.RecoveryCodes[1])} {
 		for _, h := range enrollment.RecoveryHashes {
 			if h == used {
 				t.Fatalf("consumed recovery hash %q still stored", used)
@@ -352,6 +561,48 @@ func TestLoginWithMFARequiredInvalidValidAndRecovery(t *testing.T) {
 	}
 }
 
+func TestLoginWithLegacyRecoveryCodeVerifiesOnceAndUpgrades(t *testing.T) {
+	e := newLoginEnv(t)
+	e.enable(t)
+	ctx := context.Background()
+	key := bytes.Repeat([]byte{9}, 32)
+	secret, err := auth.GenerateTOTPSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const legacyCode1, legacyCode2 = "A1B2C3D4E5", "0F1E2D3C4B"
+	legacy := func(code string) string {
+		sum := sha256.Sum256([]byte(code))
+		return hex.EncodeToString(sum[:])
+	}
+	if err := e.st.CreateMFAEnrollment(ctx, key, "alice", secret, []string{legacy(legacyCode1), legacy(legacyCode2)}, *e.clock); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := e.st.ConfirmMFAEnrollment(ctx, "alice", *e.clock, 10); err != nil || !ok {
+		t.Fatalf("confirm = %v, %v", ok, err)
+	}
+	if w := e.call("POST", "/api/auth/login", mfaLoginBody("alice", "pw-alice", strings.ToLower(legacyCode1)), "", ""); w.Code != http.StatusOK {
+		t.Fatalf("legacy recovery login = %d %s", w.Code, w.Body)
+	}
+	if w := e.call("POST", "/api/auth/login", mfaLoginBody("alice", "pw-alice", legacyCode1), "", ""); w.Code != http.StatusUnauthorized || strings.TrimSpace(w.Body.String()) != `{"error":"mfa_invalid"}` {
+		t.Fatalf("legacy recovery reuse = %d %s", w.Code, w.Body)
+	}
+	enrollment, ok, err := e.st.GetMFAEnrollment(ctx, key, "alice")
+	if err != nil || !ok || len(enrollment.RecoveryHashes) != 1 {
+		t.Fatalf("after legacy login = %+v ok=%v err=%v", enrollment, ok, err)
+	}
+	if auth.IsLegacyRecoveryHash(enrollment.RecoveryHashes[0]) {
+		t.Fatalf("remaining recovery hash %q was not upgraded", enrollment.RecoveryHashes[0])
+	}
+	if w := e.call("POST", "/api/auth/login", mfaLoginBody("alice", "pw-alice", legacyCode2), "", ""); w.Code != http.StatusOK {
+		t.Fatalf("second legacy code after upgrade = %d %s", w.Code, w.Body)
+	}
+	enrollment, _, err = e.st.GetMFAEnrollment(ctx, key, "alice")
+	if err != nil || len(enrollment.RecoveryHashes) != 0 {
+		t.Fatalf("hashes after both legacy codes = %+v err=%v", enrollment.RecoveryHashes, err)
+	}
+}
+
 func TestLoginWithoutConfirmedMFAIgnoresCode(t *testing.T) {
 	e := newLoginEnv(t)
 	e.enable(t)
@@ -369,12 +620,15 @@ func TestLoginWithoutConfirmedMFAIgnoresCode(t *testing.T) {
 	// Pending enrollment is not enforced at login.
 	tok := e.login(t, "bob", "pw-bob").Token
 	enrollMFA(t, e, tok)
+	var pendingTok string
 	for _, body := range []string{loginBody("bob", "pw-bob"), mfaLoginBody("bob", "pw-bob", "not-a-code")} {
-		if w := e.call("POST", "/api/auth/login", body, "", ""); w.Code != http.StatusOK {
+		w := e.call("POST", "/api/auth/login", body, "", "")
+		if w.Code != http.StatusOK {
 			t.Fatalf("login with pending enrollment %s = %d %s", body, w.Code, w.Body)
 		}
+		pendingTok = decodeInto[loginOut](t, w.Body.Bytes()).Token
 	}
-	if got := mfaState(t, e, tok); !got.Pending || got.Enrolled {
+	if got := mfaState(t, e, pendingTok); !got.Pending || got.Enrolled {
 		t.Fatalf("pending state changed by logins: %+v", got)
 	}
 }
