@@ -7,7 +7,8 @@ sources:
   - desktop/src/bin/tui/automation.rs
   - desktop/src/bin/tui/connection.rs
   - desktop/src/bin/tui/profile.rs
-verified: db5df24
+  - desktop/src/api.rs
+verified: f37c951
 status: current
 ---
 
@@ -21,18 +22,20 @@ menus, key hints and errors are available in Spanish (default) and English.
 
 ## Install
 
-On Windows, `sqlaudit-tui.exe` ships with the SQL Audit Platform installer: it
-is installed next to `sql-audit-desktop.exe` in the install directory, replaced
-on upgrade and removed on uninstall.
+On Windows, `sqlaudit-tui.exe` ships with the SQL Audit Platform installer: the `full` and
+`client` roles install it next to `sql-audit-desktop.exe` in the install directory, replace
+it on upgrade and remove it on uninstall. The `server` role does not copy the TUI or create
+its shortcuts/PATH entry.
 
-The installer also adds the Start menu entry **SQL Audit - Consola TUI** for the installing
-user, opening elevated (as administrator). Uninstalling removes it. If it cannot be created the
-installer logs a warning and continues.
+For `full` and `client`, the installer also adds the Start menu entry **SQL Audit - Consola
+TUI** for the installing user, opening elevated (as administrator). Uninstalling removes it.
+If it cannot be created the installer logs a warning and continues.
 
-`sqlaudit-tui` also works from any new terminal: the installer copies it to
-`%ProgramFiles%\SQL Audit Platform\bin`, writable only by administrators, and appends that folder to
-the machine `Path`. The folder is shared with the agent's `sqlaudit-agent`: uninstalling one of the
-two keeps the folder and the `Path` entry, uninstalling both removes them.
+`sqlaudit-tui` also works from any new terminal: for `full` and `client` the installer copies
+it to `%ProgramFiles%\SQL Audit Platform\bin`, writable only by administrators, and appends
+that folder to the machine `Path`. The folder is shared with the agent's `sqlaudit-agent`:
+uninstalling one of the two keeps the folder and the `Path` entry, uninstalling both removes
+them.
 
 To manage an **agent** instead, see [Agent console](agent-console.md) (`sqlaudit-agent console`).
 
@@ -56,21 +59,28 @@ It needs an interactive terminal (80x24 minimum). `NO_COLOR` disables colors.
 |---|---|---|
 | `--url <URL>` | `SQLAUDIT_URL` | control-plane API base URL, e.g. `https://cp:8443` |
 | `--token-file <path>` | `SQLAUDIT_TOKEN_FILE` | file holding the administrator token |
+| `--ca-cert <path>` | `SQLAUDIT_CA_CERT` | extra CA certificate bundle for an HTTPS server whose certificate is not system-trusted |
 | `--insecure` | — | accept an invalid TLS certificate (tests only) |
 | `--view <view>` | — | first screen: `panel`, `audit`, `alarms` or `agents` |
 | `--incident <id>` | — | open the audit log on that incident |
 | `--lang <es\|en>` | `SQLAUDIT_LANG` | interface language: `es` (default) or `en`; invalid values fall back to `es` |
 
-Precedence: flags, then environment, then the saved profile, then the installer
-API base file, then blank. The language uses the same precedence (`--lang` >
-`SQLAUDIT_LANG` > `lang` in the profile > `es`). The installer file is
-`%APPDATA%\SQL Audit Platform\api-base.txt` on Windows and
+Precedence for the URL: flags (`--url`), then environment (`SQLAUDIT_URL`), then the saved
+profile, then the installer API base file, then the desktop `server.conf`, then blank. The
+installer file is `%APPDATA%\SQL Audit Platform\api-base.txt` on Windows and
 `$XDG_CONFIG_HOME/sql-audit/api-base.txt` (falling back to
-`$HOME/.config/sql-audit/api-base.txt`) on Unix; when `--url`, `SQLAUDIT_URL` and the
-profile have no URL, a valid `http://` or `https://` value from that file prefills the
-connection URL. Without enough settings (or when the login fails) the connection screen
-appears: URL, token (hidden), a save-profile option and "Probar", which shows the
-control-plane version and the login result in plain language.
+`$HOME/.config/sql-audit/api-base.txt`) on Unix; when the earlier sources have no URL, a
+valid `http://` or `https://` value from that file prefills the connection URL, and the
+desktop `server.conf` URL is the next fallback. The CA precedence is `--ca-cert` >
+`SQLAUDIT_CA_CERT` > profile `ca=` > `server.conf:ca_cert` (relative to the directory that
+holds `server.conf`). The language uses its own precedence (`--lang` > `SQLAUDIT_LANG` >
+`lang` in the profile > `es`). A remote host requires `https://` and the token transport
+refuses plaintext `http://` to non-loopback hosts; loopback plaintext is allowed with a
+warning. Without enough settings (or when the login fails) the connection screen appears:
+URL, token (hidden), a save-profile option and "Probar", which shows the control-plane
+version and the login result in plain language. The TUI does not read the local
+`admin.token` search paths; the token comes from `--token`, `--token-file`,
+`SQLAUDIT_TOKEN_FILE` or the saved profile.
 
 The token is never shown or logged: the connection screen masks it and the
 profile is written with owner-only permissions (0600 on Unix).
@@ -87,13 +97,14 @@ Format (`key=value`, `#` comments, last value wins):
 ```ini
 url=https://cp:8443
 token=<administrator token>
+ca=/etc/sql-audit/corp-ca.pem
 lang=en
 ```
 
-The optional `lang=es|en` key stores the interface language; the `L` key
-switches it live and saves it. The file holds the token in clear text, so keep
-its owner-only permissions and treat it as a secret. Saving from the connection
-screen rewrites it, preserving the saved language.
+The optional `ca=` key stores the CA bundle path. The optional `lang=es|en` key stores the
+interface language; the `L` key switches it live and saves it. The file holds the token in
+clear text, so keep its owner-only permissions and treat it as a secret. Saving from the
+connection screen rewrites it, preserving the saved language and CA path.
 
 ## Keys
 
@@ -166,8 +177,9 @@ same precedence.
   expired: regenerate it in the control plane and update the token file/profile.
 - **"No se pudo conectar: ..."** Check the URL, that `controld` is running, and
   the port/firewall. `--check-config` prints the same error and exits 1.
-- **TLS certificate error.** Install the control-plane CA, or use `--insecure`
-  only for a test. `--insecure` is never the production answer.
+- **TLS certificate error.** Point `--ca-cert`, `SQLAUDIT_CA_CERT`, the profile `ca=` key or
+  the desktop `server.conf` CA at the control-plane CA bundle, or use `--insecure` only for
+  a test. `--insecure` is never the production answer.
 - **"La terminal es demasiado pequeña".** Resize to at least 80x24.
 - **Garbled colors.** Set `NO_COLOR=1` or use a UTF-8 terminal.
 - **`o` does not open the browser.** Expected on a headless server: the audit log

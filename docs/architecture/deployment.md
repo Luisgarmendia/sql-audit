@@ -12,19 +12,22 @@ sources:
   - control-plane/internal/stream/**
   - control-plane/internal/api/stream.go
   - desktop/src/bin/**
+  - desktop/src/api.rs
+  - desktop/src/app/server_settings.rs
   - agent/crates/agent-bin/src/*.rs
-verified: 3de4b57
+verified: f37c951
 status: current
 ---
 
 # Deployment
 
-The platform ships two ways from the same Go daemon: a Windows host installer that registers
-`controld` as a service and drops the desktop console and agent binaries on the host
-(`Makefile` `host-installer`), or `controld install-service` on a Linux host, which writes a
-systemd unit (`control-plane/internal/svc/platform_unix.go`). Agents are provisioned per SQL
-Server from the running control plane and installed on the database server
-(`control-plane/internal/factory`).
+The platform ships two ways from the same Go daemon: a modular Windows installer whose roles
+install a full host (`full`, including desktop/TUI), a headless server (`server`), or only
+the desktop client on an operator workstation (`client`), or `controld install-service` on a
+Linux host, which writes a systemd unit (`control-plane/internal/svc/platform_unix.go`).
+Agents are provisioned per SQL Server from the running control plane and installed on the
+database server (`control-plane/internal/factory`). The remote server + workstation
+procedure is in [Remote deployment](../operations/remote-deployment.md).
 
 ```mermaid
 flowchart TB
@@ -39,11 +42,11 @@ flowchart TB
         ph --> installer["dist/sqlaudit-platform-setup-&lt;version&gt;.exe<br/>+ .sha256 + .manifest.json"]
     end
     subgraph host["Control-plane host"]
-        setup["Setup stub<br/>/quiet, /installdir, /datadir"]
+        setup["Setup stub<br/>roles: full, server, client"]
         svc["Service SqlAuditPlatformControl<br/>(systemd: sql-audit-platform.service)"]
-        controld["controld<br/>gRPC :9443, HTTP :8080"]
+        controld["controld<br/>gRPC :9443, HTTP(S) :8080/:8443"]
         data[("DATA_DIR<br/>controld.db, CA, master key, admin.token")]
-        setup -->|"controld install-service"| svc
+        setup -->|"full/server: controld install-service"| svc
         svc --> controld
         controld --> data
     end
@@ -52,11 +55,11 @@ flowchart TB
         conf["agent.conf + client.crt/key + ca.crt"]
         agent --> conf
     end
-    desk["sql-audit-desktop.exe<br/>(operator console)"]
+    desk["sql-audit-desktop.exe<br/>(operator console, full/client)"]
     installer --> setup
     controld -->|"generated bundle / installer"| agent
     agent -->|"gRPC + mTLS"| controld
-    desk -->|"HTTP /api"| controld
+    desk -->|"HTTPS /api + CA (or loopback)"| controld
 ```
 
 ## Where it runs
@@ -83,9 +86,9 @@ one `controld issue-agent` uses by default (`control-plane/cmd/controld/main.go`
 | HTTP listen | `127.0.0.1:8080` | JSON API plus embedded web UI | `control-plane/internal/config/config.go:106`; `control-plane/internal/svc/plan.go:26` |
 | Advertise address | `https://<host>:<grpc-port>` | Must be an `https://host:port` URL; passed to agents as `CONTROLD_ADDR` | `control-plane/internal/config/config.go` `DeriveAdvertiseAddr`, `ValidateAdvertiseAddr` |
 | mTLS server files | `<data-dir>/server.crt`, `server.key`, `ca.crt` | `--tls-cert`, `--tls-key`, `--tls-ca` override | `control-plane/internal/config/config.go` `load` |
-| HTTP TLS | off | `--http-tls-cert`/`--http-tls-key`; a non-loopback HTTP bind refuses to start without them | `control-plane/internal/config/config.go` `ValidateHTTPConfig` |
-| HTTP Host allowlist | loopback only | `--http-hosts` adds names/IPs; other `Host` headers get `403 host not allowed` | `control-plane/internal/api/handler.go` `requireAllowedHosts` |
-| Windows firewall | inbound TCP on the gRPC port | Rule `SQL Audit Platform agents (gRPC <port>)` | `control-plane/internal/svc/plan.go` `FirewallRuleNameForPort` |
+| HTTP TLS | off | `--http-tls-cert`/`--http-tls-key`; a non-loopback HTTP bind refuses to start without them. The Windows installer passes the portal pair from `HTTP_TLS_CERT`/`HTTP_TLS_KEY` (PEM chain or DER certificate converted to PEM; key PEM) | `control-plane/internal/config/config.go` `ValidateHTTPConfig`; `desktop/src/bin/platform_setup/plan.rs` `install_service_args` |
+| HTTP Host allowlist | loopback only | `--http-hosts` adds names/IPs; the Windows installer also appends the non-loopback `PUBLIC_URL` host; other `Host` headers get `403 host not allowed` | `control-plane/internal/api/handler.go` `requireAllowedHosts`; `desktop/src/bin/platform_setup/plan.rs` `effective_http_hosts` |
+| Windows firewall | inbound TCP on the gRPC port (and portal port when the installer binds non-loopback) | gRPC rule `SQL Audit Platform agents (gRPC <port>)`; portal rule `SQL Audit Platform portal (HTTPS\|HTTP <port>)` added by the setup when elevated | `control-plane/internal/svc/plan.go` `FirewallRuleNameForPort`; `desktop/src/bin/platform_setup/plan.rs` `firewall_rule_for_bind` |
 
 The agent-facing channel is always mTLS unless the explicit `--insecure` development flag is
 set; `--insecure` serves plaintext gRPC without agent authentication
@@ -116,21 +119,40 @@ The payload contains `controld.exe`, `sql-audit-desktop.exe`, `sqlaudit-tui.exe`
 `agent-bin/agent-bin.exe` and `agent-bin/sqlaudit-agent-setup.exe` (`README.md`;
 `control-plane/internal/packhost/packhost.go` `EntryNames`, `Collect`). `sqlaudit-tui.exe` is
 the keyboard-only terminal triage panel for the console API
-([tui-panel.md](../operations/tui-panel.md)), installed next to `sql-audit-desktop.exe`; a
-running instance can block uninstall of the install directory. The same binary is the
-hidden helper a desktop-initiated Windows host update starts to reopen the console in the
-user session after the installer finishes ([apply a host update](../operations/release.md#apply-a-host-update)). The setup stub accepts `/quiet`, `/installdir=<dir>`, `/datadir=<dir>`,
-`/extract=<dir>`, `/uninstall`, `/keepdata` and `KEY=VALUE` overrides for `HTTP_ADDR`,
-`GRPC_ADDR`, `INSTALL_DIR`, `DATA_DIR`, `ADVERTISE_ADDR` and `LAUNCH`
-(`desktop/src/bin/platform_setup/args.rs`). A `/quiet` install runs
-`controld install-service` with the resolved paths (`desktop/src/bin/platform_setup/plan.rs`
-`install_service_args`).
+([tui-panel.md](../operations/tui-panel.md)), installed next to `sql-audit-desktop.exe` for
+`full` and `client` roles; a running instance can block uninstall of the install directory.
+The same binary is the hidden helper a desktop-initiated Windows host update starts to
+reopen the console in the user session after the installer finishes
+([apply a host update](../operations/release.md#apply-a-host-update)).
 
-During install and upgrade the setup also writes the effective API base URL derived from
-`HTTP_ADDR` (`plan.rs:console_url`, e.g. `http://127.0.0.1:8080` for the default plain-HTTP
-service) to `%APPDATA%\SQL Audit Platform\api-base.txt`, next to the copied `admin.token`.
-The desktop console and the TUI read it when no explicit flag or environment URL is given;
-uninstall removes it.
+The setup stub accepts `/quiet`, `/role=full|server|client` (also `/server`, `/client`,
+`ROLE=...`), `/installdir=<dir>`, `/datadir=<dir>`, `/extract=<dir>`, `/uninstall`,
+`/keepdata`, `--lang`, and `KEY=VALUE` overrides for `HTTP_ADDR`, `GRPC_ADDR`, `INSTALL_DIR`,
+`DATA_DIR`, `ADVERTISE_ADDR`, `LAUNCH`, `SERVER_URL`, `CA_CERT`, `PUBLIC_URL`, `HTTP_HOSTS`
+(`HTTP_TLS_HOSTS`), `HTTP_TLS_CERT`, `HTTP_TLS_KEY`, `CLIENT_CA_CERT` and `PLATFORM_TIMEZONE`
+(`desktop/src/bin/platform_setup/args.rs`, `plan.rs`). Role behaviour (`desktop/src/bin/platform_setup/core.rs`):
+
+- `full` (default; legacy installs): service + agent factory + desktop + TUI; copies the
+  admin token and writes `api-base.txt` and `server.conf` under
+  `%APPDATA%\SQL Audit Platform`, creates shortcuts and the TUI `PATH` entry.
+- `server`: service + agent factory in the data directory; the admin token stays in
+  `<data-dir>\admin.token`; no desktop/TUI copies, shortcuts, `PATH` entry or `%APPDATA%`
+  files. Portal fields pass `--http-tls-cert`, `--http-tls-key` and `--http-hosts` to
+  `install-service --http-addr`; a non-loopback bind requires TLS and an `https://`
+  `PUBLIC_URL`; the setup opens the portal firewall port when elevated and applies
+  `PLATFORM_TIMEZONE` best-effort after start. `PUBLIC_URL` is written to client outputs and
+  not passed to `controld` as `--public-url`.
+- `client`: desktop + TUI + shortcuts/commands only, with no service, data directory or
+  admin token requirement; requires `SERVER_URL` (https remote, http loopback) and optional
+  `CA_CERT` (copied to `server-ca.pem`), and writes `server.conf` and `api-base.txt`.
+
+The installed role is recorded in `install-role.txt`; an upgrade without an explicit role
+keeps it and an explicit different role on an existing installation is rejected. During
+install and upgrade, `full` and `client` write the effective URL (portal URL or
+`SERVER_URL`) to `%APPDATA%\SQL Audit Platform\api-base.txt` and `server.conf`, next to the
+copied `admin.token` for `full`. The desktop console and the TUI read them when no explicit
+flag or environment URL is given; role-specific uninstall removes them. The end-to-end
+remote procedure is in [Remote deployment](../operations/remote-deployment.md).
 
 ## Service lifecycle
 
@@ -176,14 +198,16 @@ in the registry (`control-plane/cmd/controld/main.go` `issueAgent`).
 
 ## Upgrade and rollback
 
-**Upgrade.** Run the new `sqlaudit-platform-setup-<version>.exe` (or `/quiet`). If the existing
-service belongs to this installation, the installer stops and deletes it, copies the new
-binaries and recreates and starts the service; the data directory contents are left in
-place (the installer only creates the directory and re-applies its ACL)
-(`control-plane/internal/svc/platform_windows.go` `installPlatform`, which checks
-`OwnsWindowsCommand` first). The installer also rewrites `api-base.txt` with the effective
-`HTTP_ADDR` of the installation. The agent is upgraded the same way from a freshly generated
-installer, or by replacing the service through `agent-bin install`.
+**Upgrade.** Run the new `sqlaudit-platform-setup-<version>.exe` (or `/quiet`). The recorded
+role is preserved when no role is given (legacy installs default to `full`; a different
+explicit role is rejected). For `full`/`server`, if the existing service belongs to this
+installation, the installer stops and deletes it, copies the new binaries and recreates and
+starts the service; the data directory contents are left in place (the installer only
+creates the directory and re-applies its ACL) (`control-plane/internal/svc/platform_windows.go`
+`installPlatform`, which checks `OwnsWindowsCommand` first). The installer also rewrites
+`api-base.txt` and `server.conf` with the effective portal/server URL for `full` and
+`client`. The agent is upgraded the same way from a freshly generated installer, or by
+replacing the service through `agent-bin install`.
 
 **Binary rollback.** Keep the data, remove the service, reinstall the previous version:
 
@@ -196,10 +220,15 @@ sqlaudit-platform-setup-<previous>.exe
 > rollback command of its own, it only uninstalls and installs.
 
 `/uninstall /keepdata` calls `controld uninstall-service --data-dir <dir> --keep-data`
-(`desktop/src/bin/platform_setup/plan.rs` `uninstall_service_args`). The setup also removes
-`%APPDATA%\SQL Audit Platform\api-base.txt` along with the copied `admin.token`. Without
-`/keepdata` the uninstall removes the data directory, including the database, CA key, master
-key and admin token (`control-plane/internal/svc/commands.go` `uninstallServiceWith`).
+(`desktop/src/bin/platform_setup/plan.rs` `uninstall_service_args`) for `full` and `server`.
+The setup branches by recorded role (`plan.rs` `uninstall_scope`): `full` also removes the
+shortcuts, TUI `PATH` entry, `%APPDATA%` `admin.token`, `api-base.txt`, `server.conf` and
+`server-ca.pem`; `server` leaves `%APPDATA%` untouched; `client` removes the shortcuts, TUI
+`PATH` entry, `server.conf`, `server-ca.pem` and `api-base.txt` but leaves the data directory
+and any local `admin.token`. Without `/keepdata`, `full` and `server` remove the data
+directory, including the database, CA key, master key and admin token
+(`control-plane/internal/svc/commands.go` `uninstallServiceWith`). The portal firewall rule
+is not removed on uninstall.
 
 **Data rollback.** Take an encrypted backup before upgrading (`POST /api/backup`, which returns
 `sqlaudit-backup-<UTC yyyyMMdd-HHmmss>.sqlbackup`), then restore it with:
@@ -223,6 +252,6 @@ original directory stays untouched (`control-plane/cmd/controld/restore.go`
   `controld install-service` and the generated agent installer) is not decided.
 - No staging or production environment is documented; every deployment is a customer-hosted
   installation, and the environment matrix is TBD (owner: operations).
-- Whether the setup stub should offer HTTP TLS or a non-loopback API during install is not
-  decided: it passes no `--http-tls-cert`/`--http-tls-key`
-  (`desktop/src/bin/platform_setup/plan.rs` `install_service_args`).
+- Whether the installer's `PUBLIC_URL` should also set `controld`'s `--public-url` for
+  incident links, and whether the `server` role's `CLIENT_CA_CERT` should feed a trust store,
+  are not decided today.

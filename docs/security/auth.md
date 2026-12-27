@@ -39,8 +39,9 @@ sources:
   - desktop/src/api.rs
   - desktop/src/app/auth_view.rs
   - desktop/src/app/security_view.rs
+  - desktop/src/app/server_settings.rs
   - proto/audit/v1/audit.proto
-verified: 3de4b57
+verified: f37c951
 status: current
 ---
 
@@ -253,7 +254,7 @@ Agent self-update descriptors and installers are signed at release time with the
 ## Web and desktop login flows
 
 - **Web UI** (`web/src/lib`): `POST /api/auth/login` returns the token, which is stored in `sessionStorage` under `sqlaudit.token` (`auth.svelte.js:setToken`) and sent as `Authorization: Bearer` by `api.js`. A `401` to a normal request clears it; the token form is validated with `GET /api/session` before it is stored. `GET /api/auth/me` fills the role and method shown in the UI. When login answers `401 mfa_required`, `Login.svelte` shows the "Código de verificación" step and resubmits the credentials with `code`; `mfa_invalid` is shown as an error and the user can go back. `SecuritySettings.svelte`/`MfaSettings.svelte` render the MFA subsection for directory sessions; confirm/disable send the account password with the code and, on success, clear the stored token and show the re-login notice.
-- **Desktop console** (`desktop/src`): the directory session token lives in memory only; `desktop/src/auth.rs` explicitly writes nothing to disk. The admin token is resolved from `--token` > `SQLAUDIT_TOKEN` > `--token-file` > `SQLAUDIT_TOKEN_FILE` > `controld-data/admin.token` > platform install paths (`desktop/src/api.rs:resolve_token`, `token_search_paths`); `--token` stays accepted but prints a deprecation notice pointing to `--token-file`. The default API base is `https://127.0.0.1:8080` (`DEFAULT_API_BASE`); sending a token over plaintext `http://` to a non-loopback host is refused, and plaintext loopback logs one warning. `desktop/src/app/auth_view.rs` implements the same MFA login step (código de verificación, back/cancel) and `security_view.rs` the Security settings MFA subsection with the same password re-authentication and post-change re-login notice.
+- **Desktop console** (`desktop/src`): the directory session token lives in memory only; `desktop/src/auth.rs` explicitly writes nothing to disk. The admin token is resolved from `--token` > `SQLAUDIT_TOKEN` > `--token-file` > `SQLAUDIT_TOKEN_FILE` > local token files (`controld-data/admin.token` and the platform install paths) (`desktop/src/api.rs:resolve_token_for_connection`). The local token files are read and sent only when the resolved API base is loopback (`127.0.0.1`, `::1`, `localhost`); a remote host requires an explicit token source or LDAP/AD login, so a server's local `admin.token` is never sent to a remote control plane by default. `--token` stays accepted but prints a deprecation notice pointing to `--token-file`. The default API base is `https://127.0.0.1:8080` (`DEFAULT_API_BASE`); URL precedence is `--api` > `SQLAUDIT_API` > `server.conf` > installer `api-base.txt` > default and CA precedence is `--ca-cert` > `SQLAUDIT_CA_CERT` > `server.conf:ca_cert` (`desktop/src/api.rs:resolve_api_base_with_sources`, `resolve_ca_cert_with_config`). `server.conf` stores only the URL and optional CA path, never a credential. Validation refuses plaintext `http://` for a non-loopback host (and the token transport check refuses to send any bearer token there); plaintext loopback logs one warning. Settings › Servidor edits the URL/CA, probes reachability, saves and offers to restart the console. `desktop/src/app/auth_view.rs` implements the same MFA login step (código de verificación, back/cancel) and `security_view.rs` the Security settings MFA subsection with the same password re-authentication and post-change re-login notice.
 
 ## Secrets
 

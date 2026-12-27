@@ -10,7 +10,10 @@ sources:
   - agent/crates/agent-bin/src/*.rs
   - desktop/src/api.rs
   - desktop/src/i18n/tables/api.rs
-verified: 3de4b57
+  - desktop/src/bin/platform_setup/args.rs
+  - desktop/src/bin/platform_setup/plan.rs
+  - desktop/src/i18n/tables/platform_setup.rs
+verified: f37c951
 status: current
 ---
 
@@ -586,6 +589,64 @@ installed on `http://127.0.0.1:8080` (the v0.1.70 default). Since v0.1.71 the de
 the effective URL written by the platform installer to `%APPDATA%\SQL Audit Platform\api-base.txt`;
 rerun the platform installer to write that file, or pass `--api http://127.0.0.1:8080` (or
 set `SQLAUDIT_API`) explicitly.
+
+### Remote server settings (`server.conf`)
+
+Validation and persistence errors of the desktop server connection
+(`desktop/src/api.rs:validate_api_base`, `save_server_settings`,
+`probe_server_settings`, `resolve_token_for_connection`). URL and CA validation run before
+anything is written; the URL/CA shown to the user are Spanish by default and English with
+`SQLAUDIT_LANG=en`:
+
+| Surface | Spanish (default) | English (`SQLAUDIT_LANG=en`) |
+|---|---|---|
+| Empty URL (`api.api_base_empty`) | `La URL del servidor no puede estar vacía` | `Server URL cannot be empty` |
+| Invalid URL (`api.api_base_invalid`) | `URL del servidor no válida: {url} (usa http:// o https://)` | `Invalid server URL: {url} (use http:// or https://)` |
+| Plaintext HTTP to remote host (`api.api_base_http_remote`) | `No se permite http:// sin cifrar para el host remoto {host}; usa https:// o una dirección local (127.0.0.1, ::1, localhost)` | `Plaintext http:// is not allowed for remote host {host}; use https:// or a loopback address (127.0.0.1, ::1, localhost)` |
+| CA file load (`api.ca_file_load_failed`) | `no se pudo cargar el certificado CA {path}: {err}` | `could not load the CA certificate {path}: {err}` |
+| CA config removal (`api.server_config_remove_ca_failed`) | `no se pudo eliminar el certificado CA importado {path}: {err}` | `could not remove imported CA certificate {path}: {err}` |
+| `server.conf` write (`api.server_config_write_failed`) | `no se pudo escribir la configuración del servidor {path}: {err}` | `could not write server configuration {path}: {err}` |
+| Config directory create (`api.server_config_create_dir_failed`) | `no se pudo crear la carpeta de configuración {path}: {err}` | `could not create configuration folder {path}: {err}` |
+| Probe HTTP status (`api.probe_http_status`) | `el servidor {base} respondió HTTP {status} al probar la conexión` | `server {base} answered HTTP {status} while probing the connection` |
+
+The token transport refusal is not localized (`desktop/src/api.rs:token_transport_check`):
+`refusing to send the bearer token over plaintext http:// to non-loopback host {host}; use https:// or a loopback address (127.0.0.1, ::1, localhost) instead`. Plaintext loopback
+with a token logs one warning per run:
+`warning: sending the bearer token over plaintext http:// to a loopback host; use https:// when possible`.
+
+## Platform setup (Windows installer)
+
+The modular installer validates the role, client server URL and portal TLS configuration
+before installing anything (`desktop/src/bin/platform_setup/plan.rs:InstallConfig::validate`).
+Validation failures are returned to the wizard or, in `/quiet` mode, printed as
+`sqlaudit-platform-setup: <message>` and written to the setup log; exit code 2 means the
+arguments or configuration were rejected.
+
+| Condition | Spanish (default) | English (`SQLAUDIT_LANG=en`) |
+|---|---|---|
+| Invalid role value | `rol inválido: {value} (use full, server o client)` | `invalid role: {value} (use full, server or client)` |
+| Role change on an existing install | `No se puede cambiar el rol de esta instalación de {current} a {requested}; desinstale primero o use el mismo rol` | `Cannot change this installation from {current} to {requested}; uninstall first or keep the same role` |
+| Missing client server URL | `La URL del servidor es obligatoria` | `Server URL is required` |
+| Invalid client server URL | `La URL del servidor debe ser una URL http:// o https:// válida` | `Server URL must be a valid http:// or https:// URL` |
+| Plaintext HTTP remote client/public URL | `HTTP sin cifrar solo se permite para servidores locales (loopback); use https:// para servidores remotos` | `Plain http is only allowed for loopback servers; use https:// for remote hosts` |
+| Invalid `PUBLIC_URL` | `PUBLIC_URL debe ser una URL http:// o https:// válida` | `PUBLIC_URL must be a valid http:// or https:// URL` |
+| `https` `PUBLIC_URL` without TLS pair | `PUBLIC_URL usa https; indique HTTP_TLS_CERT y HTTP_TLS_KEY` | `PUBLIC_URL uses https; provide HTTP_TLS_CERT and HTTP_TLS_KEY` |
+| Non-loopback bind without `PUBLIC_URL` | `PUBLIC_URL es obligatoria cuando HTTP_ADDR enlaza una dirección no local` | `PUBLIC_URL is required when HTTP_ADDR binds a non-loopback address` |
+| Non-loopback bind with non-`https` `PUBLIC_URL` | `PUBLIC_URL debe ser https cuando HTTP_ADDR enlaza una dirección no local` | `PUBLIC_URL must be https when HTTP_ADDR binds a non-loopback address` |
+| Non-loopback bind without TLS | `HTTP_ADDR {addr} no es local; indique HTTP_TLS_CERT y HTTP_TLS_KEY o enlace 127.0.0.1` | `HTTP_ADDR {addr} is not loopback; provide HTTP_TLS_CERT and HTTP_TLS_KEY or bind 127.0.0.1` |
+| Invalid entry in `HTTP_HOSTS` | `Host HTTP inválido: {value}` | `Invalid HTTP host: {value}` |
+| Unreadable CA (`CA_CERT`/`CLIENT_CA_CERT`) | `No se puede leer el certificado CA: {path}` | `CA certificate is not readable: {path}` |
+| Only one TLS file | `El certificado y la clave TLS HTTP deben indicarse juntos` | `HTTP TLS certificate and key must be provided together` |
+| Unreadable TLS certificate/key | `No se puede leer el certificado TLS: {path}` / `No se puede leer la clave TLS: {path}` | `TLS certificate is not readable: {path}` / `TLS key is not readable: {path}` |
+| Unsupported certificate bytes | `Certificado TLS no válido (use PEM o DER .cer/.crt): {path}` | `Invalid TLS certificate (use PEM or DER .cer/.crt): {path}` |
+| Key not PEM | `La clave TLS debe estar en formato PEM: {path}` | `TLS key must be PEM: {path}` |
+| PKCS#12/PFX bundle | `Paquete PKCS#12 no soportado; exporte el certificado y la clave como PEM` | `PKCS#12 bundles are not supported; export the certificate and key as PEM` |
+| Invalid time zone name | `Zona horaria IANA inválida: {value}` | `Invalid IANA time zone: {value}` |
+
+Non-fatal after-install steps are logged as warnings in the setup log and do not fail the
+install: firewall rule creation (`[WARN] could not create firewall rule for TCP port {port}: {error}`),
+missing admin token for the time-zone update (`[WARN] could not apply time zone: admin token missing at {path}`)
+and time-zone update failure (`[WARN] could not apply time zone {timezone}: {error}`).
 
 ## Open questions
 

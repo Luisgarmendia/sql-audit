@@ -8,7 +8,7 @@ sources:
   - docs/operations/**
   - docs/api/**
   - docs/features/**
-verified: 3de4b57
+verified: f37c951
 status: current
 ---
 
@@ -68,6 +68,7 @@ runs and the limits it guarantees.
 - [Local setup](operations/local-setup.md) - from a fresh clone to a running control plane, web UI, desktop console and agent on one machine: prerequisites, Make targets, first build, foreground run and agent configuration.
 - [Release procedure](operations/release.md) - tag-driven releases: the nine assets and update descriptor, changelog notes, signing, CI checks and the host update flow.
 - [Deploy and rollback](operations/deploy-and-rollback.md) - the procedure: build the host installer, install or upgrade, service install/status/uninstall, install an agent, roll back and verify.
+- [Remote deployment](operations/remote-deployment.md) - end-to-end runbook for a Windows control-plane server (`server`/`full` roles, portal HTTPS/DNS/TLS/firewall), agents from the console, `client` workstations with URL/CA, LDAP/MFA login and upgrade/uninstall by role.
 - [controld on Linux](operations/controld-on-linux.md) - install the control plane as a hardened systemd service, HTTPS and reverse proxy, upgrades and uninstall.
 - [SQL Audit agent on Linux](operations/agent-on-linux.md) - install the agent as a hardened systemd service, SQL login handling, upgrades and self-update.
 - [Agent console and automation subcommands](operations/agent-console.md) - `sqlaudit-agent console` terminal UI and non-interactive subcommands on Windows and Linux.

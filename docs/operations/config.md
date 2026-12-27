@@ -12,8 +12,10 @@ sources:
   - control-plane/cmd/controld/mfa_reset.go
   - agent/crates/agent-bin/src/config.rs
   - desktop/src/api.rs
+  - desktop/src/app/server_settings.rs
+  - desktop/src/bin/tui/profile.rs
   - web/vite.config.js
-verified: c748dff
+verified: f37c951
 status: current
 ---
 
@@ -30,9 +32,13 @@ Precedence differs per program:
   environment (flags win)").
 - `agent-bin`: flags > `SQLAUDIT_*` environment > `agent.conf` > defaults
   (`agent/crates/agent-bin/src/config.rs`, module documentation).
-- desktop console: `--api` flag > `SQLAUDIT_API` environment > installer config
-  file (`api-base.txt`) > built-in default `https://127.0.0.1:8080`
-  (`desktop/src/api.rs:resolve_api_base`).
+- desktop console: `--api` flag > `SQLAUDIT_API` environment > saved
+  `server.conf` > installer config file (`api-base.txt`) > built-in default
+  `https://127.0.0.1:8080` (`desktop/src/api.rs:resolve_api_base`); CA bundle
+  `--ca-cert` > `SQLAUDIT_CA_CERT` > `server.conf:ca_cert`.
+- terminal console (`sqlaudit-tui`): `--url` > `SQLAUDIT_URL` > profile
+  `url` > installer `api-base.txt` > desktop `server.conf` `url`; CA
+  `--ca-cert` > `SQLAUDIT_CA_CERT` > profile `ca` > `server.conf:ca_cert`.
 
 ## controld
 
@@ -233,18 +239,44 @@ subcommands `service`, `install`, `uninstall`, `status`
 
 | Setting | Default | Meaning | Read at |
 |---|---|---|---|
-| `--api <url>` / `--api=<url>` | `https://127.0.0.1:8080` (`desktop/src/api.rs:DEFAULT_API_BASE`) | control-plane API base URL; trailing `/` characters are trimmed; wins over the installer file | `desktop/src/api.rs:resolve_api_base` |
-| `SQLAUDIT_API` | unset | same setting when no `--api` flag is given; blank values are ignored; wins over the installer file | `desktop/src/api.rs:resolve_api_base` |
+| `--api <url>` / `--api=<url>` | `https://127.0.0.1:8080` (`desktop/src/api.rs:DEFAULT_API_BASE`) | control-plane API base URL; trailing `/` characters are trimmed; wins over `server.conf` and the installer file | `desktop/src/api.rs:resolve_api_base_with_sources` |
+| `SQLAUDIT_API` | unset | same setting when no `--api` flag is given; blank values are ignored; wins over `server.conf` and the installer file | `desktop/src/api.rs:resolve_api_base_with_sources` |
+| user `server.conf` | unset | saved connection (`url=` and optional `ca_cert=`), written by Settings › Servidor or the `full`/`client` installer; a URL that fails validation is ignored and falls through to the installer file | `desktop/src/api.rs:parse_server_config`, `read_server_config`, `server_config_path_for` |
 | installer `api-base.txt` | unset | control-plane API base URL written by the platform installer; read only when it starts with `http://` or `https://` after trimming, otherwise ignored | `desktop/src/api.rs:read_api_base_config` |
+| `--ca-cert <path>` / `SQLAUDIT_CA_CERT` | unset | extra CA bundle for an HTTPS API whose certificate is not system-trusted; wins over `server.conf:ca_cert` | `desktop/src/api.rs:resolve_ca_cert_with_config` |
+| `--token`, `SQLAUDIT_TOKEN`, `--token-file`, `SQLAUDIT_TOKEN_FILE` | explicit sources only when the API base is remote; local token files only when loopback | admin bearer token; explicit sources win, then `controld-data/admin.token` and the platform install paths are searched only when the resolved API base is loopback; remote hosts require an explicit token source or LDAP/AD login | `desktop/src/api.rs:resolve_token_for_connection` |
+
+The user connection file is `%APPDATA%\SQL Audit Platform\server.conf` on Windows and
+`$XDG_CONFIG_HOME/sql-audit/server.conf` (falling back to
+`$HOME/.config/sql-audit/server.conf`) on Unix (`desktop/src/api.rs:server_config_path_for`).
+It is plain `key=value` text; blank lines and `#` comments are ignored, unknown keys ignored and
+the last value of a key wins:
+
+```ini
+url=https://cp.example:8443
+ca_cert=server-ca.pem
+```
+
+`ca_cert` may be relative to the directory holding `server.conf` or absolute; the Settings
+screen imports the chosen CA file into that directory as `server-ca.pem` and writes
+`ca_cert=server-ca.pem`, removing the imported copy when the CA is cleared. URL validation
+accepts only `http`/`https` and rejects plaintext `http://` for non-loopback hosts; loopback
+`http://` works with the plaintext-token warning.
 
 The installer config file is `%APPDATA%\SQL Audit Platform\api-base.txt` on Windows and
 `$XDG_CONFIG_HOME/sql-audit/api-base.txt` (falling back to
 `$HOME/.config/sql-audit/api-base.txt`) on Unix (`desktop/src/api.rs:api_base_config_path_for`).
 
+Settings › Servidor shows the effective URL, its source and the effective CA, and offers
+Probar conexión, Guardar and a Reiniciar consola action after saving; see
+[Remote deployment](remote-deployment.md).
+
 The terminal console `sqlaudit-tui` is configured separately (`--url`,
-`--token-file`, `--insecure`, `SQLAUDIT_URL`, `SQLAUDIT_TOKEN_FILE` and the
-`tui.conf` profile) and uses the same installer `api-base.txt` as a URL fallback after the
-profile: see [TUI panel](tui-panel.md).
+`--token-file`, `--ca-cert`, `--insecure`, `SQLAUDIT_URL`, `SQLAUDIT_TOKEN_FILE`,
+`SQLAUDIT_CA_CERT` and the `tui.conf` profile). Its URL precedence is `--url` >
+`SQLAUDIT_URL` > profile `url` > installer `api-base.txt` > desktop `server.conf`, and its CA
+precedence is `--ca-cert` > `SQLAUDIT_CA_CERT` > profile `ca=` > `server.conf:ca_cert`: see
+[TUI panel](tui-panel.md).
 
 ## Web UI
 

@@ -13,11 +13,13 @@ sources:
   - web/vite.config.js
   - desktop/Cargo.toml
   - desktop/src/api.rs
+  - desktop/src/app/server_settings.rs
+  - desktop/src/bin/tui/profile.rs
   - agent/Cargo.toml
   - agent/crates/agent-bin/src/config.rs
   - control-plane/internal/api/backup_schedule.go
   - control-plane/cmd/controld/mfa_reset.go
-verified: c748dff
+verified: f37c951
 status: current
 ---
 
@@ -192,21 +194,28 @@ cargo run -- --api http://127.0.0.1:9000
 The crate declares three binaries (`desktop/Cargo.toml`): `sql-audit-desktop`,
 `sqlaudit-agent-setup` and `sqlaudit-platform-setup`; `sql-audit-desktop` is the console.
 
-The Windows platform installer registers a plain-HTTP service on `127.0.0.1:8080` by
-default (`HTTP_ADDR`, see [deploy-and-rollback.md](deploy-and-rollback.md)) and writes the
-effective URL to `%APPDATA%\SQL Audit Platform\api-base.txt`. The desktop console reads
-that file when no `--api` flag or `SQLAUDIT_API` environment value is given, so an
-installed console reaches the installed service without extra flags.
+The Windows platform installer defaults to the `full` role, registering a plain-HTTP service
+on `127.0.0.1:8080` (`HTTP_ADDR`, see [deploy-and-rollback.md](deploy-and-rollback.md)) and
+writing the effective URL to `%APPDATA%\SQL Audit Platform\api-base.txt` and
+`server.conf`. The desktop console reads those files when no `--api` flag or `SQLAUDIT_API`
+environment value is given, so an installed console reaches the installed service without
+extra flags. The `server` and `client` roles serve remote deployments; see
+[Remote deployment](remote-deployment.md).
 
 Settings (`desktop/src/api.rs`):
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `--api <url>` / `--api=<url>` | `https://127.0.0.1:8080` (`DEFAULT_API_BASE`), or the installer `api-base.txt` when present | API base URL, trailing `/` trimmed (`resolve_api_base`) |
-| `SQLAUDIT_API` | unset | same setting when no `--api` is given; wins over the installer file |
+| `--api <url>` / `--api=<url>` | `https://127.0.0.1:8080` (`DEFAULT_API_BASE`) | API base URL, trailing `/` trimmed; precedence `--api` > `SQLAUDIT_API` > `server.conf` > installer `api-base.txt` > default (`resolve_api_base_with_sources`) |
+| `SQLAUDIT_API` | unset | same setting when no `--api` is given; wins over `server.conf` and the installer file |
+| `server.conf` | `%APPDATA%\SQL Audit Platform\server.conf` on Windows; `$XDG_CONFIG_HOME/sql-audit/server.conf` (fallback `$HOME/.config/sql-audit/server.conf`) on Unix | saved connection with `url=` and optional `ca_cert=`; written by Settings › Servidor or the `full`/`client` installer; a missing or invalid URL falls through |
 | installer `api-base.txt` | `%APPDATA%\SQL Audit Platform\api-base.txt` on Windows; `$XDG_CONFIG_HOME/sql-audit/api-base.txt` (fallback `$HOME/.config/sql-audit/api-base.txt`) on Unix | API base URL written by the platform installer; missing, empty, unreadable or non-`http(s)://` values are ignored |
-| `--token`, `SQLAUDIT_TOKEN`, `--token-file`, `SQLAUDIT_TOKEN_FILE` | `controld-data/admin.token`, then platform install paths | admin bearer token (`resolve_token`) |
-| `--ca-cert`, `SQLAUDIT_CA_CERT` | unset | extra CA bundle for an HTTPS API whose certificate is not system-trusted (`resolve_ca_cert`) |
+| `--token`, `SQLAUDIT_TOKEN`, `--token-file`, `SQLAUDIT_TOKEN_FILE` | explicit sources first; local token files (`controld-data/admin.token` and platform paths) only when the resolved API base is loopback | admin bearer token (`resolve_token_for_connection`); remote hosts require an explicit token source or LDAP/AD login |
+| `--ca-cert`, `SQLAUDIT_CA_CERT` | unset | extra CA bundle for an HTTPS API whose certificate is not system-trusted; falls back to `server.conf:ca_cert` (`resolve_ca_cert_with_config`) |
+
+Settings › Servidor shows the effective URL/source and CA, edits the URL and CA path, probes
+the connection, validates before saving `server.conf` (copying the CA to `server-ca.pem`) and
+offers to restart the console to apply the saved configuration.
 
 Feature parity between the web and desktop consoles covers, among others,
 maintenance windows in Alarms, scheduled reports in Reports, scheduled backups in
@@ -276,7 +285,8 @@ agent-bin --config agent.conf
 | `refusing to serve the admin API in plaintext on a non-loopback address; configure --http-tls-cert/--http-tls-key or bind to loopback` | `config.ValidateHTTPConfig` rejects a non-loopback `--http-addr` without TLS; bind to loopback or pass both TLS files |
 | `controld address must start with https:// (mTLS is mandatory)` | `CONTROLD_ADDR` is not an `https://` URL (`agent/crates/agent-bin/src/config.rs:Config::build`) |
 | `SQL_AUTH=windows is only supported on Windows; use SQL_AUTH=sql with SQL_USER and SQL_PASSWORD` | Windows authentication was selected on a non-Windows host (`config.rs:build_sql`) |
-| Desktop shows `No autorizado — define SQLAUDIT_TOKEN o apunta --token-file a controld-data/admin.token` | no token was found (`desktop/src/api.rs:UNAUTHORIZED_MESSAGE`); pass `--token`/`--token-file` or place `admin.token` where `resolve_token` looks |
+| Desktop shows `No autorizado — define SQLAUDIT_TOKEN o apunta --token-file a controld-data/admin.token` | no token was found (`desktop/src/api.rs:UNAUTHORIZED_MESSAGE`); pass `--token`/`--token-file`, or for a remote server sign in with LDAP/AD or use a scoped API token (local `admin.token` paths are only read for a loopback API base) |
+| `Plaintext http:// is not allowed for remote host <host>` or `refusing to send the bearer token over plaintext http:// to non-loopback host <host>` | the desktop, TUI or installer rejected an `http://` URL for a non-loopback host; use `https://` or a loopback address (`validate_api_base`, `validate_server_url`, `token_transport_check`) |
 
 ## Open questions
 

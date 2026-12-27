@@ -26,7 +26,7 @@ sources:
   - agent/crates/agent-bin/src/platform_windows.rs
   - agent/crates/agent-bin/src/platform_unix.rs
   - control-plane/internal/factory/install_templates.go
-verified: c748dff
+verified: f37c951
 status: current
 ---
 
@@ -53,7 +53,7 @@ stateDiagram-v2
 make host-installer
 ```
 
-`VERSION` defaults to `0.1.54` (`Makefile` `VERSION ?= 0.1.54`) and is stamped into the Go binary
+`VERSION` defaults to `0.1.74` (`Makefile` `VERSION ?= 0.1.74`) and is stamped into the Go binary
 (`GO_VERSION_LDFLAGS`) and into every output name. The target builds `controld.exe`, the
 desktop console, the TUI panel, the platform and agent setup stubs and the release agent
 binary, then runs `packhost` (`Makefile`). Outputs in `dist/` (`README.md`;
@@ -90,10 +90,11 @@ SQLAUDIT_SETUP_NO_ELEVATE=1 ./dist/sqlaudit-platform-setup-<version>.exe /extrac
 
 ## Install or upgrade the host
 
-Double-click the installer for the wizard, or run it unattended:
+Double-click the installer for the wizard and choose a role (`Completo`, `Servidor` or
+`Cliente`), or run it unattended:
 
 ```text
-sqlaudit-platform-setup-<version>.exe /quiet [/installdir=<dir>] [/datadir=<dir>] [KEY=VALUE ...]
+sqlaudit-platform-setup-<version>.exe /quiet [/role=full|server|client] [/installdir=<dir>] [/datadir=<dir>] [KEY=VALUE ...]
 ```
 
 Options are parsed by `desktop/src/bin/platform_setup/args.rs` (`/x`, `--x` and `-x` are
@@ -102,48 +103,97 @@ equivalent spellings):
 | Option | Meaning |
 |---|---|
 | `/quiet` (`/q`, `/silent`) | unattended; never opens a window |
+| `/role=full\|server\|client` (`/server`, `/client`, `ROLE=...`) | installed role: `full` (default), `server` or `client` |
 | `/installdir=<dir>` | install directory (default `C:\Program Files\SQL Audit Platform\platform`) |
 | `/datadir=<dir>` | data directory (default `C:\ProgramData\SQL Audit Platform\platform`) |
 | `/extract=<dir>` | extract the payload and exit |
-| `/uninstall` | uninstall |
+| `/uninstall` | uninstall using the recorded role |
 | `/keepdata` | with `/uninstall`: keep the data directory |
 | `/lang=<es\|en>` (`--lang`, `-lang`) | installer language: `es` (default) or `en`; `SQLAUDIT_LANG` applies when the flag is absent, and invalid values fall back to `es` |
-| `KEY=VALUE` | overrides: `HTTP_ADDR`, `GRPC_ADDR`, `INSTALL_DIR`, `DATA_DIR`, `ADVERTISE_ADDR`, `LAUNCH` (`0` or `1`) |
+| `KEY=VALUE` | overrides: `HTTP_ADDR`, `GRPC_ADDR`, `INSTALL_DIR`, `DATA_DIR`, `ADVERTISE_ADDR`, `LAUNCH` (`0` or `1`), `SERVER_URL`, `CA_CERT`, `PUBLIC_URL`, `HTTP_HOSTS` (alias `HTTP_TLS_HOSTS`), `HTTP_TLS_CERT`, `HTTP_TLS_KEY`, `CLIENT_CA_CERT`, `PLATFORM_TIMEZONE` |
 
 Defaults come from `desktop/src/bin/platform_setup/plan.rs:InstallConfig::default`
 (`HTTP_ADDR=127.0.0.1:8080`, `GRPC_ADDR=0.0.0.0:9443`); `/installdir` and `/datadir` win over
 the `INSTALL_DIR`/`DATA_DIR` overrides (`InstallConfig::from_args`).
 
+### Roles
+
+One installer package serves three roles (`plan.rs:InstallRole`), recorded in
+`install-role.txt` inside the install directory (`core.rs:write_recorded_role`):
+
+| Role | Installed components | Config and user-profile effects |
+|---|---|---|
+| `full` (default) | `controld` service, agent factory, desktop console, TUI, shortcuts, TUI `PATH` entry | Copies `admin.token` to `%APPDATA%\SQL Audit Platform`, writes `api-base.txt` and `server.conf` with the portal URL and optional `CLIENT_CA_CERT`, installs shortcuts |
+| `server` | `controld` service and agent factory in `<data-dir>\agent-bin` | No desktop/TUI copies, shortcuts or `PATH` entry; no `%APPDATA%` token, `api-base.txt` or `server.conf`; the admin token stays in `<data-dir>\admin.token` |
+| `client` | Desktop console, TUI, shortcuts, TUI `PATH` entry | No service, data directory or `admin.token` requirement; requires `SERVER_URL` (https remote, http loopback) and optional `CA_CERT`; writes `server.conf` (`url=` and `ca_cert=server-ca.pem` when present) and `api-base.txt` |
+
+A legacy installation without `install-role.txt` counts as `full`. Upgrades without an
+explicit role preserve the recorded role; an explicit different role on an existing
+installation is rejected with `Cannot change this installation from <current> to
+<requested>; uninstall first or keep the same role` (`plan.rs:resolve_install_role`).
+
+### Portal fields (Full and Server)
+
+- `PUBLIC_URL`: public console URL. Required and `https://` when `HTTP_ADDR` is
+  non-loopback; used for the printed console URL and the local client configuration
+  (`server.conf`, `api-base.txt`). It is not passed to `controld`; incident links use the
+  daemon's `--public-url` separately.
+- `HTTP_ADDR`: portal bind address, passed to `install-service --http-addr`. A non-loopback
+  bind requires TLS and an `https://` `PUBLIC_URL`.
+- `HTTP_HOSTS` (alias `HTTP_TLS_HOSTS`): comma-separated allowed `Host` names/IPs passed as
+  `--http-hosts`; the non-loopback `PUBLIC_URL` host is added automatically.
+- `HTTP_TLS_CERT` / `HTTP_TLS_KEY`: required together. The certificate may be a PEM chain or a
+  DER certificate converted to `<data-dir>\http-tls-cert.pem`; the key must be PEM.
+  PKCS#12/PFX bundles are rejected with guidance to export PEM. Both paths are passed to
+  `install-service` (`--http-tls-cert`, `--http-tls-key`).
+- `CLIENT_CA_CERT`: readable CA bundle. `full` copies it to `%APPDATA%\SQL Audit Platform\server-ca.pem`
+  and writes `ca_cert=server-ca.pem` in `server.conf`; `server` only validates the path and
+  does not configure `controld` trust or copy it.
+- `PLATFORM_TIMEZONE`: optional IANA time zone applied best-effort after the service starts
+  via `PUT /api/settings/timezone` using `<data-dir>\admin.token`; failures are warnings and
+  blank leaves the stored default.
+
+When elevated and `HTTP_ADDR` is non-loopback, the installer opens the Windows Firewall TCP
+port for the portal with `netsh` (best effort; a failure is logged). `install-service` opens
+the gRPC firewall rule. The end-to-end remote procedure is in
+[Remote deployment](remote-deployment.md).
+
 What an install does (`desktop/src/bin/platform_setup/core.rs:install`):
 
-1. Stops an existing `SqlAuditPlatformControl` service only when its binary is under the
-   install directory (or the legacy one); a service owned by another product fails the
-   install (`plan.rs:service_decision`, `plan.rs:bin_path_under_install_dir`).
-2. Copies `controld.exe`, `sql-audit-desktop.exe` and `sqlaudit-tui.exe` into the install
-   directory and the agent factory binaries (`agent-bin.exe`, `sqlaudit-agent-setup.exe`) into
-   `<data-dir>\agent-bin`.
-3. Runs `controld.exe install-service --install-dir ... --data-dir ... --http-addr ...
-   --grpc-addr ... --agent-binary-dir ... [--advertise-addr ...]`
-   (`plan.rs:install_service_args`).
-4. Writes the effective API base URL derived from `HTTP_ADDR` (`plan.rs:console_url`, e.g.
-   `http://127.0.0.1:8080` for the default plain-HTTP service) to
-   `%APPDATA%\SQL Audit Platform\api-base.txt`, copies the admin token to
-   `%APPDATA%\SQL Audit Platform\admin.token`, creates the Start Menu shortcut, copies the
-   setup executable into the install directory for uninstall, and registers
+1. Resolves and validates the role and config, then checks the payload for the role
+   (`full`: `controld` + desktop + TUI; `server`: `controld`; `client`: desktop + TUI).
+2. For `full` and `server`, stops an existing `SqlAuditPlatformControl` service only when its
+   binary is under the install directory (or the legacy one); a service owned by another
+   product fails the install (`plan.rs:service_decision`,
+   `plan.rs:bin_path_under_install_dir`).
+3. Copies the role's payload files into the install directory and the agent-factory binaries
+   into `<data-dir>\agent-bin` (not for `client`).
+4. For `full` and `server`, runs `controld.exe install-service --install-dir ... --data-dir ...
+   --http-addr ... --grpc-addr ... --agent-binary-dir ... [--advertise-addr ...]
+   [--http-tls-cert ... --http-tls-key ...] [--http-hosts ...]` (`plan.rs:install_service_args`),
+   adds the portal firewall rule when applicable and applies `PLATFORM_TIMEZONE`.
+5. Writes the role's client/provisioning files: `full` copies the admin token to
+   `%APPDATA%\SQL Audit Platform\admin.token`, writes `api-base.txt` and `server.conf` from
+   the portal URL (plus the `CLIENT_CA_CERT` copy), and creates shortcuts and the TUI command;
+   `server` leaves the token in the data directory and does not touch `%APPDATA%`; `client`
+   writes `api-base.txt` and `server.conf` from `SERVER_URL` (plus the `CA_CERT` copy) and
+   creates shortcuts and the TUI command.
+6. Copies the setup executable into the install directory for uninstall, registers
    `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\SqlAuditPlatform`
-   (`plan.rs:REG_SUBKEY`).
+   (`plan.rs:REG_SUBKEY`) and writes `install-role.txt`.
 
-The run log is `%TEMP%\sqlaudit-platform-setup.log`, then copied to
-`<DATA_DIR>\logs\platform-setup.log` (`desktop/src/bin/platform_setup/quiet.rs`,
+The run log is `%TEMP%\sqlaudit-platform-setup.log`; for `full` and `server` it is also
+copied to `<DATA_DIR>\logs\platform-setup.log` (`desktop/src/bin/platform_setup/quiet.rs`,
 `core.rs:persist_platform_log`).
 
-**Upgrade** means running the new installer over the installation: it detects the existing
-owned service, stops it, replaces the binaries and recreates and starts the service, leaving
-the data directory in place (`core.rs:prepare_existing_install`, `core.rs:install`). The
-installer also overwrites `%APPDATA%\SQL Audit Platform\api-base.txt` with the effective
-`HTTP_ADDR` of the installation, so a changed custom port or host mapping reaches the
-desktop console and TUI. The embedded SQLite schema is migrated when `controld` next opens
-the database (`control-plane/internal/store/store.go:Open` runs `migrate`).
+**Upgrade** means running the new installer over the installation: it preserves the recorded
+role when no role is passed, detects the existing owned service for `full`/`server`, stops it,
+replaces the binaries and recreates and starts the service, leaving the data directory in
+place (`core.rs:prepare_existing_install`, `core.rs:install`). For `full` and `client` it also
+rewrites `%APPDATA%\SQL Audit Platform\api-base.txt` (and `server.conf`) with the effective
+URL, so a changed custom port, `PUBLIC_URL` or `SERVER_URL` reaches the desktop console and
+TUI. The embedded SQLite schema is migrated when `controld` next opens the database
+(`control-plane/internal/store/store.go:Open` runs `migrate`).
 
 ### First start after an upgrade: index build
 
@@ -241,13 +291,25 @@ controld service --data-dir <dir> ...
   `platform_unix.go:uninstallPlatform`). It refuses to touch a service or unit whose
   command line is not this installation (`svc.OwnsWindowsCommand`, `svc.OwnsUnixCommand`).
 
-The platform setup's `/uninstall` goes further: it calls `controld uninstall-service`,
-removes the Start Menu shortcut, `%APPDATA%\SQL Audit Platform\admin.token`,
-`%APPDATA%\SQL Audit Platform\api-base.txt`, the Add/Remove Programs entry and the install
-directory, and removes the data directory unless `/keepdata` is passed
-(`desktop/src/bin/platform_setup/core.rs:uninstall`). The install directory is removed file
-by file, so a running `sqlaudit-tui.exe` (like any other locked executable there) can block
-it with `[FAIL] cannot remove <path>`: close the TUI panel before uninstalling.
+The platform setup's `/uninstall` reads the role recorded in `install-role.txt` (legacy
+installs count as `full`) and branches (`plan.rs:uninstall_scope`,
+`desktop/src/bin/platform_setup/core.rs:uninstall`):
+
+- `full`: calls `controld uninstall-service`, removes the Start Menu shortcuts and TUI
+  `PATH` entry, `%APPDATA%\SQL Audit Platform\admin.token`, `api-base.txt`, `server.conf`,
+  `server-ca.pem`, the Add/Remove Programs entry and the install directory, and removes the
+  data directory unless `/keepdata` is passed.
+- `server`: calls `controld uninstall-service`, removes the data directory unless `/keepdata`
+  is passed, the Add/Remove Programs entry and the install directory; `%APPDATA%` is left
+  untouched.
+- `client`: removes the shortcuts, TUI `PATH` entry, `server.conf`, `server-ca.pem`,
+  `api-base.txt`, the Add/Remove Programs entry and the install directory; the data
+  directory and any local `admin.token` are left untouched.
+
+The portal firewall rule added by the setup is not removed on uninstall; `controld
+uninstall-service` removes the gRPC rule. The install directory is removed file by file, so
+a running `sqlaudit-tui.exe` (like any other locked executable there) can block it with
+`[FAIL] cannot remove <path>`: close the TUI panel before uninstalling.
 
 ### Reset a directory user's MFA enrollment
 
@@ -406,10 +468,12 @@ controld restore-backup <file> --data-dir <dir> --force
 
 ### What uninstall removes
 
-| Command | Removes | `--keep-data` / `/keepdata` keeps |
+| Command / role | Removes | `--keep-data` / `/keepdata` keeps |
 |---|---|---|
 | `controld uninstall-service` | service or unit, Windows firewall rule, data directory | data directory (database, CA key, master key, admin token) |
-| platform setup `/uninstall` | the above plus install directory, Start Menu shortcut, `%APPDATA%\SQL Audit Platform\admin.token`, `%APPDATA%\SQL Audit Platform\api-base.txt`, Add/Remove Programs entry | data directory |
+| platform setup `/uninstall` (`full`) | the above plus install directory, Start Menu shortcuts, TUI `PATH` entry, `%APPDATA%\SQL Audit Platform\admin.token`, `api-base.txt`, `server.conf`, `server-ca.pem`, Add/Remove Programs entry | data directory |
+| platform setup `/uninstall` (`server`) | service, data directory, install directory, Add/Remove Programs entry; leaves `%APPDATA%` untouched | data directory |
+| platform setup `/uninstall` (`client`) | install directory, shortcuts, TUI `PATH` entry, `server.conf`, `server-ca.pem`, `api-base.txt`, Add/Remove Programs entry; leaves data directory and `admin.token` | no data directory is created or removed |
 | `agent-bin uninstall` | agent service, install directory (binary, `agent.conf`, certificates, logs) | buffer, cursor and `.tmp` files |
 
 ## Verify after a deploy
