@@ -337,7 +337,7 @@ mod tests {
         ] {
             assert!(stays_in_dir(allowed), "{allowed}");
         }
-        let mut rejected = vec![
+        let rejected = [
             "../shadow",
             "certs/../../shadow",
             "/etc/passwd",
@@ -347,9 +347,9 @@ mod tests {
             r"C:\Windows\system32",
             r"C:drive-relative",
             r"\\server\share\file",
+            #[cfg(windows)]
+            r"D:\secret\client.key",
         ];
-        #[cfg(windows)]
-        rejected.push(r"D:\secret\client.key");
         for value in rejected {
             assert!(!stays_in_dir(value), "{value}");
         }
