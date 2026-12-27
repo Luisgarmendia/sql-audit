@@ -13,6 +13,7 @@ import { evidenceEn, evidenceEs } from "./i18n.evidence.js";
 import { attentionEn, attentionEs } from "./i18n.attention.js";
 import { backupEn, backupEs } from "./i18n.backup.js";
 import { securityEn, securityEs } from "./i18n.security.js";
+import { realtimeEn, realtimeEs } from "./i18n.realtime.js";
 
 const STORAGE_KEY = "sqlaudit.lang";
 
@@ -1469,6 +1470,7 @@ export const en = {
   ...attentionEn,
   ...backupEn,
   ...securityEn,
+  ...realtimeEn,
 };
 
 export const es = {
@@ -2924,6 +2926,7 @@ export const es = {
   ...attentionEs,
   ...backupEs,
   ...securityEs,
+  ...realtimeEs,
 };
 
 export const dictionaries = { en, es };

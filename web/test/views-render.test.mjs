@@ -3732,3 +3732,104 @@ test("login MFA strings exist in ES and EN", () => {
   assert.equal(dictionaries.es["login.mfaCodeLabel"], "Código de verificación");
   assert.equal(dictionaries.en["login.mfaCodeLabel"], "Verification code");
 });
+
+test("live status indicator renders connected, reconnecting and offline labels", async () => {
+  const connected = await renderView("LiveStatus.svelte", {}, { status: "connected" });
+  has(connected, 'class="live-status connected"', 'role="status"', 'aria-live="polite"', 'data-live-state="connected"', "En vivo");
+  const reconnecting = await renderView("LiveStatus.svelte", {}, { status: "reconnecting" });
+  has(reconnecting, 'class="live-status reconnecting"', 'data-live-state="reconnecting"', "Reconectando…");
+  const offline = await renderView("LiveStatus.svelte", {}, { status: "offline" }, "admin", "en");
+  has(offline, 'class="live-status offline"', 'data-live-state="offline"', "Offline");
+});
+
+test("toast center renders aria-live roles, dismiss buttons, counts and destination views", async () => {
+  const toasts = [
+    {
+      id: "t1",
+      kind: "alert",
+      titleKey: "toast.incidentOpened",
+      messageKey: "toast.incidentOpenedMsg",
+      vars: { rule: "Fuerza bruta", status: "open" },
+      view: "alarms",
+      count: 2,
+    },
+    {
+      id: "t2",
+      kind: "ok",
+      titleKey: "toast.backupFinished",
+      messageKey: "toast.backupFinishedMsg",
+      vars: { file: "controls.db" },
+      view: "settings",
+      count: 1,
+    },
+  ];
+  const html = await renderView("ToastCenter.svelte", {}, {
+    toasts,
+    onDismiss: () => {},
+    onActivate: () => {},
+  });
+  has(
+    html,
+    'class="toast-center"',
+    'aria-live="polite"',
+    'aria-label="Notificaciones"',
+    'role="alert"',
+    'role="status"',
+    "Incidente abierto",
+    "Fuerza bruta · open",
+    "×2",
+    'aria-label="Descartar Incidente abierto"',
+    'data-view="alarms"',
+    "Copia de seguridad completada",
+    "controls.db",
+    'aria-label="Descartar Copia de seguridad completada"',
+    'data-view="settings"'
+  );
+});
+
+test("realtime status and toast strings exist in ES and EN with key parity", () => {
+  assert.deepEqual(Object.keys(dictionaries.en).sort(), Object.keys(dictionaries.es).sort());
+  const keys = [
+    "realtime.live",
+    "realtime.reconnecting",
+    "realtime.offline",
+    "realtime.title.connected",
+    "realtime.title.reconnecting",
+    "realtime.title.offline",
+    "topbar.autoLabelLive",
+    "topbar.autoTitleLive",
+    "palette.autoOnLive",
+    "hint.logsLive",
+    "toast.regionAria",
+    "toast.count",
+    "toast.incidentOpened",
+    "toast.incidentOpenedMsg",
+    "toast.incidentClosed",
+    "toast.incidentClosedMsg",
+    "toast.backupFailed",
+    "toast.backupFailedMsg",
+    "toast.backupFinished",
+    "toast.backupFinishedMsg",
+    "toast.agentOffline",
+    "toast.agentOfflineMsg",
+    "toast.integrityFailed",
+    "toast.integrityFailedMsg",
+    "toast.archiveUpdated",
+    "toast.archiveUpdatedMsg",
+    "toast.reportGenerated",
+    "toast.reportGeneratedMsg",
+    "toast.resync",
+    "toast.resyncMsg",
+    "toast.dismiss",
+  ];
+  for (const locale of ["es", "en"]) {
+    for (const key of keys) {
+      assert.equal(typeof dictionaries[locale][key], "string", locale + " missing " + key);
+      assert.ok(dictionaries[locale][key].length > 0, locale + " empty " + key);
+    }
+  }
+  assert.equal(dictionaries.es["realtime.live"], "En vivo");
+  assert.equal(dictionaries.en["realtime.live"], "Live");
+  assert.equal(dictionaries.es["toast.incidentOpened"], "Incidente abierto");
+  assert.equal(dictionaries.en["toast.incidentOpened"], "Incident opened");
+});

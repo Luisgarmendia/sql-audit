@@ -92,4 +92,5 @@ export const OUTCOME_VALUES = OUTCOMES.map((outcome) => outcome.value);
 
 export const PAGE_SIZE = 50;
 export const AUTO_REFRESH_MS = 15000;
+export const LIVE_REFRESH_MS = 60000;
 export const AGENT_ONLINE_WINDOW_MS = 2 * 60 * 1000;

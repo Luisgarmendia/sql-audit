@@ -1,8 +1,19 @@
 <script>
   import { onMount, tick } from "svelte";
   import { apiJSON, signOut } from "./lib/api.js";
-  import { isViewer } from "./lib/auth.svelte.js";
-  import { AUTO_REFRESH_MS, NAV_ITEMS, PAGE_SIZE, RANGES } from "./lib/constants.js";
+  import { auth, isViewer, setIdentity } from "./lib/auth.svelte.js";
+  import { AUTO_REFRESH_MS, LIVE_REFRESH_MS, NAV_ITEMS, PAGE_SIZE, RANGES } from "./lib/constants.js";
+  import { connectRealtime, disconnectRealtime, realtime } from "./lib/eventStream.svelte.js";
+  import {
+    createRefreshScheduler,
+    invalidationForEvent,
+    mergeToast,
+    nextToastExpiry,
+    pruneToasts,
+    toastForEvent,
+  } from "./lib/realtime.js";
+  import LiveStatus from "./lib/LiveStatus.svelte";
+  import ToastCenter from "./lib/ToastCenter.svelte";
   import { clearError, errorState, reportError } from "./lib/errors.svelte.js";
   import { displayZone, fmtDateTime, fmtExact, fmtNumber, fmtRelative, fmtUtc, rangeBounds } from "./lib/format.js";
   import { locale, setLocale, t } from "./lib/i18n.svelte.js";
@@ -20,6 +31,7 @@
     viewScope,
     writeSidebarCollapsed,
   } from "./lib/nav.js";
+  import { settingsHash } from "./lib/settingsNav.js";
   import Icon from "./lib/icons/Icon.svelte";
   import { buildQuery, DEFAULT_FILTERS, parseUrlState } from "./lib/url.js";
   import { attentionModel } from "./lib/attention.js";
@@ -100,6 +112,8 @@
   let lastUpdatedAt = $state(null);
   let nowMs = $state(Date.now());
   let autoRefresh = $state(true);
+  let sseLive = $derived(realtime.status === "connected");
+  let toasts = $state([]);
 
   let selectedId = $state(null);
   let expandedId = $state(null);
@@ -123,6 +137,9 @@
   let searchTimer = null;
   let labelTimer = null;
   let statementTimer = null;
+  let toastTimer = null;
+  let lastAutoRefreshAt = 0;
+  const refreshScheduler = createRefreshScheduler({ delayMs: 300 });
 
   // Archived audit log: bound to a consult session (null = live data).
   let archiveSession = $state(null);
@@ -148,7 +165,7 @@
     mainError ||
       (autoRefresh &&
         lastUpdatedAt !== null &&
-        nowMs - lastUpdatedAt > AUTO_REFRESH_MS * 2 + 5000)
+        nowMs - lastUpdatedAt > (sseLive ? LIVE_REFRESH_MS * 2 : AUTO_REFRESH_MS * 2) + 5000)
   );
 
   let freshnessText = $derived.by(() => {
@@ -428,7 +445,9 @@
     cmds.push({
       id: "toggle-auto-refresh",
       label: t("palette.toggleAuto"),
-      desc: autoRefresh ? t("palette.autoOn") : t("palette.autoPaused"),
+      desc: autoRefresh
+        ? t(sseLive ? "palette.autoOnLive" : "palette.autoOn")
+        : t("palette.autoPaused"),
       shortcut: "auto",
       run: () => {
         toggleAutoRefresh();
@@ -1050,6 +1069,7 @@
   }
 
   function refreshAll({ auto = false } = {}) {
+    if (!auto) lastAutoRefreshAt = Date.now();
     clearError();
     loadPlatformZone();
     alarmsTick++;
@@ -1061,6 +1081,188 @@
     if (view === "integrity" && !auto) integrityPanel?.reload?.();
     // An open exclusion editor lives in a row: an automatic reload could drop it.
     if (view === "audit" && !(auto && openEditors.size)) loadEvents({ clear: false });
+  }
+
+  function scheduleSseRefresh(key, run, delay = 300) {
+    if (!autoRefresh) return;
+    refreshScheduler.schedule(key, () => {
+      if (!autoRefresh) return;
+      return run();
+    }, { delay });
+  }
+
+  async function recheckSession() {
+    try {
+      const me = await apiJSON("/api/auth/me");
+      if (me) setIdentity(me);
+    } catch {
+      /* apiJSON clears the token on 401; other errors keep the current session */
+    }
+  }
+
+  function applyInvalidation(plan) {
+    if (!plan || !Array.isArray(plan.targets)) return;
+    const delay = plan.debounceMs ?? 300;
+    for (const target of plan.targets) {
+      switch (target) {
+        case "all":
+          scheduleSseRefresh("all", () => refreshAll({ auto: true }), delay);
+          break;
+        case "overview":
+          scheduleSseRefresh("overview", () => loadOverview(), delay);
+          break;
+        case "dashboard":
+          if (view === "dashboard" || view === "integrity") {
+            scheduleSseRefresh("dashboard", () => loadDashboard(), delay);
+          }
+          break;
+        case "audit":
+          if (view === "audit" && !archiveSession) {
+            scheduleSseRefresh(
+              "audit",
+              () => {
+                if (openEditors.size) return;
+                loadEvents({ clear: false });
+              },
+              delay
+            );
+          }
+          break;
+        case "incidents":
+          scheduleSseRefresh("incidents", () => loadOpenIncidents(), delay);
+          break;
+        case "alarms":
+          if (view === "alarms") {
+            scheduleSseRefresh(
+              "alarms",
+              () => {
+                alarmsTick++;
+                if (view === "alarms") loadOpenIncidents();
+              },
+              delay
+            );
+          }
+          break;
+        case "backups":
+        case "schedule":
+        case "settings":
+        case "storage":
+        case "health":
+        case "channels":
+        case "delivery":
+        case "smtp":
+        case "ldap":
+        case "security":
+        case "tokens":
+        case "sessions":
+        case "mfa":
+          if (view === "settings") {
+            scheduleSseRefresh(
+              "settings",
+              () => {
+                alarmsTick++;
+              },
+              delay
+            );
+          }
+          break;
+        case "timezone":
+          scheduleSseRefresh("timezone", () => loadPlatformZone(), delay);
+          break;
+        case "agents":
+          scheduleSseRefresh("agents", () => loadAgents(), delay);
+          break;
+        case "integrity":
+          if (view === "integrity") {
+            scheduleSseRefresh(
+              "integrity",
+              () => {
+                loadDashboard();
+                integrityPanel?.reload?.();
+              },
+              delay
+            );
+          } else if (view === "dashboard") {
+            scheduleSseRefresh("dashboard", () => loadDashboard(), delay);
+          }
+          break;
+        case "archive":
+          if (view === "settings") {
+            scheduleSseRefresh(
+              "settings",
+              () => {
+                alarmsTick++;
+              },
+              delay
+            );
+          } else if (view === "dashboard") {
+            scheduleSseRefresh("dashboard", () => loadDashboard(), delay);
+          }
+          break;
+        case "reports":
+          if (view === "reports") {
+            scheduleSseRefresh(
+              "reports",
+              () => {
+                alarmsTick++;
+              },
+              delay
+            );
+          }
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
+  function scheduleToastTimer() {
+    if (toastTimer) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+    const expiry = nextToastExpiry(toasts);
+    if (expiry === null) return;
+    const wait = Math.max(50, expiry - Date.now());
+    toastTimer = setTimeout(() => {
+      toastTimer = null;
+      toasts = pruneToasts(toasts, Date.now());
+      scheduleToastTimer();
+    }, wait);
+  }
+
+  function pushToast(toast) {
+    if (!toast) return;
+    toasts = mergeToast(toasts, toast, { now: Date.now() });
+    scheduleToastTimer();
+  }
+
+  function dismissToast(id) {
+    toasts = toasts.filter((item) => item.id !== id);
+    scheduleToastTimer();
+  }
+
+  function activateToast(toast) {
+    if (!toast) return;
+    dismissToast(toast.id);
+    if (!toast.view) return;
+    navigate(toast.view);
+    if (toast.tab && toast.view === "settings" && typeof window !== "undefined") {
+      tick().then(() => {
+        const hash = settingsHash(toast.tab);
+        if (window.location.hash !== hash) window.location.hash = hash;
+      });
+    }
+  }
+
+  function handleRealtimeEvent(event) {
+    if (!event) return;
+    const toast = toastForEvent(event);
+    if (toast) pushToast(toast);
+    const plan = invalidationForEvent(event);
+    if (!plan) return;
+    if (plan.authRecheck) recheckSession();
+    applyInvalidation(plan);
   }
 
   function abortIfNotNeeded() {
@@ -1542,6 +1744,16 @@
     }
   }
 
+  $effect(() => {
+    const token = auth.token;
+    if (!token) {
+      disconnectRealtime();
+      return;
+    }
+    connectRealtime(token, { onEvent: handleRealtimeEvent });
+    return () => disconnectRealtime(token);
+  });
+
   onMount(() => {
     loadOpenIncidents();
     loadOverview();
@@ -1554,8 +1766,14 @@
     const ticker = setInterval(() => {
       nowMs = Date.now();
     }, 1000);
+    lastAutoRefreshAt = Date.now();
     const autoTimer = setInterval(() => {
-      if (autoRefresh) refreshAll({ auto: true });
+      if (!autoRefresh) return;
+      const now = Date.now();
+      const interval = realtime.status === "connected" ? LIVE_REFRESH_MS : AUTO_REFRESH_MS;
+      if (now - lastAutoRefreshAt < interval - 100) return;
+      lastAutoRefreshAt = now;
+      refreshAll({ auto: true });
     }, AUTO_REFRESH_MS);
 
     window.addEventListener("popstate", handlePopState);
@@ -1565,6 +1783,12 @@
     return () => {
       clearInterval(ticker);
       clearInterval(autoTimer);
+      if (toastTimer) {
+        clearTimeout(toastTimer);
+        toastTimer = null;
+      }
+      refreshScheduler.clear();
+      disconnectRealtime();
       cancelInputTimers();
       window.removeEventListener("popstate", handlePopState);
       window.removeEventListener("resize", onResize);
@@ -1713,7 +1937,7 @@
           <b>{agentOnlineCount}</b> {t("hint.agentsOnline")} · <b>{agentOfflineCount}</b> {t("hint.agentsOffline")}
         </span>
       {:else if view === "logs"}
-        <span class="list-hint">{t("hint.logs")}</span>
+        <span class="list-hint">{t(sseLive ? "hint.logsLive" : "hint.logs")}</span>
       {:else if view === "integrity"}
         <span class="list-hint">{t("hint.integrity")}</span>
       {:else if view === "settings"}
@@ -2053,6 +2277,7 @@
       <span class="conn" title={connectionText}>
         <span class={"conn-dot " + connection} aria-hidden="true"></span>{connectionText}
       </span>
+      <LiveStatus status={realtime.status} />
       {#if healthIssues > 0}
         <button type="button" class="conn health-warn" title={t("health.statusBarTitle")} onclick={() => navigate("agents")}>
           <span class="conn-dot warn" aria-hidden="true"></span>{t("health.statusBar", { count: healthIssues })}
@@ -2061,13 +2286,13 @@
       <span class="freshness" class:stale class:bad={mainError} title={freshnessTitle}>
         {freshnessText}
       </span>
-      <label class="auto-toggle" title={t("topbar.autoTitle")}>
+      <label class="auto-toggle" title={t(sseLive ? "topbar.autoTitleLive" : "topbar.autoTitle")}>
         <input
           type="checkbox"
           checked={autoRefresh}
           onchange={(event) => onAutoRefreshChange(event.currentTarget.checked)}
         />
-        <span>{t("topbar.autoLabel")}</span>
+        <span>{t(sseLive ? "topbar.autoLabelLive" : "topbar.autoLabel")}</span>
       </label>
       <button
         type="button"
@@ -2130,4 +2355,5 @@
       onRun={runPaletteCommand}
     />
   {/if}
+  <ToastCenter {toasts} onDismiss={dismissToast} onActivate={activateToast} />
 </div>
