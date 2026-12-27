@@ -16,3 +16,5 @@
 
 ## Log
 - L1 User question S1; audit S2; scope S3-S5.
+
+- L2 Docs sync published: commits 3efe8f3 (spec), ff7bfbf (README EN/ES), 213bd3a (site docs EN/ES + search index 174 entries); search smoke verified; Pages deploy 52187067605 success; live docs/ 200 (227902), es/docs/ 200 (245876), search-index.js 200 (446310), IIS anchor present both languages.
