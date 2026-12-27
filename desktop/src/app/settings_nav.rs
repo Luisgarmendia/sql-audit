@@ -495,6 +495,7 @@ impl ControlPlane {
         self.archive.blur();
         self.channels.focused = false;
         self.zone.focused = false;
+        self.server.blur();
         self.backup_schedule.blur();
         self.security.blur();
         self.security.clear_confirm();

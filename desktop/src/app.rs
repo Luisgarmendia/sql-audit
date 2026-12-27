@@ -69,6 +69,7 @@ mod reports_view;
 mod scripts_view;
 mod security_model;
 mod security_view;
+mod server_settings;
 mod settings_nav;
 pub mod sidebar;
 mod smtp_view;
@@ -85,6 +86,11 @@ const MONO: &str = "Menlo";
 const MONO: &str = "DejaVu Sans Mono";
 
 const FORM_CATEGORY_KEYS: [&str; 5] = ["login", "permission", "ddl", "dml", "admin"];
+
+// Reserved `FieldId::Backup` indexes for the Settings › Servidor inputs; the
+// shared text field enum has no dedicated variant yet.
+pub(super) const SERVER_URL_FIELD_INDEX: usize = 1001;
+pub(super) const SERVER_CA_FIELD_INDEX: usize = 1002;
 
 fn table_text(lang: i18n::Lang, key: &'static str) -> &'static str {
     let table = match lang {
@@ -2256,6 +2262,8 @@ impl EventDetailState {
 
 pub struct ControlPlane {
     api_base: String,
+    api_source: api::ApiBaseSource,
+    server: server_settings::ServerSettingsState,
     token: Option<String>,
     tls: api::TlsConfig,
     startup_error: Option<String>,
@@ -2396,14 +2404,19 @@ impl ControlPlane {
         window: &mut Window,
         cx: &mut Context<Self>,
         api_base: String,
+        api_source: api::ApiBaseSource,
+        ca_cert: Option<String>,
         token: Option<String>,
         tls: api::TlsConfig,
         startup_error: Option<String>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
+        let server = server_settings::ServerSettingsState::load(&api_base, ca_cert.as_deref());
         let mut app = Self {
             api_base,
+            api_source,
+            server,
             token,
             tls,
             startup_error: startup_error.clone(),
@@ -4030,6 +4043,7 @@ impl ControlPlane {
             self.remote_panel = None;
             self.evidence.close();
             self.retention_focused = false;
+            self.server.blur();
             self.backup_form = None;
             if previous == View::Agents {
                 self.agents_filter = None;
@@ -5067,6 +5081,10 @@ impl ControlPlane {
         }
         if self.view == View::Settings && self.retention_focused {
             self.on_retention_key(event, cx);
+            return;
+        }
+        if self.view == View::Settings && self.server.focused.is_some() {
+            self.server_key(event, cx);
             return;
         }
         if self.view == View::Settings && self.backup_schedule_focused() {
@@ -7095,7 +7113,10 @@ impl ControlPlane {
         } else if let Some(form) = form_for_view {
             container = container.child(self.render_form(form, &self.form_preview, now, cx));
         } else if self.unauthorized {
-            container = container.child(render_unauthorized_state(self.token.is_none()));
+            container = container.child(render_unauthorized_state(
+                self.token.is_none(),
+                &self.api_base,
+            ));
         } else if self.view == View::Instances && self.scripts_open() {
             container = container.child(self.render_scripts(cx));
         } else if self.view == View::Dashboard {
@@ -9684,7 +9705,7 @@ impl ControlPlane {
             i18n::t("app.settings.control_plane_title"),
             i18n::t("app.settings.control_plane_hint").to_string(),
         )
-        .child(settings_row("API", self.api_base.clone()))
+        .child(self.render_server_fields(cx))
         .child(div().pt(px(6.0)).child(self.render_update_status(now, cx)));
         let root = div()
             .flex()
@@ -10428,6 +10449,10 @@ impl Render for ControlPlane {
                     }
                     if this.zone.focused {
                         this.zone.focused = false;
+                        cx.notify();
+                    }
+                    if this.server.focused.is_some() {
+                        this.server.blur();
                         cx.notify();
                     }
                     if this.evidence.focused {
@@ -15863,9 +15888,9 @@ fn unauthorized_lines(no_token: bool, searched: &[String]) -> Vec<String> {
     lines
 }
 
-fn render_unauthorized_state(no_token: bool) -> Div {
+fn render_unauthorized_state(no_token: bool, api_base: &str) -> Div {
     let searched = if no_token {
-        api::token_search_paths()
+        api::token_search_paths_for_base(api_base)
     } else {
         Vec::new()
     };

@@ -143,6 +143,8 @@ fn run() -> Result<(), String> {
     let _ = print_plaintext_transport_warning(&settings, &mut stderr);
     let tls = if cli.insecure {
         TlsConfig::insecure()
+    } else if let Some(path) = settings.ca_cert.as_deref() {
+        TlsConfig::from_ca_file(path)?
     } else {
         TlsConfig::default()
     };
@@ -161,6 +163,7 @@ fn run() -> Result<(), String> {
     }
 
     let mut effective = profile::ConnectionProfile::new(&settings.url, &settings.token);
+    effective.ca_cert = settings.ca_cert.clone();
     effective.lang = saved.as_ref().and_then(|profile| profile.lang);
     let mut form = ConnectionForm::new(Some(&effective));
     if saved.is_none() {
@@ -510,6 +513,7 @@ mod tests {
         let loopback = profile::Settings {
             url: "http://127.0.0.1:8080".into(),
             token: "secret-token".into(),
+            ca_cert: None,
             insecure: false,
         };
         let mut out = Vec::new();
@@ -523,6 +527,7 @@ mod tests {
         let https = profile::Settings {
             url: "https://127.0.0.1:8080".into(),
             token: "secret-token".into(),
+            ca_cert: None,
             insecure: false,
         };
         let mut out = Vec::new();

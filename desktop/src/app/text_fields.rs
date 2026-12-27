@@ -73,6 +73,16 @@ macro_rules! field_slot {
                 EditOpts::default(),
             )),
             FieldId::Login(i) => $mini(&$($m)? $this.login.form, i),
+            FieldId::Backup(i) if i == super::SERVER_URL_FIELD_INDEX => Some((
+                &$($m)? $this.server.url_draft,
+                &$($m)? $this.server.url_edit,
+                EditOpts::default(),
+            )),
+            FieldId::Backup(i) if i == super::SERVER_CA_FIELD_INDEX => Some((
+                &$($m)? $this.server.ca_draft,
+                &$($m)? $this.server.ca_edit,
+                EditOpts::default(),
+            )),
             FieldId::Backup(i) => $this
                 .backup_form
                 .$as()
@@ -510,6 +520,12 @@ impl ControlPlane {
         if self.view == View::Settings && self.retention_focused {
             return Some(FieldId::Retention);
         }
+        if self.view == View::Settings && self.server.focused.is_some() {
+            return Some(match self.server.focused {
+                Some(1) => FieldId::Backup(super::SERVER_CA_FIELD_INDEX),
+                _ => FieldId::Backup(super::SERVER_URL_FIELD_INDEX),
+            });
+        }
         if self.view == View::Settings && self.backup_schedule_focused() {
             return self
                 .backup_schedule
@@ -704,6 +720,12 @@ impl ControlPlane {
             FieldId::ZoneSearch => self.zone_searched(),
             FieldId::Archive(_) => self.archive_edited(),
             FieldId::Login(_) => self.login.edited(),
+            FieldId::Backup(i)
+                if i == super::SERVER_URL_FIELD_INDEX || i == super::SERVER_CA_FIELD_INDEX =>
+            {
+                self.server.probe_status = None;
+                self.server.save_error = None;
+            }
             FieldId::Backup(_) => {
                 if let Some(backup) = self.backup_form.as_mut() {
                     backup.edited();

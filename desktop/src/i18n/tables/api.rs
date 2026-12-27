@@ -160,6 +160,31 @@ pub static ES: &[(&str, &str)] = &[
         "api.ca_file_load_failed",
         "no se pudo cargar el certificado CA {path}: {err}",
     ),
+    ("api.api_base_empty", "La URL del servidor no puede estar vacía"),
+    (
+        "api.api_base_invalid",
+        "URL del servidor no válida: {url} (usa http:// o https://)",
+    ),
+    (
+        "api.api_base_http_remote",
+        "No se permite http:// sin cifrar para el host remoto {host}; usa https:// o una dirección local (127.0.0.1, ::1, localhost)",
+    ),
+    (
+        "api.server_config_write_failed",
+        "no se pudo escribir la configuración del servidor {path}: {err}",
+    ),
+    (
+        "api.server_config_create_dir_failed",
+        "no se pudo crear la carpeta de configuración {path}: {err}",
+    ),
+    (
+        "api.server_config_remove_ca_failed",
+        "no se pudo eliminar el certificado CA importado {path}: {err}",
+    ),
+    (
+        "api.probe_http_status",
+        "el servidor {base} respondió HTTP {status} al probar la conexión",
+    ),
     ("api.invalid_pem", "PEM no válido: {err}"),
     ("api.no_pem_certs", "no se encontraron certificados PEM"),
     (
@@ -513,6 +538,31 @@ pub static EN: &[(&str, &str)] = &[
     (
         "api.ca_file_load_failed",
         "could not load the CA certificate {path}: {err}",
+    ),
+    ("api.api_base_empty", "Server URL cannot be empty"),
+    (
+        "api.api_base_invalid",
+        "Invalid server URL: {url} (use http:// or https://)",
+    ),
+    (
+        "api.api_base_http_remote",
+        "Plaintext http:// is not allowed for remote host {host}; use https:// or a loopback address (127.0.0.1, ::1, localhost)",
+    ),
+    (
+        "api.server_config_write_failed",
+        "could not write server configuration {path}: {err}",
+    ),
+    (
+        "api.server_config_create_dir_failed",
+        "could not create configuration folder {path}: {err}",
+    ),
+    (
+        "api.server_config_remove_ca_failed",
+        "could not remove imported CA certificate {path}: {err}",
+    ),
+    (
+        "api.probe_http_status",
+        "server {base} answered HTTP {status} while probing the connection",
     ),
     ("api.invalid_pem", "Invalid PEM: {err}"),
     ("api.no_pem_certs", "no PEM certificates found"),

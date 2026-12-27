@@ -3722,43 +3722,285 @@ pub fn resolve_api_base_with_installer(
     env_value: Option<String>,
     installer: Option<&str>,
 ) -> String {
-    let mut args = args.into_iter();
-    let _program = args.next();
-    while let Some(arg) = args.next() {
-        if arg == "--api" {
-            if let Some(value) = args.next() {
-                if !value.trim().is_empty() {
-                    return normalize_api_base(&value);
-                }
-            }
-        } else if let Some(value) = arg.strip_prefix("--api=") {
-            if !value.trim().is_empty() {
-                return normalize_api_base(value);
-            }
-        }
-    }
-    if let Some(env_value) = env_value {
-        if !env_value.trim().is_empty() {
-            return normalize_api_base(&env_value);
-        }
-    }
-    if let Some(installer) = installer {
-        let trimmed = installer.trim();
-        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-            return normalize_api_base(trimmed);
-        }
-    }
-    DEFAULT_API_BASE.to_string()
+    resolve_api_base_with_sources(args, env_value, None, installer).value
 }
 
 pub fn resolve_api_base(
     args: impl IntoIterator<Item = String>,
     env_value: Option<String>,
 ) -> String {
+    let server_config = server_config_path_from_env()
+        .as_deref()
+        .and_then(read_server_config);
     let installer = api_base_config_path_from_env()
         .as_deref()
         .and_then(read_api_base_config);
-    resolve_api_base_with_installer(args, env_value, installer.as_deref())
+    resolve_api_base_with_sources(args, env_value, server_config.as_ref(), installer.as_deref()).value
+}
+
+/// Persistent desktop connection file next to the installer `api-base.txt`.
+pub const SERVER_CONFIG_FILE: &str = "server.conf";
+/// Imported public CA certificate copied beside `server.conf`.
+pub const SERVER_CA_FILE: &str = "server-ca.pem";
+
+/// User server connection stored in `server.conf`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerConfig {
+    pub url: Option<String>,
+    pub ca_cert: Option<String>,
+}
+
+/// Which source supplied the effective API base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiBaseSource {
+    Flag,
+    Env,
+    ServerConfig,
+    Installer,
+    Default,
+}
+
+/// Effective API base and where it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedApiBase {
+    pub value: String,
+    pub source: ApiBaseSource,
+}
+
+/// `%APPDATA%\SQL Audit Platform\server.conf` on Windows and
+/// `$XDG_CONFIG_HOME/sql-audit/server.conf` (falling back to
+/// `$HOME/.config/sql-audit/server.conf`) on Unix.
+pub fn server_config_path_for(
+    platform: ApiBaseConfigPlatform,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<PathBuf> {
+    let non_blank = |name: &str| {
+        env(name)
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    };
+    let dir = match platform {
+        ApiBaseConfigPlatform::Windows => {
+            non_blank("APPDATA").map(|base| Path::new(&base).join("SQL Audit Platform"))
+        }
+        ApiBaseConfigPlatform::Unix => non_blank("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| non_blank("HOME").map(|home| Path::new(&home).join(".config")))
+            .map(|base| base.join("sql-audit")),
+    }?;
+    Some(dir.join(SERVER_CONFIG_FILE))
+}
+
+pub fn server_config_path_from_env() -> Option<PathBuf> {
+    server_config_path_for(current_api_base_config_platform(), |name| {
+        std::env::var(name).ok()
+    })
+}
+
+/// Parses `server.conf`: `key=value` lines, comments and blanks ignored, the
+/// last value of a key wins. Unknown keys are ignored.
+pub fn parse_server_config(text: &str) -> ServerConfig {
+    let mut config = ServerConfig::default();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "url" => {
+                config.url = (!value.is_empty()).then(|| normalize_api_base(value));
+            }
+            "ca_cert" => {
+                config.ca_cert = (!value.is_empty()).then(|| value.to_string());
+            }
+            _ => {}
+        }
+    }
+    config
+}
+
+pub fn server_config_contents(config: &ServerConfig) -> String {
+    let mut contents = String::new();
+    if let Some(url) = config.url.as_deref().map(str::trim).filter(|url| !url.is_empty()) {
+        contents.push_str(&format!("url={}\n", normalize_api_base(url)));
+    }
+    if let Some(ca) = config.ca_cert.as_deref().map(str::trim).filter(|ca| !ca.is_empty()) {
+        contents.push_str(&format!("ca_cert={ca}\n"));
+    }
+    contents
+}
+
+/// Reads and parses `server.conf`; a missing or unreadable file is `None`.
+pub fn read_server_config(path: &Path) -> Option<ServerConfig> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|text| parse_server_config(&text))
+}
+
+/// Validates a server base URL: http/https only, no plaintext http to a
+/// remote host; trims and removes trailing slashes.
+pub fn validate_api_base(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(i18n::t("api.api_base_empty").to_string());
+    }
+    let Some((scheme, host)) = base_scheme_and_host(trimmed) else {
+        return Err(i18n::t_fmt("api.api_base_invalid", &[("url", trimmed)]));
+    };
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        || host.is_empty()
+        || host.chars().any(char::is_whitespace)
+    {
+        return Err(i18n::t_fmt("api.api_base_invalid", &[("url", trimmed)]));
+    }
+    if scheme.eq_ignore_ascii_case("http") && !is_loopback_host(host) {
+        return Err(i18n::t_fmt("api.api_base_http_remote", &[("host", host)]));
+    }
+    Ok(normalize_api_base(trimmed))
+}
+
+pub fn base_is_loopback(base: &str) -> bool {
+    base_scheme_and_host(base).is_some_and(|(_, host)| is_loopback_host(host))
+}
+
+pub fn resolve_api_base_with_sources(
+    args: impl IntoIterator<Item = String>,
+    env_value: Option<String>,
+    server_config: Option<&ServerConfig>,
+    installer: Option<&str>,
+) -> ResolvedApiBase {
+    let mut args = args.into_iter();
+    let _program = args.next();
+    while let Some(arg) = args.next() {
+        if arg == "--api" {
+            if let Some(value) = args.next() {
+                if !value.trim().is_empty() {
+                    return ResolvedApiBase {
+                        value: normalize_api_base(&value),
+                        source: ApiBaseSource::Flag,
+                    };
+                }
+            }
+        } else if let Some(value) = arg.strip_prefix("--api=") {
+            if !value.trim().is_empty() {
+                return ResolvedApiBase {
+                    value: normalize_api_base(value),
+                    source: ApiBaseSource::Flag,
+                };
+            }
+        }
+    }
+    if let Some(env_value) = env_value {
+        if !env_value.trim().is_empty() {
+            return ResolvedApiBase {
+                value: normalize_api_base(&env_value),
+                source: ApiBaseSource::Env,
+            };
+        }
+    }
+    if let Some(url) = server_config.and_then(|config| config.url.as_deref()) {
+        if let Ok(value) = validate_api_base(url) {
+            return ResolvedApiBase {
+                value,
+                source: ApiBaseSource::ServerConfig,
+            };
+        }
+    }
+    if let Some(installer) = installer {
+        if let Ok(value) = validate_api_base(installer) {
+            return ResolvedApiBase {
+                value,
+                source: ApiBaseSource::Installer,
+            };
+        }
+    }
+    ResolvedApiBase {
+        value: DEFAULT_API_BASE.to_string(),
+        source: ApiBaseSource::Default,
+    }
+}
+
+/// Writes bytes through a sibling temp file and renames it into place.
+fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|err| {
+                i18n::t_fmt(
+                    "api.server_config_create_dir_failed",
+                    &[("path", &parent.display().to_string()), ("err", &err.to_string())],
+                )
+            })?;
+        }
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let temp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+    let write_error = |err: &dyn std::fmt::Display| {
+        i18n::t_fmt(
+            "api.server_config_write_failed",
+            &[("path", &path.display().to_string()), ("err", &err.to_string())],
+        )
+    };
+    std::fs::write(&temp, bytes).map_err(|err| write_error(&err))?;
+    if let Err(err) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(write_error(&err));
+    }
+    Ok(())
+}
+
+/// Validates the URL and optional CA path, imports the CA into the config
+/// directory as `server-ca.pem`, and writes `server.conf`. Nothing is written
+/// when validation fails.
+pub fn save_server_settings(
+    config_path: &Path,
+    url: &str,
+    ca_cert: &str,
+) -> Result<ServerConfig, String> {
+    let url = validate_api_base(url)?;
+    let config_dir = config_path.parent().unwrap_or_else(|| Path::new("."));
+    let destination = config_dir.join(SERVER_CA_FILE);
+    let ca_input = ca_cert.trim();
+    let ca_bytes = if ca_input.is_empty() {
+        None
+    } else {
+        TlsConfig::from_ca_file(ca_input)?;
+        let bytes = std::fs::read(ca_input).map_err(|err| {
+            i18n::t_fmt(
+                "api.ca_file_load_failed",
+                &[("path", ca_input), ("err", &err.to_string())],
+            )
+        })?;
+        Some(bytes)
+    };
+    let config = ServerConfig {
+        url: Some(url),
+        ca_cert: ca_bytes.as_ref().map(|_| SERVER_CA_FILE.to_string()),
+    };
+    if let Some(bytes) = &ca_bytes {
+        write_file_atomic(&destination, bytes)?;
+    }
+    let contents = server_config_contents(&config);
+    write_file_atomic(config_path, contents.as_bytes())?;
+    if ca_bytes.is_none() {
+        match std::fs::remove_file(&destination) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(i18n::t_fmt(
+                    "api.server_config_remove_ca_failed",
+                    &[("path", &destination.display().to_string()), ("err", &err.to_string())],
+                ));
+            }
+        }
+    }
+    Ok(config)
 }
 
 fn flag_value(args: &[String], name: &str) -> Option<String> {
@@ -3861,6 +4103,15 @@ pub fn token_search_paths() -> Vec<String> {
     default_token_paths(&env, current_token_platform())
 }
 
+/// Default token paths that may be read for `base`: empty for remote hosts.
+pub fn token_search_paths_for_base(base: &str) -> Vec<String> {
+    if base_is_loopback(base) {
+        token_search_paths()
+    } else {
+        Vec::new()
+    }
+}
+
 /// Resolves the admin token: `--token` > `SQLAUDIT_TOKEN` > `--token-file` >
 /// `SQLAUDIT_TOKEN_FILE` > `controld-data/admin.token` > platform install paths.
 /// `--token` stays accepted for compatibility; callers show
@@ -3876,11 +4127,24 @@ pub fn resolve_token(
     resolve_token_for(args, &env, current_token_platform(), read_file)
 }
 
-fn resolve_token_for(
+/// Resolves the admin token for a connection: explicit flag/env/token-file
+/// sources always work; the local `admin.token` install paths are only read
+/// when the resolved API base is loopback.
+pub fn resolve_token_for_connection(
+    args: &[String],
+    api_base: &str,
+    env: impl Fn(&str) -> Option<String>,
+    read_file: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    resolve_token_for_base(args, &env, current_token_platform(), read_file, api_base)
+}
+
+fn resolve_token_for_base(
     args: &[String],
     env: &impl Fn(&str) -> Option<String>,
     platform: TokenPlatform,
     read_file: impl Fn(&str) -> Option<String>,
+    api_base: &str,
 ) -> Option<String> {
     if let Some(token) = flag_value(args, "--token") {
         return Some(token);
@@ -3895,10 +4159,21 @@ fn resolve_token_for(
     if let Some(path) = non_blank(env("SQLAUDIT_TOKEN_FILE")) {
         files.push(path);
     }
-    files.extend(default_token_paths(env, platform));
+    if base_is_loopback(api_base) {
+        files.extend(default_token_paths(env, platform));
+    }
     files
         .into_iter()
         .find_map(|path| non_blank(read_file(&path)))
+}
+
+fn resolve_token_for(
+    args: &[String],
+    env: &impl Fn(&str) -> Option<String>,
+    platform: TokenPlatform,
+    read_file: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    resolve_token_for_base(args, env, platform, read_file, DEFAULT_API_BASE)
 }
 
 /// Deprecation notice when the legacy `--token` flag appears in argv.
@@ -3973,6 +4248,116 @@ pub fn report_token_transport(base: &str, token: &str) -> Result<(), String> {
 /// Resolves the extra CA certificate bundle path: `--ca-cert` > `SQLAUDIT_CA_CERT`.
 pub fn resolve_ca_cert(args: &[String], env_value: Option<String>) -> Option<String> {
     flag_value(args, "--ca-cert").or_else(|| non_blank(env_value))
+}
+
+/// Resolves the saved CA path: relative paths are relative to the directory
+/// that holds `server.conf`.
+pub fn saved_ca_cert_path(saved: &ServerConfig, config_path: &Path) -> Option<String> {
+    let ca = saved.ca_cert.as_deref()?.trim();
+    if ca.is_empty() {
+        return None;
+    }
+    let path = Path::new(ca);
+    let resolved = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        config_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(path)
+    };
+    Some(resolved.display().to_string())
+}
+
+pub fn resolve_ca_cert_with_config(
+    args: &[String],
+    env_value: Option<String>,
+    saved: Option<&ServerConfig>,
+    config_path: Option<&Path>,
+) -> Option<String> {
+    if let Some(explicit) = resolve_ca_cert(args, env_value) {
+        return Some(explicit);
+    }
+    let saved = saved?;
+    let ca = saved.ca_cert.as_deref()?.trim();
+    if ca.is_empty() {
+        return None;
+    }
+    match config_path {
+        Some(path) => saved_ca_cert_path(saved, path),
+        None => Some(ca.to_string()),
+    }
+}
+
+/// Result of a lightweight connection reachability probe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionProbe {
+    pub status: u16,
+    pub version: Option<String>,
+}
+
+/// Probes the server with `/api/overview`: a 2xx, 401 or 403 response proves
+/// the endpoint is reachable and TLS works. No bearer token is required.
+pub fn probe_connection(
+    base: &str,
+    token: &str,
+    tls: &TlsConfig,
+) -> Result<ConnectionProbe, String> {
+    let base = validate_api_base(base)?;
+    let token = token.trim();
+    if let Err(message) = token_transport_check(&base, token) {
+        return Err(message);
+    }
+    let agent = tls.agent(Duration::from_secs(5));
+    let url = format!("{base}/api/overview");
+    let (language_header, language) = accept_language_header(i18n::current());
+    let mut request = agent.request("GET", &url).set(language_header, language);
+    if !token.is_empty() {
+        request = request.set("Authorization", &format!("Bearer {token}"));
+    }
+    match request.call() {
+        Ok(response) => {
+            let status = response.status();
+            let version = response
+                .into_json::<Value>()
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("version")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                });
+            Ok(ConnectionProbe { status, version })
+        }
+        Err(ureq::Error::Status(code, _)) if code == 401 || code == 403 => {
+            Ok(ConnectionProbe {
+                status: code,
+                version: None,
+            })
+        }
+        Err(ureq::Error::Status(code, _)) => Err(i18n::t_fmt(
+            "api.probe_http_status",
+            &[("status", &code.to_string()), ("base", &base)],
+        )),
+        Err(error) => Err(log_transport_failure(&base, "GET", "/api/overview", &error)),
+    }
+}
+
+/// Validates a server URL/CA path and probes with a temporary TLS config
+/// without touching the stored configuration.
+pub fn probe_server_settings(
+    url: &str,
+    ca_cert: &str,
+    token: &str,
+) -> Result<ConnectionProbe, String> {
+    let base = validate_api_base(url)?;
+    let ca_cert = ca_cert.trim();
+    let tls = if ca_cert.is_empty() {
+        TlsConfig::default()
+    } else {
+        TlsConfig::from_ca_file(ca_cert)?
+    };
+    probe_connection(&base, token, &tls)
 }
 
 /// TLS trust configuration for control-plane requests.
@@ -14928,6 +15313,40 @@ mod update_signature_tests {
 mod update_freshness_tests {
     use super::*;
     use ring::signature::{Ed25519KeyPair, KeyPair};
+    use std::io::Write;
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| item.to_string()).collect()
+    }
+
+    fn temp_test_dir(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "sql-audit-desktop-{name}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn test_ca() -> (rcgen::Certificate, rcgen::KeyPair) {
+        let mut dn = rcgen::DistinguishedName::new();
+        dn.push(rcgen::DnType::CommonName, "SQL Audit Test CA");
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.distinguished_name = dn;
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params.key_usages = vec![
+            rcgen::KeyUsagePurpose::DigitalSignature,
+            rcgen::KeyUsagePurpose::KeyCertSign,
+            rcgen::KeyUsagePurpose::CrlSign,
+        ];
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        (cert, key)
+    }
 
     fn test_key(seed: [u8; 32]) -> (Ed25519KeyPair, [u8; 32]) {
         let pair = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
@@ -15121,5 +15540,532 @@ mod update_freshness_tests {
         let mut valid = signed_descriptor(&pair, "test-key", "0.1.7", body);
         valid.expires = "2099-01-01T00:00:00Z".into();
         assert!(verify_installer_download(body, Some(&valid), trust).is_ok());
+    }
+
+    fn env_lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let pairs: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+        }
+    }
+
+    #[test]
+    fn server_config_parse_and_write_round_trip() {
+        let parsed = parse_server_config(
+            "# server\n\nurl = https://cp.example:8443/\nunknown=1\nca_cert = /etc/ca.pem\nurl=https://other.example/  \n",
+        );
+        assert_eq!(
+            parsed,
+            ServerConfig {
+                url: Some("https://other.example".into()),
+                ca_cert: Some("/etc/ca.pem".into()),
+            }
+        );
+        let cleared = parse_server_config("url=https://cp.example\nurl=\nca_cert=/a.pem\nca_cert=  \n");
+        assert_eq!(cleared, ServerConfig::default());
+
+        let config = ServerConfig {
+            url: Some("https://cp.example:8443".into()),
+            ca_cert: Some("server-ca.pem".into()),
+        };
+        let text = server_config_contents(&config);
+        assert_eq!(
+            text,
+            "url=https://cp.example:8443\nca_cert=server-ca.pem\n"
+        );
+        assert_eq!(parse_server_config(&text), config);
+        assert_eq!(server_config_contents(&ServerConfig::default()), "");
+        assert_eq!(
+            parse_server_config(&server_config_contents(&ServerConfig::default())),
+            ServerConfig::default()
+        );
+    }
+
+    #[test]
+    fn server_config_paths_follow_platform_conventions() {
+        let windows = env_lookup(&[("APPDATA", "C:\\Users\\ana\\AppData\\Roaming")]);
+        assert_eq!(
+            server_config_path_for(ApiBaseConfigPlatform::Windows, &windows),
+            Some(
+                PathBuf::from("C:\\Users\\ana\\AppData\\Roaming")
+                    .join("SQL Audit Platform")
+                    .join("server.conf")
+            )
+        );
+        assert_eq!(
+            server_config_path_for(ApiBaseConfigPlatform::Windows, env_lookup(&[])),
+            None
+        );
+        let xdg = env_lookup(&[
+            ("XDG_CONFIG_HOME", "/xdg"),
+            ("HOME", "/home/ana"),
+        ]);
+        assert_eq!(
+            server_config_path_for(ApiBaseConfigPlatform::Unix, &xdg),
+            Some(PathBuf::from("/xdg").join("sql-audit").join("server.conf"))
+        );
+        let home = env_lookup(&[("HOME", "/home/ana")]);
+        assert_eq!(
+            server_config_path_for(ApiBaseConfigPlatform::Unix, &home),
+            Some(
+                PathBuf::from("/home/ana")
+                    .join(".config")
+                    .join("sql-audit")
+                    .join("server.conf")
+            )
+        );
+        assert_eq!(
+            server_config_path_for(ApiBaseConfigPlatform::Unix, env_lookup(&[])),
+            None
+        );
+    }
+
+    #[test]
+    fn server_url_validation_normalizes_and_rejects_remote_plaintext() {
+        assert_eq!(
+            validate_api_base("  https://cp.example:8443/  ").unwrap(),
+            "https://cp.example:8443"
+        );
+        for loopback in [
+            "http://127.0.0.1:8080/",
+            "http://localhost:9000",
+            "http://[::1]:8080",
+        ] {
+            assert!(validate_api_base(loopback).is_ok(), "{loopback}");
+        }
+        assert!(base_is_loopback("http://127.0.0.1:8080"));
+        assert!(base_is_loopback("https://localhost:8443"));
+        assert!(base_is_loopback("https://[::1]:8443"));
+        assert!(!base_is_loopback("https://cp.example:8443"));
+        assert!(!base_is_loopback("not a url"));
+
+        let error = validate_api_base("http://192.0.2.10:8080/").unwrap_err();
+        assert!(error.contains("192.0.2.10"), "{error}");
+        assert!(error.contains("https://"), "{error}");
+        assert!(!error.is_empty());
+        for invalid in ["", "   ", "ftp://cp.example", "cp.example:8443", "http://"] {
+            assert!(validate_api_base(invalid).is_err(), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn api_base_resolution_prefers_saved_config_between_env_and_installer() {
+        let saved = ServerConfig {
+            url: Some("https://saved.example:8443/".into()),
+            ca_cert: None,
+        };
+        let resolved = resolve_api_base_with_sources(
+            strings(&["sql-audit-desktop"]),
+            None,
+            Some(&saved),
+            Some("http://127.0.0.1:9999"),
+        );
+        assert_eq!(resolved.value, "https://saved.example:8443");
+        assert_eq!(resolved.source, ApiBaseSource::ServerConfig);
+
+        let resolved = resolve_api_base_with_sources(
+            strings(&["sql-audit-desktop"]),
+            Some("https://env.example:8443/".into()),
+            Some(&saved),
+            Some("http://127.0.0.1:9999"),
+        );
+        assert_eq!(resolved.value, "https://env.example:8443");
+        assert_eq!(resolved.source, ApiBaseSource::Env);
+
+        let resolved = resolve_api_base_with_sources(
+            strings(&["sql-audit-desktop", "--api", "https://flag.example:9443/"]),
+            Some("https://env.example:8443".into()),
+            Some(&saved),
+            Some("http://127.0.0.1:9999"),
+        );
+        assert_eq!(resolved.value, "https://flag.example:9443");
+        assert_eq!(resolved.source, ApiBaseSource::Flag);
+
+        let invalid_saved = ServerConfig {
+            url: Some("http://192.0.2.10:8080".into()),
+            ca_cert: None,
+        };
+        let resolved = resolve_api_base_with_sources(
+            strings(&["sql-audit-desktop"]),
+            None,
+            Some(&invalid_saved),
+            Some("https://installer.example:8443/"),
+        );
+        assert_eq!(resolved.value, "https://installer.example:8443");
+        assert_eq!(resolved.source, ApiBaseSource::Installer);
+
+        let resolved = resolve_api_base_with_sources(
+            strings(&["sql-audit-desktop"]),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(resolved.value, DEFAULT_API_BASE);
+        assert_eq!(resolved.source, ApiBaseSource::Default);
+    }
+
+    #[test]
+    fn ca_resolution_prefers_explicit_then_saved_relative_to_config_dir() {
+        let saved = ServerConfig {
+            url: None,
+            ca_cert: Some("server-ca.pem".into()),
+        };
+        let dir = temp_test_dir("saved-ca");
+        let config_path = dir.join("server.conf");
+        let expected = dir.join("server-ca.pem");
+        assert_eq!(
+            resolve_ca_cert_with_config(
+                &strings(&["sql-audit-desktop"]),
+                None,
+                Some(&saved),
+                Some(&config_path)
+            ),
+            Some(expected.display().to_string())
+        );
+        let absolute_path = dir.join("absolute-ca.pem");
+        let absolute = ServerConfig {
+            url: None,
+            ca_cert: Some(absolute_path.display().to_string()),
+        };
+        assert_eq!(
+            resolve_ca_cert_with_config(
+                &strings(&["sql-audit-desktop"]),
+                None,
+                Some(&absolute),
+                Some(&config_path)
+            ),
+            Some(absolute_path.display().to_string())
+        );
+        assert_eq!(
+            resolve_ca_cert_with_config(
+                &strings(&["sql-audit-desktop", "--ca-cert", "/flag.pem"]),
+                Some("/env.pem".into()),
+                Some(&absolute),
+                Some(&config_path)
+            ),
+            Some("/flag.pem".to_string())
+        );
+        assert_eq!(
+            resolve_ca_cert_with_config(
+                &strings(&["sql-audit-desktop"]),
+                Some(" /env.pem ".into()),
+                Some(&absolute),
+                Some(&config_path)
+            ),
+            Some("/env.pem".to_string())
+        );
+        assert_eq!(
+            resolve_ca_cert_with_config(
+                &strings(&["sql-audit-desktop"]),
+                None,
+                None,
+                Some(&config_path)
+            ),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn server_settings_save_imports_ca_and_removes_it_when_cleared() {
+        let dir = temp_test_dir("server-save");
+        let source_dir = temp_test_dir("server-save-source");
+        let config_path = dir.join("server.conf");
+        let imported = dir.join("server-ca.pem");
+        let (ca_cert, _) = test_ca();
+        let pem = ca_cert.pem();
+        let source_ca = source_dir.join("custom-ca.pem");
+        std::fs::write(&source_ca, &pem).unwrap();
+
+        let saved = save_server_settings(
+            &config_path,
+            "  https://cp.example:8443/ ",
+            source_ca.to_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            saved,
+            ServerConfig {
+                url: Some("https://cp.example:8443".into()),
+                ca_cert: Some("server-ca.pem".into()),
+            }
+        );
+        assert_eq!(
+            std::fs::read_to_string(&config_path).unwrap(),
+            "url=https://cp.example:8443\nca_cert=server-ca.pem\n"
+        );
+        assert_eq!(std::fs::read(&imported).unwrap(), pem.as_bytes());
+        let entries: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            entries.iter().all(|name| !name.ends_with(".tmp")),
+            "{entries:?}"
+        );
+
+        // Invalid URL or CA keep the existing config and imported CA untouched.
+        let previous_config = std::fs::read_to_string(&config_path).unwrap();
+        let previous_ca = std::fs::read(&imported).unwrap();
+        assert!(save_server_settings(&config_path, "http://192.0.2.10:8080", source_ca.to_str().unwrap()).is_err());
+        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), previous_config);
+        assert_eq!(std::fs::read(&imported).unwrap(), previous_ca);
+        let junk = source_dir.join("junk.pem");
+        std::fs::write(&junk, "not a certificate\n").unwrap();
+        assert!(save_server_settings(&config_path, "https://cp.example:9443", junk.to_str().unwrap()).is_err());
+        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), previous_config);
+        assert_eq!(std::fs::read(&imported).unwrap(), previous_ca);
+
+        // Clearing the CA removes the key and the imported file.
+        let saved = save_server_settings(&config_path, "https://cp.example:8443", "  ").unwrap();
+        assert_eq!(
+            saved,
+            ServerConfig {
+                url: Some("https://cp.example:8443".into()),
+                ca_cert: None,
+            }
+        );
+        assert_eq!(
+            std::fs::read_to_string(&config_path).unwrap(),
+            "url=https://cp.example:8443\n"
+        );
+        assert!(!imported.exists());
+
+        // A rejected first save leaves no config or CA behind.
+        let fresh_dir = temp_test_dir("server-save-fresh");
+        let fresh_config = fresh_dir.join("server.conf");
+        assert!(save_server_settings(&fresh_config, "", "").is_err());
+        assert!(!fresh_config.exists());
+        assert!(!fresh_dir.join("server-ca.pem").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&source_dir);
+        let _ = std::fs::remove_dir_all(&fresh_dir);
+    }
+
+    fn token_with_platform_base(
+        args: &[&str],
+        platform: TokenPlatform,
+        env: &[(&str, &str)],
+        files: &[(&str, &str)],
+        base: &str,
+    ) -> Option<String> {
+        let mut argv = vec!["sql-audit-desktop"];
+        argv.extend_from_slice(args);
+        let env_lookup = |name: &str| {
+            env.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        };
+        resolve_token_for_base(
+            &strings(&argv),
+            &env_lookup,
+            platform,
+            |path| {
+                files
+                    .iter()
+                    .find(|(p, _)| *p == path)
+                    .map(|(_, c)| c.to_string())
+            },
+            base,
+        )
+    }
+
+    #[test]
+    fn local_admin_token_is_only_read_for_loopback_resolved_base() {
+        let appdata = "C:\\Users\\u\\AppData\\Roaming";
+        let appdata_token = "C:\\Users\\u\\AppData\\Roaming\\SQL Audit Platform\\admin.token";
+        let env = [("APPDATA", appdata)];
+        let files = [(appdata_token, "local-admin")];
+
+        // Remote base: local admin.token search paths are never read.
+        assert_eq!(
+            token_with_platform_base(
+                &[],
+                TokenPlatform::Windows,
+                &env,
+                &files,
+                "https://cp.example:8443"
+            ),
+            None
+        );
+        // Explicit sources still work for a remote base.
+        assert_eq!(
+            token_with_platform_base(
+                &["--token-file", "remote.tok"],
+                TokenPlatform::Windows,
+                &env,
+                &[("remote.tok", " remote-token\n"), (appdata_token, "local")],
+                "https://cp.example:8443"
+            )
+            .as_deref(),
+            Some("remote-token")
+        );
+        assert_eq!(
+            token_with_platform_base(
+                &[],
+                TokenPlatform::Windows,
+                &[("SQLAUDIT_TOKEN_FILE", "remote.tok"), ("APPDATA", appdata)],
+                &[("remote.tok", "env-file-token")],
+                "https://cp.example:8443"
+            )
+            .as_deref(),
+            Some("env-file-token")
+        );
+        assert_eq!(
+            token_with_platform_base(
+                &["--token", "explicit"],
+                TokenPlatform::Windows,
+                &env,
+                &files,
+                "https://cp.example:8443"
+            )
+            .as_deref(),
+            Some("explicit")
+        );
+        // Loopback base: local paths are read as before.
+        assert_eq!(
+            token_with_platform_base(
+                &[],
+                TokenPlatform::Windows,
+                &env,
+                &files,
+                "https://127.0.0.1:8080"
+            )
+            .as_deref(),
+            Some("local-admin")
+        );
+        assert_eq!(
+            token_with_platform_base(
+                &[],
+                TokenPlatform::Other,
+                &[],
+                &[(DEFAULT_TOKEN_FILE, "default-admin")],
+                "https://localhost:8080"
+            )
+            .as_deref(),
+            Some("default-admin")
+        );
+    }
+
+    fn serve_https_response_once(
+        cert: CertificateDer<'static>,
+        key: Vec<u8>,
+        status: u16,
+        body: &'static str,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        let config = rustls::ServerConfig::builder_with_provider(ring_crypto_provider().into())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(
+                    rustls::pki_types::PrivatePkcs8KeyDer::from(key),
+                ),
+            )
+            .unwrap();
+        let config = Arc::new(config);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+            let Ok(conn) = rustls::ServerConnection::new(config) else {
+                return;
+            };
+            let mut tls = rustls::StreamOwned::new(conn, stream);
+            let mut buf = [0u8; 4096];
+            if tls.read(&mut buf).unwrap_or(0) == 0 {
+                return;
+            }
+            let reason = if status == 200 { "OK" } else { "ERROR" };
+            let response = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = tls.write_all(response.as_bytes());
+            let _ = tls.flush();
+        });
+        (format!("https://127.0.0.1:{port}"), handle)
+    }
+
+    fn test_server_material() -> (CertificateDer<'static>, Vec<u8>, (rcgen::Certificate, rcgen::KeyPair)) {
+        let (ca_cert, ca_key) = test_ca();
+        let mut server_dn = rcgen::DistinguishedName::new();
+        server_dn.push(rcgen::DnType::CommonName, "localhost");
+        let mut server_params =
+            rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        server_params.distinguished_name = server_dn;
+        server_params
+            .subject_alt_names
+            .push(rcgen::SanType::IpAddress("127.0.0.1".parse().unwrap()));
+        server_params.key_usages = vec![
+            rcgen::KeyUsagePurpose::DigitalSignature,
+            rcgen::KeyUsagePurpose::KeyEncipherment,
+        ];
+        server_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+        let server_key = rcgen::KeyPair::generate().unwrap();
+        let server_cert = server_params
+            .signed_by(&server_key, &ca_cert, &ca_key)
+            .unwrap();
+        (
+            server_cert.into(),
+            server_key.serialize_der(),
+            (ca_cert, ca_key),
+        )
+    }
+
+    #[test]
+    fn probe_connection_accepts_ok_and_unauthorized_and_reports_tls_failure() {
+        let (cert, key, (ca_cert, _)) = test_server_material();
+        let dir = temp_test_dir("probe");
+        let ca_path = dir.join("ca.pem");
+        std::fs::write(&ca_path, ca_cert.pem()).unwrap();
+        let tls = TlsConfig::from_ca_file(ca_path.to_str().unwrap()).unwrap();
+
+        let (base, server) = serve_https_response_once(
+            cert.clone(),
+            key.clone(),
+            200,
+            "{\"event_count\":0,\"version\":\"0.1.73\"}",
+        );
+        let probe = probe_connection(&base, "", &tls).unwrap();
+        assert_eq!(probe.status, 200);
+        assert_eq!(probe.version.as_deref(), Some("0.1.73"));
+        server.join().unwrap();
+
+        let (base, server) = serve_https_response_once(
+            cert.clone(),
+            key.clone(),
+            401,
+            "{\"error\":\"unauthorized\"}",
+        );
+        let probe = probe_connection(&base, "", &tls).unwrap();
+        assert_eq!(probe.status, 401);
+        assert_eq!(probe.version, None);
+        server.join().unwrap();
+
+        let (base, server) = serve_https_response_once(cert, key, 200, "{\"event_count\":0}");
+        let error = probe_connection(&base, "", &TlsConfig::default()).unwrap_err();
+        assert!(!error.contains("token"), "{error}");
+        server.join().unwrap();
+
+        let error = probe_connection("http://192.0.2.10:8080", "", &tls).unwrap_err();
+        assert!(error.contains("192.0.2.10"), "{error}");
+        assert!(error.contains("https://"), "{error}");
+        let error = probe_server_settings("https://cp.example:8443", "/missing/ca.pem", "")
+            .unwrap_err();
+        assert!(!error.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

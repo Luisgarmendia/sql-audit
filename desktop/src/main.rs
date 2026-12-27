@@ -28,7 +28,21 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     theme::set(theme::initial_theme(&args));
     i18n::init(&args);
-    let api_base = api::resolve_api_base(args.clone(), std::env::var("SQLAUDIT_API").ok());
+    let server_config_path = api::server_config_path_from_env();
+    let server_config = server_config_path
+        .as_deref()
+        .and_then(api::read_server_config);
+    let installer_config = api::api_base_config_path_from_env()
+        .as_deref()
+        .and_then(api::read_api_base_config);
+    let resolved_api = api::resolve_api_base_with_sources(
+        args.clone(),
+        std::env::var("SQLAUDIT_API").ok(),
+        server_config.as_ref(),
+        installer_config.as_deref(),
+    );
+    let api_base = resolved_api.value;
+    let api_source = resolved_api.source;
     let user = logging::current_user();
     let data = logging::data_dir().display().to_string();
     let api = logging::redact(&api_base);
@@ -45,8 +59,9 @@ fn main() {
         eprintln!("{notice}");
         logging::warn(notice);
     }
-    let token = api::resolve_token(
+    let token = api::resolve_token_for_connection(
         &args,
+        &api_base,
         |name| std::env::var(name).ok(),
         |path| std::fs::read_to_string(path).ok(),
     );
@@ -60,14 +75,19 @@ fn main() {
         eprintln!("{error}");
         error
     });
-    let ca_cert = api::resolve_ca_cert(&args, std::env::var("SQLAUDIT_CA_CERT").ok());
-    let (tls, startup_error) = match ca_cert {
-        Some(path) => match api::TlsConfig::from_ca_file(&path) {
+    let ca_cert = api::resolve_ca_cert_with_config(
+        &args,
+        std::env::var("SQLAUDIT_CA_CERT").ok(),
+        server_config.as_ref(),
+        server_config_path.as_deref(),
+    );
+    let (tls, startup_error) = match ca_cert.as_deref() {
+        Some(path) => match api::TlsConfig::from_ca_file(path) {
             Ok(tls) => (tls, None),
             Err(error) => {
                 logging::error(i18n::t_fmt(
                     "main.ca_load_failed",
-                    &[("path", &path), ("error", &error)],
+                    &[("path", path), ("error", &error)],
                 ));
                 (api::TlsConfig::default(), Some(error))
             }
@@ -90,6 +110,7 @@ fn main() {
             let token = token.clone();
             let tls = tls.clone();
             let startup_error = startup_error.clone();
+            let ca_cert = ca_cert.clone();
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -104,7 +125,19 @@ fn main() {
                     let token = token.clone();
                     let tls = tls.clone();
                     let startup_error = startup_error.clone();
-                    cx.new(|cx| ControlPlane::new(window, cx, api_base, token, tls, startup_error))
+                    let ca_cert = ca_cert.clone();
+                    cx.new(move |cx| {
+                        ControlPlane::new(
+                            window,
+                            cx,
+                            api_base,
+                            api_source,
+                            ca_cert,
+                            token,
+                            tls,
+                            startup_error,
+                        )
+                    })
                 },
             )
             .detach_and_log_err(cx);

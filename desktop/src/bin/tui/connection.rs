@@ -46,6 +46,7 @@ pub struct ConnectionForm {
     pub focus: usize,
     pub save: bool,
     pub status: Option<ProbeStatus>,
+    ca_cert: Option<String>,
     lang: Option<Lang>,
 }
 
@@ -75,6 +76,7 @@ impl ConnectionForm {
             focus: 0,
             save: profile.is_none(),
             status: None,
+            ca_cert: profile.and_then(|profile| profile.ca_cert.clone()),
             lang: profile.and_then(|profile| profile.lang),
         }
     }
@@ -91,6 +93,7 @@ impl ConnectionForm {
 
     pub fn profile(&self) -> ConnectionProfile {
         let mut profile = ConnectionProfile::new(&self.url, &self.token);
+        profile.ca_cert = self.ca_cert.clone();
         profile.lang = self.lang;
         profile
     }

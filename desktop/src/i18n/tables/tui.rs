@@ -28,6 +28,7 @@ USO:
 CONEXION:
   --url <URL>          URL del plano de control (p. ej. https://cp:8443)
   --token-file <RUTA>  fichero con el token de administrador
+  --ca-cert <RUTA>     certificado CA adicional en PEM
   --insecure           acepta un certificado TLS no valido (solo pruebas)
   --view <VISTA>       pantalla inicial: panel, audit, alarms o agents
   --incident <ID>      abre el audit log en esa incidencia
@@ -42,10 +43,12 @@ AUTOMATIZACION (sin terminal interactiva):
 ENTORNO:
   SQLAUDIT_URL         igual que --url
   SQLAUDIT_TOKEN_FILE  igual que --token-file
+  SQLAUDIT_CA_CERT     igual que --ca-cert
   SQLAUDIT_LANG        igual que --lang
 
 PERFIL:
   ~/.config/sql-audit/tui.conf  (Windows: %APPDATA%\SQL Audit Platform\tui.conf)
+  Claves: url=, token=, ca=, lang=
   Los flags mandan sobre el entorno, y el entorno sobre el perfil.
 
 TECLAS:
@@ -459,6 +462,7 @@ USAGE:
 CONNECTION:
   --url <URL>          control plane URL (e.g. https://cp:8443)
   --token-file <PATH>  file with the administrator token
+  --ca-cert <PATH>     extra CA certificate in PEM format
   --insecure           accept an invalid TLS certificate (tests only)
   --view <VIEW>        initial screen: panel, audit, alarms or agents
   --incident <ID>      open the audit log on that incident
@@ -473,10 +477,12 @@ AUTOMATION (no interactive terminal):
 ENVIRONMENT:
   SQLAUDIT_URL         same as --url
   SQLAUDIT_TOKEN_FILE  same as --token-file
+  SQLAUDIT_CA_CERT     same as --ca-cert
   SQLAUDIT_LANG        same as --lang
 
 PROFILE:
   ~/.config/sql-audit/tui.conf  (Windows: %APPDATA%\SQL Audit Platform\tui.conf)
+  Keys: url=, token=, ca=, lang=
   Flags override the environment, and the environment overrides the profile.
 
 KEYS:

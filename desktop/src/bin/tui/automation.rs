@@ -50,6 +50,7 @@ mod tests {
         for expected in [
             "--url",
             "--token-file",
+            "--ca-cert",
             "--insecure",
             "--view",
             "--incident",
@@ -60,6 +61,7 @@ mod tests {
             "--check-config",
             "SQLAUDIT_URL",
             "SQLAUDIT_TOKEN_FILE",
+            "SQLAUDIT_CA_CERT",
             "SQLAUDIT_LANG",
             "L idioma",
         ] {
@@ -80,6 +82,7 @@ mod tests {
         let settings = Settings {
             url: "http://cp:8080".into(),
             token: "super-secreto".into(),
+            ca_cert: None,
             insecure: false,
         };
         let text = config_lines(&settings);
@@ -90,6 +93,7 @@ mod tests {
         let empty = config_lines(&Settings {
             url: String::new(),
             token: String::new(),
+            ca_cert: None,
             insecure: false,
         });
         assert!(empty.contains("token=(sin token)"), "{empty}");

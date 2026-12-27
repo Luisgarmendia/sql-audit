@@ -14,6 +14,8 @@ pub struct Cli {
     /// Legacy `--token` value; still accepted, prints a deprecation notice.
     pub token: Option<String>,
     pub token_file: Option<String>,
+    /// Extra CA certificate bundle path (`--ca-cert`).
+    pub ca_cert: Option<String>,
     pub insecure: bool,
     /// `--view panel|audit|alarms|agents`
     pub view: Option<String>,
@@ -59,6 +61,10 @@ pub fn parse_args(args: &[String]) -> Result<Cli, String> {
             cli.token_file = Some(required_value(arg, iter.next().map(String::as_str))?);
         } else if let Some(value) = arg.strip_prefix("--token-file=") {
             cli.token_file = Some(required_value("--token-file", Some(value))?);
+        } else if arg == "--ca-cert" {
+            cli.ca_cert = Some(required_value(arg, iter.next().map(String::as_str))?);
+        } else if let Some(value) = arg.strip_prefix("--ca-cert=") {
+            cli.ca_cert = Some(required_value("--ca-cert", Some(value))?);
         } else if arg == "--view" {
             cli.view = Some(required_value(arg, iter.next().map(String::as_str))?);
         } else if let Some(value) = arg.strip_prefix("--view=") {
@@ -110,6 +116,7 @@ fn required_value(flag: &str, value: Option<&str>) -> Result<String, String> {
 pub struct ConnectionProfile {
     pub url: String,
     pub token: String,
+    pub ca_cert: Option<String>,
     pub lang: Option<Lang>,
 }
 
@@ -129,6 +136,7 @@ impl ConnectionProfile {
         Self {
             url: normalize_url(&url.into()),
             token: token.into().trim().to_string(),
+            ca_cert: None,
             lang: None,
         }
     }
@@ -166,6 +174,7 @@ pub fn masked_token(token: &str) -> &'static str {
 pub fn parse_profile(text: &str) -> ConnectionProfile {
     let mut url = String::new();
     let mut token = String::new();
+    let mut ca_cert = None;
     let mut lang = None;
     for line in text.lines() {
         let line = line.trim();
@@ -178,16 +187,27 @@ pub fn parse_profile(text: &str) -> ConnectionProfile {
         match key.trim() {
             "url" => url = normalize_url(value),
             "token" => token = value.trim().to_string(),
+            "ca" => {
+                ca_cert = Some(value.trim().to_string()).filter(|ca| !ca.is_empty());
+            }
             "lang" => lang = Lang::parse(value),
             _ => {}
         }
     }
-    ConnectionProfile { url, token, lang }
+    ConnectionProfile {
+        url,
+        token,
+        ca_cert,
+        lang,
+    }
 }
 
 /// Contents written to the profile file. Callers never print this.
 pub fn profile_contents(profile: &ConnectionProfile) -> String {
     let mut contents = format!("url={}\ntoken={}\n", profile.url, profile.token);
+    if let Some(ca_cert) = profile.ca_cert.as_deref().map(str::trim).filter(|ca| !ca.is_empty()) {
+        contents.push_str(&format!("ca={ca_cert}\n"));
+    }
     if let Some(lang) = profile.lang {
         contents.push_str(&format!("lang={}\n", lang.as_str()));
     }
@@ -333,6 +353,7 @@ pub fn read_token_file(path: &Path) -> Result<String, String> {
 pub struct Settings {
     pub url: String,
     pub token: String,
+    pub ca_cert: Option<String>,
     pub insecure: bool,
 }
 
@@ -348,7 +369,7 @@ impl std::fmt::Debug for Settings {
 }
 
 /// Flags beat environment, environment beats the saved profile, then the
-/// installer-written API base.
+/// installer-written API base and finally the desktop `server.conf`.
 pub fn resolve_settings(
     cli: &Cli,
     env_url: Option<String>,
@@ -359,17 +380,25 @@ pub fn resolve_settings(
     let installer_url = api::api_base_config_path_from_env()
         .as_deref()
         .and_then(api::read_api_base_config);
-    resolve_settings_with_installer(
+    let server_config_path = api::server_config_path_from_env();
+    let server_config = server_config_path
+        .as_deref()
+        .and_then(api::read_server_config);
+    resolve_settings_with_config(
         cli,
         env_url,
         env_token_file,
+        std::env::var("SQLAUDIT_CA_CERT").ok(),
         profile,
         installer_url.as_deref(),
+        server_config.as_ref(),
+        server_config_path.as_deref(),
         read_token,
     )
 }
 
 /// Resolution with the installer config URL injected for deterministic tests.
+#[allow(dead_code)]
 pub fn resolve_settings_with_installer(
     cli: &Cli,
     env_url: Option<String>,
@@ -378,15 +407,46 @@ pub fn resolve_settings_with_installer(
     installer_url: Option<&str>,
     read_token: impl Fn(&str) -> Result<String, String>,
 ) -> Result<Settings, String> {
+    resolve_settings_with_config(
+        cli,
+        env_url,
+        env_token_file,
+        None,
+        profile,
+        installer_url,
+        None,
+        None,
+        read_token,
+    )
+}
+
+/// Resolution with installer URL, desktop `server.conf` and CA sources
+/// injected so precedence is deterministic.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_settings_with_config(
+    cli: &Cli,
+    env_url: Option<String>,
+    env_token_file: Option<String>,
+    env_ca: Option<String>,
+    profile: Option<&ConnectionProfile>,
+    installer_url: Option<&str>,
+    server_config: Option<&api::ServerConfig>,
+    server_config_path: Option<&Path>,
+    read_token: impl Fn(&str) -> Result<String, String>,
+) -> Result<Settings, String> {
     let non_blank = |value: Option<String>| {
         value
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
     };
+    let saved_url = server_config
+        .and_then(|config| config.url.clone())
+        .and_then(|url| api::validate_api_base(&url).ok());
     let url = non_blank(cli.url.clone())
         .or_else(|| non_blank(env_url))
         .or_else(|| non_blank(profile.map(|profile| profile.url.clone())))
         .or_else(|| non_blank(installer_url.map(str::to_string)))
+        .or_else(|| saved_url)
         .map(|url| normalize_url(&url))
         .unwrap_or_default();
     let token = match cli.token.clone().filter(|token| !token.trim().is_empty()) {
@@ -401,9 +461,20 @@ pub fn resolve_settings_with_installer(
             }
         }
     };
+    let ca_cert = non_blank(cli.ca_cert.clone())
+        .or_else(|| non_blank(env_ca))
+        .or_else(|| profile.and_then(|profile| non_blank(profile.ca_cert.clone())))
+        .or_else(|| match server_config {
+            Some(saved) => match server_config_path {
+                Some(path) => api::saved_ca_cert_path(saved, path),
+                None => saved.ca_cert.clone().filter(|ca| !ca.trim().is_empty()),
+            },
+            None => None,
+        });
     let settings = Settings {
         url,
         token,
+        ca_cert,
         insecure: cli.insecure,
     };
     api::report_token_transport(&settings.url, &settings.token)?;
@@ -523,6 +594,7 @@ mod tests {
         let settings = Settings {
             url: "http://cp:8080".into(),
             token: "super-secreto".into(),
+            ca_cert: None,
             insecure: false,
         };
         let debug = format!("{settings:?}");
@@ -567,6 +639,7 @@ mod tests {
             Settings {
                 url: "https://flag:9000".into(),
                 token: "token-de-/run/token".into(),
+                ca_cert: None,
                 insecure: true,
             }
         );
@@ -902,5 +975,111 @@ mod tests {
         fs::write(&path, "  \n").unwrap();
         assert!(read_token_file(&path).is_err());
         fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn parses_ca_cert_flag_and_profile_ca_round_trip() {
+        let cli = parse_args(&args(&["--ca-cert", " /tmp/ca.pem "])).unwrap();
+        assert_eq!(cli.ca_cert.as_deref(), Some("/tmp/ca.pem"));
+        let cli = parse_args(&args(&["--ca-cert=/tmp/other.pem"])).unwrap();
+        assert_eq!(cli.ca_cert.as_deref(), Some("/tmp/other.pem"));
+        assert!(parse_args(&args(&["--ca-cert"])).is_err());
+
+        let profile = parse_profile("url=https://cp:8443\ntoken=t\nca=/etc/ca.pem\n");
+        assert_eq!(profile.ca_cert.as_deref(), Some("/etc/ca.pem"));
+        let contents = profile_contents(&profile);
+        assert!(contents.contains("ca=/etc/ca.pem\n"), "{contents}");
+        assert_eq!(parse_profile(&contents).ca_cert.as_deref(), Some("/etc/ca.pem"));
+        let cleared = parse_profile("ca=/etc/ca.pem\nca=\n");
+        assert_eq!(cleared.ca_cert, None);
+    }
+
+    #[test]
+    fn ca_precedence_is_flag_env_profile_then_server_config_and_url_falls_back() {
+        let profile = ConnectionProfile {
+            ca_cert: Some("/profile/ca.pem".into()),
+            ..ConnectionProfile::new("https://profile:8443", "tok")
+        };
+        let server_config = api::ServerConfig {
+            url: Some("https://saved.example:8443/".into()),
+            ca_cert: Some("server-ca.pem".into()),
+        };
+        let config_path = Path::new("/cfg/sql-audit/server.conf");
+        let resolve = |cli: Cli,
+                       env_url: Option<&str>,
+                       env_ca: Option<&str>,
+                       profile: Option<&ConnectionProfile>|
+         -> Settings {
+            resolve_settings_with_config(
+                &cli,
+                env_url.map(str::to_string),
+                None,
+                env_ca.map(str::to_string),
+                profile,
+                None,
+                Some(&server_config),
+                Some(config_path),
+                |_| unreachable!(),
+            )
+            .unwrap()
+        };
+        let flag = resolve(
+            Cli {
+                ca_cert: Some("/flag/ca.pem".into()),
+                ..Cli::default()
+            },
+            None,
+            Some("/env/ca.pem"),
+            Some(&profile),
+        );
+        assert_eq!(flag.ca_cert.as_deref(), Some("/flag/ca.pem"));
+
+        let env = resolve(
+            Cli::default(),
+            None,
+            Some("/env/ca.pem"),
+            Some(&profile),
+        );
+        assert_eq!(env.ca_cert.as_deref(), Some("/env/ca.pem"));
+
+        let from_profile = resolve(Cli::default(), None, None, Some(&profile));
+        assert_eq!(from_profile.ca_cert.as_deref(), Some("/profile/ca.pem"));
+
+        let from_server = resolve(Cli::default(), None, None, None);
+        let expected_ca = Path::new("/cfg/sql-audit")
+            .join("server-ca.pem")
+            .display()
+            .to_string();
+        assert_eq!(from_server.ca_cert.as_deref(), Some(expected_ca.as_str()));
+        assert_eq!(from_server.url, "https://saved.example:8443");
+
+        // Installer URL still wins over the saved server.conf fallback.
+        let settings = resolve_settings_with_config(
+            &Cli::default(),
+            None,
+            None,
+            None,
+            None,
+            Some("https://installer.example:8443"),
+            Some(&server_config),
+            Some(config_path),
+            |_| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(settings.url, "https://installer.example:8443");
+        // But profile URL wins over both.
+        let settings = resolve_settings_with_config(
+            &Cli::default(),
+            None,
+            None,
+            None,
+            Some(&profile),
+            Some("https://installer.example:8443"),
+            Some(&server_config),
+            Some(config_path),
+            |_| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(settings.url, "https://profile:8443");
     }
 }

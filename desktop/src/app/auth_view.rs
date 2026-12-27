@@ -329,8 +329,9 @@ impl ControlPlane {
             return;
         }
         let args: Vec<String> = std::env::args().collect();
-        let token = api::resolve_token(
+        let token = api::resolve_token_for_connection(
             &args,
+            &self.api_base,
             |name| std::env::var(name).ok(),
             |path| std::fs::read_to_string(path).ok(),
         );
@@ -347,7 +348,7 @@ impl ControlPlane {
                 self.refresh_update(cx);
             }
             None => {
-                let paths = api::token_search_paths().join(", ");
+                let paths = api::token_search_paths_for_base(&self.api_base).join(", ");
                 self.login.set_error(i18n::t_fmt(
                     "auth_view.token_not_found_paths",
                     &[("message", auth::token_not_found()), ("paths", &paths)],
