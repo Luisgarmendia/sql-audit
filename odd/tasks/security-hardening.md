@@ -105,6 +105,8 @@ Closure evidence (parent, 2026-12-26): full suites run from a clean tree after t
 Not verified in this run: elevated end-to-end `install --config` on Windows; a real GitHub Actions release with the production signing key; Unix-only permission (0700/0600) and symlink O_NOFOLLOW test branches (host is Windows); a browser-level CSP render check; a live controld run against a signed latest.json.
 Next step: push and pull-request are the user's decision; T5d (signed `expires` plus optional next_key for key rotation) awaits the user's approval.
 
+Publication (parent, 2026-12-27): branch pushed and PR #29 opened (https://github.com/Luisgarmendia/sql-audit/pull/29). First CI run failed agent on Linux clippy unused_mut in the safefs test (f894b5d fixes it by building the rejected-path array immutably with the Windows element behind cfg(windows)); second run: agent pass, control-plane pass, GitGuardian skipped (label gating). Merge remains the user's decision.
+
 ## Log
 - L1 (user, verbatim): "Quiero que tratemos de analizar todo mi repositorio buscando brechas de seguridad en todo el proceso y me las listes para ver como podemos arreglarlas dejame tambien los cve para verificarlos"
 - L2 (user, verbatim): "Ok listo todo y vamos resolviendo todo en esta versión"
