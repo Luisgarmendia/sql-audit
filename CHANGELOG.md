@@ -3,6 +3,67 @@
 Cambios que notan quienes usan el producto, versión por versión. Cada versión
 agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
+## [0.1.74] - 2026-12-27
+
+### Antes de actualizar
+
+- Haga una copia de seguridad antes de actualizar.
+- Actualice el servidor, el instalador y las consolas web y de escritorio juntos; la
+  actualización no requiere migración de la base de datos.
+- Las instalaciones existentes conservan el rol Completo y lo registran; para cambiar de
+  rol después, desinstale primero y vuelva a instalar con el rol deseado.
+- La instalación solo cliente requiere la URL del servidor por `https://` (o `http://`
+  solo en loopback) y ya no necesita el token local de administrador.
+- En despliegues remotos la consola de escritorio no envía el token local
+  `admin.token`; use inicio de sesión LDAP/AD con MFA o un token de API con alcance.
+- Para publicar el portal fuera de loopback, prepare la URL pública `https://`, el
+  certificado con su cadena y la clave privada en PEM, y la CA de confianza si usa una
+  CA privada. Los paquetes PKCS#12 (`.p12`/`.pfx`) deben exportarse a PEM.
+- Revise las reglas de firewall del portal y del servicio: el instalador agrega la
+  regla del portal cuando se ejecuta elevado y la dirección no es local.
+
+### Novedades
+
+- El instalador de Windows ofrece roles Completo (predeterminado), Servidor y Cliente,
+  tanto en el asistente como en modo desatendido (`/role=full|server|client`,
+  `/server`, `/client` o `ROLE=...`).
+- El rol Cliente instala solo la consola de escritorio y la consola de terminal, sin
+  servicio ni directorios de datos, y guarda la URL del servidor y la CA opcional para
+  conectarse a un servidor remoto.
+- El rol Servidor instala el servicio y la fábrica de agentes sin consolas de
+  escritorio/TUI ni atajos; el token de administrador permanece en el directorio de
+  datos.
+- El instalador configura el portal HTTPS: URL pública, dirección de enlace, nombres
+  de host permitidos, cadena de certificado y clave PEM (o certificado DER convertido a
+  PEM), CA de clientes opcional, regla de firewall y zona horaria inicial opcional.
+- La consola de escritorio permite editar la URL y la CA del servidor en Ajustes ›
+  Servidor, con Probar conexión, Guardar y un aviso con botón Reiniciar consola.
+- La consola de terminal (TUI) acepta `--ca-cert`, `SQLAUDIT_CA_CERT` y `ca=` en el
+  perfil, y usa la URL guardada del servidor si no hay otro origen.
+
+### Mejoras
+
+- El token local `admin.token` solo se lee cuando la dirección del API resuelta es
+  loopback; para hosts remotos hacen falta un token explícito o inicio de sesión
+  LDAP/AD.
+- Se rechaza `http://` sin cifrar hacia hosts remotos en la consola, la TUI y el
+  instalador, con un mensaje claro; `http://` solo se acepta en loopback.
+- La CA importada se copia a la carpeta de configuración del usuario como
+  `server-ca.pem`; al quitarla desde Ajustes › Servidor se elimina la copia.
+- La instalación, actualización y desinstalación se comportan según el rol: la
+  actualización conserva el rol registrado, un cambio de rol se rechaza con un error
+  claro y la desinstalación elimina solo los archivos del rol instalado.
+- Se documenta el procedimiento completo de despliegue remoto en la guía de
+  operaciones.
+
+### Correcciones
+
+- Los despliegues remotos ya no exigen repetir `--api` o `--ca-cert` en cada inicio ni
+  editar archivos de configuración a mano.
+- Se evita enviar el token local de administrador a servidores remotos.
+- El instalador deja el portal configurado con certificado, CA y firewall en lugar de
+  requerir pasos manuales después de instalar.
+
 ## [0.1.73] - 2026-12-27
 
 ### Antes de actualizar
