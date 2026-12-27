@@ -317,7 +317,9 @@ a:hover {
 }
 
 .search-trigger kbd,
-.shortcut-list kbd {
+.shortcut-list kbd,
+.check-list kbd {
+  display: inline-block;
   font-family: var(--mono);
   font-size: 11px;
   line-height: 1;
@@ -326,6 +328,7 @@ a:hover {
   border-radius: 4px;
   background: var(--bg);
   color: var(--muted);
+  white-space: nowrap;
 }
 
 .lang-switch {
@@ -831,18 +834,26 @@ p {
 }
 
 .check-list li {
-  grid-template-columns: 18px minmax(0, 1fr);
+  display: block;
+  position: relative;
+  padding-left: 28px;
 }
 
 .plain-list li {
   grid-template-columns: 6px minmax(0, 1fr);
 }
 
-.check-list svg {
+.check-list li > svg {
+  position: absolute;
+  left: 0;
+  top: 3px;
   width: 18px;
   height: 18px;
-  margin-top: 3px;
   color: var(--ok);
+}
+
+.check-list code {
+  white-space: nowrap;
 }
 
 .plain-list li::before {
