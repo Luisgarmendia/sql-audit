@@ -3,6 +3,67 @@
 Cambios que notan quienes usan el producto, versión por versión. Cada versión
 agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
+## [0.1.76] - 2026-12-27
+
+### Antes de actualizar
+
+- Haga una copia de seguridad antes de actualizar.
+- Actualice el servidor y las consolas web y de escritorio juntos; la actualización no
+  requiere migración de la base de datos.
+- En instalaciones HTTPS directas, reinstalar o actualizar con el instalador copia el
+  certificado y la clave a rutas administradas en el directorio de datos (`portal-tls.crt`
+  y `portal-tls.key`); los archivos externos configurados previamente siguen funcionando y
+  se recargan al cambiar.
+- El modo con IIS no forma parte de esta versión (planificado); en ese caso el certificado
+  se renueva en IIS.
+- Al actualizar el certificado desde la consola web o de escritorio, la clave privada se
+  envía al servidor por la conexión HTTPS actual; no se muestra ni se guarda de nuevo en
+  la consola.
+
+### Novedades
+
+- El certificado TLS del portal se recarga sin reiniciar el servicio cuando cambian los
+  archivos configurados, por ejemplo tras renovaciones de win-acme, Let's Encrypt o
+  certbot, o al subir un certificado nuevo.
+- La consola web (Ajustes › General › Certificado TLS) y la consola de escritorio
+  (Ajustes › Servidor › Certificado del portal) muestran sujeto, emisor, nombres
+  alternativos, vencimiento, días restantes y huella SHA-256 del certificado activo.
+- Ambas consolas permiten cargar una cadena de certificados y su clave privada en PEM para
+  reemplazar el certificado del portal sin reinstalar ni reiniciar.
+- La API de administración expone `GET /api/settings/tls` y `PUT /api/settings/tls` para
+  consultar el certificado activo y actualizarlo.
+- El instalador guarda el certificado y la clave del portal en el directorio de datos
+  (`portal-tls.crt` y `portal-tls.key`) y configura el servicio para usarlos.
+- Los errores de validación indican con claridad si el certificado es inválido, la clave
+  no es válida, no coinciden, el certificado está vencido o aún no es válido, o no
+  coincide con el host.
+
+### Mejoras
+
+- El reemplazo de los archivos de certificado y clave es atómico y se revierte si falla la
+  escritura, de modo que un archivo incompleto o inválido nunca reemplaza al certificado
+  que está funcionando; se registra el error sin exponer la clave.
+- La clave privada se mantiene fuera de los registros y de las respuestas de la API; al
+  actualizar desde las consolas se limpia de la memoria y de los campos al completar el
+  envío.
+- Los mensajes de error están traducidos en español e inglés en la consola web y en la
+  consola de escritorio.
+- En solicitudes locales, la comprobación del nombre del host se omite al actualizar y la
+  API informa si el certificado coincide con el host solicitado para advertir desajustes.
+- El instalador restringe los permisos de la clave administrada y revierte la copia si
+  falla la escritura o la aplicación de permisos.
+- La API rechaza cargas mayores de 256 KiB y contenido que no sea JSON antes de procesar
+  el certificado.
+
+### Correcciones
+
+- Renovar el certificado de un portal HTTPS directo ya no exige reinstalar el servicio,
+  reiniciarlo ni copiar archivos a mano.
+- La consola muestra con anticipación los certificados vencidos o próximos a vencer, para
+  renovarlos antes de que los clientes rechacen la conexión.
+- Un certificado y una clave que no coinciden, o un certificado vencido o aún no válido,
+  se detectan al actualizarlo en lugar de dejar el portal inaccesible.
+
 ## [0.1.75] - 2026-12-27
 
 ### Antes de actualizar
