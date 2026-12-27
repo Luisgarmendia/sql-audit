@@ -3,6 +3,46 @@
 Cambios que notan quienes usan el producto, versión por versión. Cada versión
 agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
+## [0.1.73] - 2026-12-27
+
+### Antes de actualizar
+
+- Haga una copia de seguridad antes de actualizar.
+- Actualice el servidor y, aunque no es obligatorio, actualice también las consolas
+  web y de escritorio junto con él.
+- La actualización no requiere migración de la base de datos; la configuración
+  guardada de LDAP/AD y SMTP se conserva sin cambios y vuelve a ser utilizable.
+- La protección de webhooks, Slack, Teams y canales de notificación no cambia;
+  tampoco hay cambios en TLS.
+
+### Novedades
+
+- El directorio LDAP/AD y los servidores SMTP configurados por el administrador
+  pueden estar ahora en loopback o en redes privadas (RFC1918 o ULA de IPv6), por
+  ejemplo un controlador de dominio en `172.16.0.1` o un relé interno en `10.x`,
+  lo que cubre despliegues locales habituales.
+- Las direcciones link-local (incluidas las de metadatos como `169.254.169.254` y
+  `fe80::`), multicast y no especificadas siguen bloqueadas para LDAP/AD y SMTP.
+- Los webhooks, Slack, Teams y canales de notificación mantienen la protección
+  estricta que rechaza direcciones privadas, de loopback y link-local.
+
+### Mejoras
+
+- La política de destinos de servicios internos se aplica de forma uniforme en la
+  validación, el guardado, la prueba, el inicio de sesión, la conexión saliente y
+  la entrega de correo SMTP.
+- Las direcciones comodín `0.0.0.0` y `::` se rechazan antes de intentar la
+  conexión.
+- Las pruebas cubren tanto los destinos de servicios internos (LDAP/AD y SMTP)
+  como la protección estricta de webhooks y canales.
+
+### Correcciones
+
+- Se corrige la regresión de las versiones 0.1.70 a 0.1.72 que bloqueaba el inicio
+  de sesión con AD/LDAP interno y los relés SMTP internos con los errores 502
+  `directory unavailable` / `the directory server could not be reached`, aunque el
+  controlador de dominio o el relé fueran accesibles.
+
 ## [0.1.72] - 2026-12-27
 
 ### Antes de actualizar
