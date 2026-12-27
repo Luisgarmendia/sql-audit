@@ -1,4 +1,17 @@
 pub static ES: &[(&str, &str)] = &[
+    // api base
+    (
+        "platform_setup.core.api_base_written",
+        "[OK] API base {url} written to {path}",
+    ),
+    (
+        "platform_setup.core.cannot_write_api_base",
+        "cannot write API base file {path}: {error}",
+    ),
+    (
+        "platform_setup.core.removed_api_base",
+        "[OK] removed API base file {path}",
+    ),
     // args
     ("platform_setup.args.unrecognised", "<unrecognised>"),
     (
@@ -947,6 +960,19 @@ pub static ES: &[(&str, &str)] = &[
 ];
 
 pub static EN: &[(&str, &str)] = &[
+    // api base
+    (
+        "platform_setup.core.api_base_written",
+        "[OK] API base {url} written to {path}",
+    ),
+    (
+        "platform_setup.core.cannot_write_api_base",
+        "cannot write API base file {path}: {error}",
+    ),
+    (
+        "platform_setup.core.removed_api_base",
+        "[OK] removed API base file {path}",
+    ),
     // args
     ("platform_setup.args.unrecognised", "<unrecognised>"),
     (

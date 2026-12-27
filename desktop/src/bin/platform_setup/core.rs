@@ -939,6 +939,17 @@ pub fn install(
         &[("path", &token_path.display().to_string())],
     ));
 
+    let api_base_path = plan::user_api_base_path_in(&appdata);
+    let api_base_url = plan::console_url(&cfg.http_addr);
+    write_api_base_file(&api_base_path, &api_base_url)?;
+    on_line(i18n::t_fmt(
+        "platform_setup.core.api_base_written",
+        &[
+            ("url", &api_base_url),
+            ("path", &api_base_path.display().to_string()),
+        ],
+    ));
+
     let lnk = plan::start_menu_shortcut_path_in(&appdata);
     sys::create_shortcut(&lnk, &cfg.desktop_exe())?;
     on_line(i18n::t_fmt(
@@ -1001,6 +1012,30 @@ pub fn install(
         data_dir: cfg.data_dir.clone(),
         upgraded,
     })
+}
+
+fn write_api_base_file(path: &Path, url: &str) -> Result<(), String> {
+    std::fs::write(path, plan::api_base_file_contents(url)).map_err(|e| {
+        let msg = i18n::t_fmt(
+            "platform_setup.core.cannot_write_api_base",
+            &[
+                ("path", &path.display().to_string()),
+                ("error", &e.to_string()),
+            ],
+        );
+        log::fail(&msg);
+        msg
+    })
+}
+
+fn remove_api_base_file(path: &Path, on_line: &mut dyn FnMut(String)) -> Result<(), String> {
+    if remove_file_if_exists(path)? {
+        on_line(i18n::t_fmt(
+            "platform_setup.core.removed_api_base",
+            &[("path", &path.display().to_string())],
+        ));
+    }
+    Ok(())
 }
 
 fn remove_file_if_exists(path: &Path) -> Result<bool, String> {
@@ -1226,6 +1261,8 @@ pub fn uninstall(cfg: &UninstallConfig, on_line: &mut dyn FnMut(String)) -> Resu
             &[("path", &token.display().to_string())],
         ));
     }
+    let api_base = plan::user_api_base_path_in(&appdata);
+    remove_api_base_file(&api_base, on_line)?;
     let token_dir = plan::user_token_dir_in(&appdata);
     if token_dir.is_dir() && std::fs::remove_dir(&token_dir).is_ok() {
         on_line(i18n::t_fmt(
@@ -1302,6 +1339,56 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn api_base_file_is_written_trimmed_and_overwritten() {
+        let root = temp_root("api-base-write");
+        let path = plan::user_api_base_path_in(&root);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        write_api_base_file(&path, "  http://127.0.0.1:8080  ").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "http://127.0.0.1:8080\n"
+        );
+        write_api_base_file(&path, "http://127.0.0.1:9090").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "http://127.0.0.1:9090\n"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn api_base_write_failure_is_reported_with_path() {
+        let _locale = crate::test_locale(sql_audit_desktop::i18n::Lang::En);
+        let root = temp_root("api-base-write-fail");
+        let path = plan::user_api_base_path_in(&root);
+        std::fs::create_dir_all(&path).unwrap();
+        let err = write_api_base_file(&path, "http://127.0.0.1:8080").unwrap_err();
+        assert!(err.contains("api-base.txt"), "{err}");
+        assert!(err.contains(&path.display().to_string()), "{err}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn api_base_file_is_removed_when_present_and_missing_is_safe() {
+        let root = temp_root("api-base-remove");
+        let path = plan::user_api_base_path_in(&root);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut lines = Vec::new();
+        remove_api_base_file(&path, &mut |l| lines.push(l)).unwrap();
+        assert!(lines.is_empty());
+        std::fs::write(&path, "http://127.0.0.1:8080\n").unwrap();
+        remove_api_base_file(&path, &mut |l| lines.push(l)).unwrap();
+        assert!(!path.exists());
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].starts_with("[OK] removed API base file"),
+            "{lines:?}"
+        );
+        assert!(std::fs::remove_dir(path.parent().unwrap()).is_ok());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

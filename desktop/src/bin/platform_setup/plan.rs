@@ -23,6 +23,7 @@ pub const DESKTOP_EXE_NAME: &str = "sql-audit-desktop.exe";
 pub const TUI_EXE_NAME: &str = "sqlaudit-tui.exe";
 pub const INSTALLER_EXE_NAME: &str = "sqlaudit-platform-setup.exe";
 pub const ADMIN_TOKEN_NAME: &str = "admin.token";
+pub const API_BASE_FILE: &str = "api-base.txt";
 pub const AGENT_BIN_DIR: &str = "agent-bin";
 pub const APP_DIR_NAME: &str = "SQL Audit Platform";
 pub const SHORTCUT_NAME: &str = "SQL Audit Platform.lnk";
@@ -453,6 +454,15 @@ pub fn user_token_path_in(appdata: &Path) -> PathBuf {
     user_token_dir_in(appdata).join(ADMIN_TOKEN_NAME)
 }
 
+pub fn user_api_base_path_in(appdata: &Path) -> PathBuf {
+    user_token_dir_in(appdata).join(API_BASE_FILE)
+}
+
+/// Contents of the installer-defined API base file: trimmed URL plus a trailing newline.
+pub fn api_base_file_contents(console_url: &str) -> String {
+    format!("{}\n", console_url.trim())
+}
+
 pub fn start_menu_shortcut_path_in(appdata: &Path) -> PathBuf {
     appdata
         .join("Microsoft")
@@ -716,11 +726,47 @@ mod tests {
     #[test]
     fn console_url_derives_loopback() {
         assert_eq!(console_url("127.0.0.1:8080"), "http://127.0.0.1:8080");
+        assert_eq!(console_url("127.0.0.1:9090"), "http://127.0.0.1:9090");
         assert_eq!(console_url("0.0.0.0:8080"), "http://127.0.0.1:8080");
         assert_eq!(console_url("[::]:8080"), "http://[::1]:8080");
+        assert_eq!(console_url(" 127.0.0.1:8080 "), "http://127.0.0.1:8080");
         assert_eq!(
             console_url("http://localhost:9000"),
             "http://localhost:9000"
+        );
+        assert_eq!(
+            console_url("https://ctl.example:9443"),
+            "https://ctl.example:9443"
+        );
+    }
+
+    #[test]
+    fn api_base_path_and_contents_match_contract() {
+        let appdata = Path::new(r"C:\Users\u\AppData\Roaming");
+        assert_eq!(
+            user_api_base_path_in(appdata),
+            PathBuf::from(r"C:\Users\u\AppData\Roaming\SQL Audit Platform\api-base.txt")
+        );
+        assert_eq!(
+            user_api_base_path_in(appdata),
+            user_token_dir_in(appdata).join(API_BASE_FILE)
+        );
+        for (addr, expected) in [
+            ("127.0.0.1:8080", "http://127.0.0.1:8080\n"),
+            ("127.0.0.1:9090", "http://127.0.0.1:9090\n"),
+            ("0.0.0.0:8080", "http://127.0.0.1:8080\n"),
+            ("[::]:8080", "http://[::1]:8080\n"),
+            ("  https://ctl.example:9443  ", "https://ctl.example:9443\n"),
+        ] {
+            assert_eq!(
+                api_base_file_contents(&console_url(addr)),
+                expected,
+                "{addr}"
+            );
+        }
+        assert_eq!(
+            api_base_file_contents("  http://127.0.0.1:8080  "),
+            "http://127.0.0.1:8080\n"
         );
     }
 
