@@ -29,7 +29,7 @@ Pensado para DBA y equipos de seguridad y cumplimiento de SQL Server que necesit
 
 ## Capturas de pantalla
 
-Capturas reales del producto (interfaz en español). La instancia de demostración usada en estas capturas todavía no tiene eventos ni agentes en línea, por lo que se ven algunos estados vacíos y los controles disponibles.
+Capturas reales del producto (interfaz en español). Las capturas web son de una instancia de demostración que todavía no tiene eventos ni agentes en línea, por lo que se ven algunos estados vacíos y los controles disponibles; las capturas de escritorio de abajo usan datos sintéticos de demostración.
 
 <p align="center">
   <img src="docs/images/screenshots/dashboard.png" width="860" alt="Panel de SQL Audit con la banda de atención, salud de integridad y entregas, widgets de inicios de sesión fallidos y flota">
@@ -50,6 +50,33 @@ Capturas reales del producto (interfaz en español). La instancia de demostraci�
   <img src="docs/images/screenshots/integrity.png" width="860" alt="Vista de integridad de SQL Audit para una instancia con reconciliación, sellos de integridad y acciones de sellar, exportar y verificar">
 </p>
 <p align="center"><em>Integridad: reconciliación por instancia, sellos de integridad y acciones para sellar, exportar y verificar.</em></p>
+
+### Consola de escritorio
+
+Capturas reales de la consola de escritorio nativa GPUI (`sql-audit-desktop`, interfaz en español, tema oscuro) con datos sintéticos de demostración en `SQL-DEV-01` y `SQL-PROD-01`. Está pensada para teclado y usa la misma API HTTP que la consola web.
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/screenshots/desktop-panel.png" alt="Vista Panel de la consola de escritorio nativa de SQL Audit en tema oscuro con salud de auditoría, tarjetas de integridad y entregas, gráfica de actividad y eventos de demostración en SQL-DEV-01 y SQL-PROD-01">
+      <br><em>Panel de escritorio: resumen de 24 h, salud de auditoría y eventos sintéticos de demostración.</em>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/screenshots/desktop-audit.png" alt="Vista Registro de auditoría de la consola de escritorio nativa de SQL Audit con búsqueda, filtros, pestañas de categoría y eventos de demostración agrupados">
+      <br><em>Registro de auditoría de escritorio: tabla agrupada, búsqueda, filtros y vista plana.</em>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/screenshots/desktop-alarms.png" alt="Vista Alarmas de la consola de escritorio nativa de SQL Audit sin incidentes abiertos y con una regla activa de inicios de sesión fallidos repetidos">
+      <br><em>Alarmas de escritorio: una regla de plantilla activa y catálogo de recomendadas.</em>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/screenshots/desktop-settings.png" alt="Vista Ajustes de la consola de escritorio nativa de SQL Audit con barra agrupada de apariencia, almacenamiento, copias, seguridad y canales de notificación">
+      <br><em>Ajustes de escritorio: barra agrupada de apariencia, almacenamiento, copias, seguridad y canales.</em>
+    </td>
+  </tr>
+</table>
 
 ## Inicio rápido
 

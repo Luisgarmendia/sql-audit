@@ -1,10 +1,14 @@
 # Real product screenshots
 
-These four PNGs are **real product captures** copied into the repository from the
-demo environment. They are 1920×1080 RGB PNGs of the console UI in Spanish. The
+The four web PNGs below are **real product captures** copied into the repository from
+the demo environment. They are 1920×1080 RGB PNGs of the console UI in Spanish. The
 demo instance used for the captures had **no stored events and no online agents
 yet**, so some views show their empty states; captions and alt text describe that
 honestly.
+
+The four `desktop-*.png` files are **real captures of the native GPUI desktop
+console** (window title `SQL Audit - plano de control`, dark theme, Spanish UI) with
+synthetic demo data on `SQL-DEV-01` and `SQL-PROD-01`; they are 1440×908 PNGs.
 
 Files live in `docs/images/screenshots/` (the landing-site work also copies them
 under `site/assets/screenshots/` for the published site):
@@ -15,6 +19,10 @@ under `site/assets/screenshots/` for the published site):
 | `docs/images/screenshots/alarms.png` | 141,076 bytes | 1920×1080 | `b07488df1a6272d213dfdfb40479792ea6bfac3ad5dd810c2f687b666b8bd965` |
 | `docs/images/screenshots/agents.png` | 51,054 bytes | 1920×1080 | `d4a0b3963c4823dddb5165d24649765263cf972ebfb41b64bc17bc1667d7f945` |
 | `docs/images/screenshots/integrity.png` | 71,896 bytes | 1920×1080 | `c9ee200476a7293798e0bb0e984b8ceb42330a388c3f2abde83ec46e56507797` |
+| `docs/images/screenshots/desktop-panel.png` | 80,814 bytes | 1440×908 | `7d0242eca1d53c925367aa37c419f5c79a2b2905856f55d169d323e867308ade` |
+| `docs/images/screenshots/desktop-audit.png` | 107,807 bytes | 1440×908 | `cf4025e1d8e6efda9188dd4f7160260ff8aecb8a6c1f7e9c652c6550b64bb5eb` |
+| `docs/images/screenshots/desktop-alarms.png` | 55,215 bytes | 1440×908 | `7ab35bdeaa0c14c377dd85f10c380d14583d7c29c342e1401b97d8e92e0ab3a4` |
+| `docs/images/screenshots/desktop-settings.png` | 56,592 bytes | 1440×908 | `56d2c58081ffa3c0fd1cc5f3ffa65fcdfe6a6ef65b7f208925a59777f59c0bce` |
 
 Do not edit the pixels or overlay fake data. If you later capture populated
 screens, replace the files and update these captions, alt texts and the READMEs
@@ -131,6 +139,22 @@ reconciliación, sellos de integridad y acciones de sellar, exportar y verificar
 - Gallery image #3 in `posts-en.md` / `posts-es.md`; Product Hunt gallery #3.
 - Demo script shot 4 reference (record populated seals if available; otherwise
   keep the honest setup-state caption).
+
+## Desktop console captures
+
+- `desktop-panel.png` — Panel (24 h) with audit health, integrity and delivery cards,
+  activity chart and synthetic demo events on `SQL-DEV-01` / `SQL-PROD-01`.
+- `desktop-audit.png` — Registro de auditoría with search, filters, category tabs,
+  grouped demo events and the flat-view toggle.
+- `desktop-alarms.png` — Alarmas with no open incidents and one template rule
+  (`Ráfaga de inicios de sesión fallidos`) enabled.
+- `desktop-settings.png` — Ajustes with the grouped rail: appearance, server,
+  storage, backups, security and notification channels.
+
+Captions and alt text (EN/ES) are in the landing `#desktop` gallery, the docs
+`#operations-desktop` subsection and the READMEs' **Desktop console** / **Consola de
+escritorio** sections. Use the `docs/images/screenshots/desktop-*.png` copies in
+READMEs and the `site/assets/screenshots/desktop-*.png` copies on the landing site.
 
 ## Gallery order and reuse notes
 

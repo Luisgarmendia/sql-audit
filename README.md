@@ -29,7 +29,7 @@ Built for DBAs and SQL Server security/compliance teams that want centralized au
 
 ## Screenshots
 
-Real product captures (Spanish UI). The demo instance used for these captures has no events or online agents yet, so some empty states and controls are visible.
+Real product captures (Spanish UI). The web captures come from a demo instance with no stored events or online agents yet, so some empty states and controls are visible; the desktop captures below use synthetic demo data.
 
 <p align="center">
   <img src="docs/images/screenshots/dashboard.png" width="860" alt="SQL Audit dashboard with the attention band, integrity and delivery health, failed-login widgets and fleet panels">
@@ -50,6 +50,33 @@ Real product captures (Spanish UI). The demo instance used for these captures ha
   <img src="docs/images/screenshots/integrity.png" width="860" alt="SQL Audit integrity view for an instance showing reconciliation, integrity seals and seal, export and verify actions">
 </p>
 <p align="center"><em>Integrity: per-instance reconciliation, integrity seals and the seal, export and verify actions.</em></p>
+
+### Desktop console
+
+Real captures of the native GPUI desktop console (`sql-audit-desktop`, Spanish UI, dark theme) with synthetic demo data on `SQL-DEV-01` and `SQL-PROD-01`. It is keyboard-driven and talks to the same HTTP API as the web console.
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/screenshots/desktop-panel.png" alt="Native SQL Audit desktop console Panel view in dark theme with audit health, integrity and delivery cards, activity chart and demo events on SQL-DEV-01 and SQL-PROD-01">
+      <br><em>Desktop Panel: 24 h overview, audit health and synthetic demo events.</em>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/screenshots/desktop-audit.png" alt="Native SQL Audit desktop console audit log view with search, filters, category tabs and grouped demo events">
+      <br><em>Desktop audit log: grouped table, search, filters and flat-view toggle.</em>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/screenshots/desktop-alarms.png" alt="Native SQL Audit desktop console Alarms view with no open incidents and one enabled repeated-failed-login rule">
+      <br><em>Desktop Alarms: one template rule enabled, recommended catalog available.</em>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/screenshots/desktop-settings.png" alt="Native SQL Audit desktop console Settings view with a grouped rail for appearance, storage, backups, security and notification channels">
+      <br><em>Desktop Settings: grouped rail for appearance, storage, backups, security and channels.</em>
+    </td>
+  </tr>
+</table>
 
 ## Quick start
 

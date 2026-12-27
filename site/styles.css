@@ -984,6 +984,10 @@ code {
   font-size: 14px;
 }
 
+.doc-gallery {
+  margin: 16px 0 20px;
+}
+
 /* Desktop console */
 
 .desktop-grid {
@@ -1065,6 +1069,57 @@ code {
   margin-left: 2px;
   min-width: 0;
   color: var(--muted);
+}
+
+.desktop-gallery {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  margin-top: 22px;
+}
+
+.desktop-shot {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  padding: 6px;
+  transition: transform 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease;
+}
+
+.desktop-shot:hover {
+  transform: translateY(-4px);
+  border-color: var(--accent-border);
+  box-shadow: 0 20px 46px rgba(0, 0, 0, 0.42);
+}
+
+.desktop-shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  transition: transform 0.45s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.desktop-shot:hover img {
+  transform: scale(1.015);
+}
+
+.desktop-shot figcaption {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 12px 10px 8px;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+
+.desktop-shot figcaption strong {
+  color: var(--text);
+  font-size: 14px;
 }
 
 /* Architecture */
@@ -1681,6 +1736,7 @@ body.search-open {
 .why-grid > *,
 .cards > *,
 .gallery > *,
+.desktop-gallery > *,
 .desktop-grid > *,
 .arch-grid > *,
 .quickstart > *,
@@ -1823,6 +1879,7 @@ body.search-open {
   .why-grid,
   .cards,
   .gallery,
+  .desktop-gallery,
   .quickstart,
   .security-grid,
   .footer-grid {
@@ -1953,7 +2010,9 @@ body.search-open {
   .pill:hover,
   .card:hover,
   .gallery figure:hover,
-  .gallery figure:hover img {
+  .gallery figure:hover img,
+  .desktop-shot:hover,
+  .desktop-shot:hover img {
     transform: none !important;
   }
 

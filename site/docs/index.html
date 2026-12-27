@@ -746,6 +746,25 @@ sudo controld status</code></pre>
 
         <h3 class="doc-subsection" id="operations-desktop">Desktop console</h3>
         <p><code>sql-audit-desktop</code> is the native GPUI console over the same HTTP API, installed by the Windows platform installer. It has feature parity across views (Panel, Audit log, Instances, Databases, Agents, Agent logs, Alarms, Noise/Exclusions, Settings, Reports, Timeline, Integrity), the Ctrl/Cmd+K command palette, keyboard navigation and a theme toggle (<kbd>F2</kbd>). The Spanish labels used in this documentation (for example <code>Integridad</code>, <code>Copia de seguridad</code>, <code>Ajustes</code>) are the desktop UI labels.</p>
+        <div class="gallery doc-gallery" role="group" aria-label="Native desktop console captures">
+          <figure>
+            <img src="../assets/screenshots/desktop-panel.png" width="1440" height="908" loading="lazy" decoding="async" alt="Native SQL Audit desktop console Panel view in dark theme with audit health, integrity and delivery cards, activity chart and demo events on SQL-DEV-01 and SQL-PROD-01">
+            <figcaption><strong>Panel</strong>GPUI 24-hour overview with audit health, integrity and delivery cards, and synthetic demo events on SQL-DEV-01 and SQL-PROD-01.</figcaption>
+          </figure>
+          <figure>
+            <img src="../assets/screenshots/desktop-audit.png" width="1440" height="908" loading="lazy" decoding="async" alt="Native SQL Audit desktop console audit log view with search, filters, category tabs and grouped demo events">
+            <figcaption><strong>Audit log</strong>Grouped audit table with search, filters, category tabs and the flat-view toggle (synthetic demo data).</figcaption>
+          </figure>
+          <figure>
+            <img src="../assets/screenshots/desktop-alarms.png" width="1440" height="908" loading="lazy" decoding="async" alt="Native SQL Audit desktop console Alarms view with no open incidents and one enabled repeated-failed-login rule">
+            <figcaption><strong>Alarms</strong>Alarms view with one template rule (repeated failed logins) enabled and no open incidents.</figcaption>
+          </figure>
+          <figure>
+            <img src="../assets/screenshots/desktop-settings.png" width="1440" height="908" loading="lazy" decoding="async" alt="Native SQL Audit desktop console Settings view with a grouped rail for appearance, server, storage, backups, security and notification channels">
+            <figcaption><strong>Settings</strong>Grouped settings rail: appearance, server, storage, backups, access and security, and notification channels.</figcaption>
+          </figure>
+        </div>
+        <p class="desktop-note">Captures of the native GPUI console (Spanish UI, dark theme) with synthetic demo data on SQL-DEV-01 and SQL-PROD-01.</p>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Desktop console flags">
           <table>
             <caption>Desktop connection settings</caption>

@@ -63,6 +63,7 @@
         <a href="#features">Features</a>
         <a href="docs/">Docs</a>
         <a href="#screenshots">Screenshots</a>
+        <a href="#desktop">Desktop</a>
         <a href="#architecture">Architecture</a>
         <a href="#quickstart">Quickstart</a>
         <a href="#security">Security</a>
@@ -251,7 +252,25 @@
             </ul>
           </div>
         </div>
-        <!-- Parent follow-up: insert the desktop screenshot gallery here once site/assets/screenshots/desktop-panel.png, desktop-audit.png, desktop-settings.png and desktop-mfa.png exist. -->
+        <div class="desktop-gallery" role="group" aria-label="Native desktop console captures">
+          <figure class="desktop-shot" data-reveal="scale">
+            <img src="assets/screenshots/desktop-panel.png" width="1440" height="908" loading="lazy" decoding="async" alt="Native SQL Audit desktop console window titled SQL Audit - plano de control, showing the Panel view in dark theme with audit health, integrity and delivery cards, an activity chart and counters for 36 demo events on SQL-DEV-01 and SQL-PROD-01">
+            <figcaption><strong>Panel</strong>24-hour overview, audit health, integrity and delivery cards, activity chart and per-database counters with synthetic demo data.</figcaption>
+          </figure>
+          <figure class="desktop-shot" data-reveal="scale">
+            <img src="assets/screenshots/desktop-audit.png" width="1440" height="908" loading="lazy" decoding="async" alt="Native SQL Audit desktop console Registro de auditoría view with search and filters, category tabs, grouped demo events across SQL-DEV-01 and SQL-PROD-01, and a flat-view toggle">
+            <figcaption><strong>Audit log</strong>Search, filters, category tabs, expandable event rows and the flat-view toggle over synthetic demo events.</figcaption>
+          </figure>
+          <figure class="desktop-shot" data-reveal="scale">
+            <img src="assets/screenshots/desktop-alarms.png" width="1440" height="908" loading="lazy" decoding="async" alt="Native SQL Audit desktop console Alarmas view with no open incidents, one enabled repeated-failed-login rule and the recommended alarm catalog">
+            <figcaption><strong>Alarms</strong>Incidents, rules and the recommended catalog, with one template rule (repeated failed logins) enabled.</figcaption>
+          </figure>
+          <figure class="desktop-shot" data-reveal="scale">
+            <img src="assets/screenshots/desktop-settings.png" width="1440" height="908" loading="lazy" decoding="async" alt="Native SQL Audit desktop console Ajustes view with a grouped settings rail for appearance, server, storage, backups, access and security, and notification channels">
+            <figcaption><strong>Settings</strong>Grouped rail for appearance, server, storage, backups, access and security, and notification channels.</figcaption>
+          </figure>
+        </div>
+        <p class="desktop-note">Real captures of the native GPUI desktop console (Spanish UI, dark theme) with synthetic demo data on SQL-DEV-01 and SQL-PROD-01.</p>
       </div>
     </section>
 
