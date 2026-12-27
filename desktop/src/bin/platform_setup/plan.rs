@@ -28,6 +28,8 @@ pub const API_BASE_FILE: &str = "api-base.txt";
 pub const SERVER_CONF_FILE: &str = "server.conf";
 pub const SERVER_CA_FILE: &str = "server-ca.pem";
 pub const ROLE_FILE_NAME: &str = "install-role.txt";
+pub const PORTAL_TLS_CERT_FILE: &str = "portal-tls.crt";
+pub const PORTAL_TLS_KEY_FILE: &str = "portal-tls.key";
 pub const AGENT_BIN_DIR: &str = "agent-bin";
 pub const APP_DIR_NAME: &str = "SQL Audit Platform";
 pub const SHORTCUT_NAME: &str = "SQL Audit Platform.lnk";
@@ -76,6 +78,14 @@ pub struct FirewallRule {
 
 pub fn install_role_path_in(install_dir: &Path) -> PathBuf {
     install_dir.join(ROLE_FILE_NAME)
+}
+
+pub fn portal_tls_cert_path_in(data_dir: &Path) -> PathBuf {
+    data_dir.join(PORTAL_TLS_CERT_FILE)
+}
+
+pub fn portal_tls_key_path_in(data_dir: &Path) -> PathBuf {
+    data_dir.join(PORTAL_TLS_KEY_FILE)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1021,12 +1031,12 @@ pub fn install_service_args(cfg: &InstallConfig) -> Vec<String> {
     let cert = cfg.http_tls_cert.as_os_str().to_string_lossy();
     if !cert.trim().is_empty() {
         args.push("--http-tls-cert".to_string());
-        args.push(cfg.http_tls_cert.display().to_string());
+        args.push(portal_tls_cert_path_in(&cfg.data_dir).display().to_string());
     }
     let key = cfg.http_tls_key.as_os_str().to_string_lossy();
     if !key.trim().is_empty() {
         args.push("--http-tls-key".to_string());
-        args.push(cfg.http_tls_key.display().to_string());
+        args.push(portal_tls_key_path_in(&cfg.data_dir).display().to_string());
     }
     let hosts = cfg.effective_http_hosts();
     if !hosts.is_empty() {
@@ -1979,6 +1989,21 @@ mod tests {
     }
 
     #[test]
+    fn portal_tls_managed_paths_live_under_data_dir() {
+        let data_dir = Path::new(r"C:\ProgramData\SQL Audit Platform\platform");
+        assert_eq!(PORTAL_TLS_CERT_FILE, "portal-tls.crt");
+        assert_eq!(PORTAL_TLS_KEY_FILE, "portal-tls.key");
+        assert_eq!(
+            portal_tls_cert_path_in(data_dir),
+            data_dir.join("portal-tls.crt")
+        );
+        assert_eq!(
+            portal_tls_key_path_in(data_dir),
+            data_dir.join("portal-tls.key")
+        );
+    }
+
+    #[test]
     fn tls_args_are_passed_only_when_set_and_public_host_is_added() {
         let cfg = InstallConfig::default();
         let args = install_service_args(&cfg);
@@ -1990,7 +2015,9 @@ mod tests {
         let key = root.join("http.key");
         std::fs::write(&cert, b"-----BEGIN CERTIFICATE-----\n").unwrap();
         std::fs::write(&key, b"-----BEGIN PRIVATE KEY-----\n").unwrap();
+        let data_dir = root.join("data");
         let cfg = InstallConfig {
+            data_dir: data_dir.clone(),
             http_addr: "0.0.0.0:443".into(),
             public_url: "https://portal.example/".into(),
             http_tls_cert: cert.clone(),
@@ -2002,8 +2029,14 @@ mod tests {
         assert_eq!(cfg.portal_url(), "https://portal.example");
         let args = install_service_args(&cfg);
         let pos = |flag: &str| args.iter().position(|a| a == flag).unwrap();
-        assert_eq!(args[pos("--http-tls-cert") + 1], cert.display().to_string());
-        assert_eq!(args[pos("--http-tls-key") + 1], key.display().to_string());
+        assert_eq!(
+            args[pos("--http-tls-cert") + 1],
+            portal_tls_cert_path_in(&data_dir).display().to_string()
+        );
+        assert_eq!(
+            args[pos("--http-tls-key") + 1],
+            portal_tls_key_path_in(&data_dir).display().to_string()
+        );
         assert_eq!(args[pos("--http-hosts") + 1], "extra.example,portal.example");
         let _ = std::fs::remove_dir_all(&root);
     }

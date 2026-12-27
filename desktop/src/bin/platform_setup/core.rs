@@ -784,46 +784,223 @@ fn payload_items(
     (items, agent_bins)
 }
 
-/// Converts a DER certificate to PEM in the data dir when needed; PEM input stays as is.
-fn prepare_http_tls_config(
+/// File operations used while staging managed portal TLS files so rollback is testable.
+trait TlsFileOps {
+    fn create_dir_all(&mut self, path: &Path) -> std::io::Result<()>;
+    fn read(&mut self, path: &Path) -> std::io::Result<Vec<u8>>;
+    fn write(&mut self, path: &Path, bytes: &[u8]) -> std::io::Result<()>;
+    fn remove_file(&mut self, path: &Path) -> std::io::Result<()>;
+}
+
+struct RealTlsFileOps;
+
+impl TlsFileOps for RealTlsFileOps {
+    fn create_dir_all(&mut self, path: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(path)
+    }
+
+    fn read(&mut self, path: &Path) -> std::io::Result<Vec<u8>> {
+        std::fs::read(path)
+    }
+
+    fn write(&mut self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        std::fs::write(path, bytes)
+    }
+
+    fn remove_file(&mut self, path: &Path) -> std::io::Result<()> {
+        std::fs::remove_file(path)
+    }
+}
+
+fn read_managed_tls_backup(
+    ops: &mut dyn TlsFileOps,
+    path: &Path,
+) -> Result<Option<Vec<u8>>, String> {
+    match ops.read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(i18n::t_fmt(
+            "platform_setup.core.cannot_read_path",
+            &[
+                ("path", &path.display().to_string()),
+                ("error", &e.to_string()),
+            ],
+        )),
+    }
+}
+
+fn restore_managed_tls_file(
+    ops: &mut dyn TlsFileOps,
+    path: &Path,
+    previous: Option<&[u8]>,
+) -> Result<(), String> {
+    match previous {
+        Some(bytes) => ops.write(path, bytes).map_err(|e| {
+            i18n::t_fmt(
+                "platform_setup.core.cannot_write_path",
+                &[
+                    ("path", &path.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            )
+        }),
+        None => match ops.remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(i18n::t_fmt(
+                "platform_setup.core.cannot_remove",
+                &[
+                    ("path", &path.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            )),
+        },
+    }
+}
+
+/// Validates and stages the portal TLS certificate chain (DER converted to PEM) and
+/// private key at stable managed paths under the data directory, restricting the key ACL.
+fn prepare_http_tls_config_with(
     cfg: &InstallConfig,
     on_line: &mut dyn FnMut(String),
+    ops: &mut dyn TlsFileOps,
+    restrict_acl: &mut dyn FnMut(&Path) -> Result<(), String>,
 ) -> Result<InstallConfig, String> {
     if !cfg.http_tls_enabled() {
         return Ok(cfg.clone());
     }
-    let Some(pem) = plan::convert_tls_cert_to_pem(&cfg.http_tls_cert)? else {
-        return Ok(cfg.clone());
+    plan::validate_http_tls_pair(&cfg.http_tls_cert, &cfg.http_tls_key)?;
+    let cert_dst = plan::portal_tls_cert_path_in(&cfg.data_dir);
+    let key_dst = plan::portal_tls_key_path_in(&cfg.data_dir);
+    let cert_from_managed = same_path(&cfg.http_tls_cert, &cert_dst);
+    let key_from_managed = same_path(&cfg.http_tls_key, &key_dst);
+
+    // Read and normalize both sources before changing managed files.
+    let converted_cert = plan::convert_tls_cert_to_pem(&cfg.http_tls_cert)?;
+    let cert_is_der = converted_cert.is_some();
+    let cert_bytes = match converted_cert {
+        Some(pem) => pem.into_bytes(),
+        None => std::fs::read(&cfg.http_tls_cert).map_err(|_| {
+            i18n::t_fmt(
+                "platform_setup.validate.tls_cert_unreadable",
+                &[("path", &cfg.http_tls_cert.display().to_string())],
+            )
+        })?,
     };
-    std::fs::create_dir_all(&cfg.data_dir).map_err(|e| {
+    let key_bytes = std::fs::read(&cfg.http_tls_key).map_err(|_| {
         i18n::t_fmt(
-            "platform_setup.core.cannot_create_dir",
-            &[
-                ("dir", &cfg.data_dir.display().to_string()),
-                ("error", &e.to_string()),
-            ],
+            "platform_setup.validate.tls_key_unreadable",
+            &[("path", &cfg.http_tls_key.display().to_string())],
         )
     })?;
-    let dst = cfg.data_dir.join("http-tls-cert.pem");
-    std::fs::write(&dst, pem).map_err(|e| {
-        i18n::t_fmt(
-            "platform_setup.core.cannot_write_tls_cert",
+
+    let cert_needs_write = !cert_from_managed || cert_is_der;
+    let key_needs_write = !key_from_managed;
+    if cert_needs_write || key_needs_write {
+        ops.create_dir_all(&cfg.data_dir).map_err(|e| {
+            i18n::t_fmt(
+                "platform_setup.core.cannot_create_dir",
+                &[
+                    ("dir", &cfg.data_dir.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            )
+        })?;
+    }
+    let cert_backup = if cert_needs_write {
+        read_managed_tls_backup(ops, &cert_dst)?
+    } else {
+        None
+    };
+    let key_backup = if key_needs_write {
+        read_managed_tls_backup(ops, &key_dst)?
+    } else {
+        None
+    };
+
+    let mut cert_changed = false;
+    let mut key_changed = false;
+    let mut failure = None;
+    if cert_needs_write {
+        cert_changed = true;
+        if let Err(e) = ops.write(&cert_dst, &cert_bytes) {
+            failure = Some(i18n::t_fmt(
+                "platform_setup.core.cannot_write_tls_cert",
+                &[
+                    ("path", &cert_dst.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            ));
+        }
+    }
+    if failure.is_none() && key_needs_write {
+        key_changed = true;
+        if let Err(e) = ops.write(&key_dst, &key_bytes) {
+            failure = Some(i18n::t_fmt(
+                "platform_setup.core.cannot_write_tls_key",
+                &[
+                    ("path", &key_dst.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            ));
+        }
+    }
+    if failure.is_none() {
+        if let Err(e) = restrict_acl(&key_dst) {
+            failure = Some(e);
+        }
+    }
+    if let Some(err) = failure {
+        let mut rollback_errors = Vec::new();
+        if cert_changed {
+            if let Err(e) = restore_managed_tls_file(ops, &cert_dst, cert_backup.as_deref()) {
+                rollback_errors.push(e);
+            }
+        }
+        if key_changed {
+            if let Err(e) = restore_managed_tls_file(ops, &key_dst, key_backup.as_deref()) {
+                rollback_errors.push(e);
+            }
+        }
+        if !rollback_errors.is_empty() {
+            on_line(i18n::t_fmt(
+                "platform_setup.core.tls_rollback_failed",
+                &[("error", &rollback_errors.join("; "))],
+            ));
+        }
+        return Err(err);
+    }
+
+    if cert_is_der {
+        on_line(i18n::t_fmt(
+            "platform_setup.core.tls_cert_converted",
             &[
-                ("path", &dst.display().to_string()),
-                ("error", &e.to_string()),
+                ("src", &cfg.http_tls_cert.display().to_string()),
+                ("dst", &cert_dst.display().to_string()),
             ],
-        )
-    })?;
+        ));
+    }
     on_line(i18n::t_fmt(
-        "platform_setup.core.tls_cert_converted",
+        "platform_setup.core.tls_managed",
         &[
-            ("src", &cfg.http_tls_cert.display().to_string()),
-            ("dst", &dst.display().to_string()),
+            ("cert", &cert_dst.display().to_string()),
+            ("key", &key_dst.display().to_string()),
         ],
     ));
     let mut out = cfg.clone();
-    out.http_tls_cert = dst;
+    out.http_tls_cert = cert_dst;
+    out.http_tls_key = key_dst;
     Ok(out)
+}
+
+fn prepare_http_tls_config(
+    cfg: &InstallConfig,
+    on_line: &mut dyn FnMut(String),
+) -> Result<InstallConfig, String> {
+    let mut ops = RealTlsFileOps;
+    prepare_http_tls_config_with(cfg, on_line, &mut ops, &mut |path| {
+        sys::restrict_token_acl(path)
+    })
 }
 
 /// Writes server.conf/server-ca.pem for the local desktop client (Client and Full roles).
@@ -2176,36 +2353,340 @@ mod tests {
         let _ = std::fs::remove_dir_all(&legacy);
     }
 
+    struct TestTlsOps {
+        fail_write: Option<(PathBuf, Vec<u8>)>,
+        writes: Vec<(PathBuf, Vec<u8>)>,
+    }
+
+    impl TestTlsOps {
+        fn new() -> Self {
+            Self {
+                fail_write: None,
+                writes: Vec::new(),
+            }
+        }
+
+        fn failing_on(path: &Path, bytes: &[u8]) -> Self {
+            Self {
+                fail_write: Some((path.to_path_buf(), bytes.to_vec())),
+                writes: Vec::new(),
+            }
+        }
+    }
+
+    impl TlsFileOps for TestTlsOps {
+        fn create_dir_all(&mut self, path: &Path) -> std::io::Result<()> {
+            std::fs::create_dir_all(path)
+        }
+
+        fn read(&mut self, path: &Path) -> std::io::Result<Vec<u8>> {
+            std::fs::read(path)
+        }
+
+        fn write(&mut self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+            if let Some((fail_path, fail_bytes)) = &self.fail_write {
+                if fail_path == path && fail_bytes.as_slice() == bytes {
+                    return Err(std::io::Error::other("simulated write failure"));
+                }
+            }
+            self.writes.push((path.to_path_buf(), bytes.to_vec()));
+            std::fs::write(path, bytes)
+        }
+
+        fn remove_file(&mut self, path: &Path) -> std::io::Result<()> {
+            std::fs::remove_file(path)
+        }
+    }
+
     #[test]
-    fn der_certificate_is_converted_to_pem_file_for_service() {
+    fn der_certificate_and_key_are_staged_in_managed_paths() {
+        let _locale = crate::test_locale(sql_audit_desktop::i18n::Lang::En);
         let root = temp_root("tls-convert");
         let cert = root.join("server.cer");
-        let tls_pair = root.join("pair.pem");
-        std::fs::write(&cert, [0x30, 0x82, 0x01, 0x02, 0x03]).unwrap();
-        std::fs::write(&tls_pair, b"-----BEGIN PRIVATE KEY-----\n").unwrap();
+        let der = [0x30, 0x82, 0x01, 0x02, 0x03];
+        std::fs::write(&cert, der).unwrap();
+        let key = root.join("server.key");
+        let key_pem = b"-----BEGIN PRIVATE KEY-----\nSECRETKEYDATA\n-----END PRIVATE KEY-----\n";
+        std::fs::write(&key, key_pem).unwrap();
         let data_dir = root.join("data");
         let cfg = InstallConfig {
             data_dir: data_dir.clone(),
+            http_addr: "0.0.0.0:443".into(),
+            public_url: "https://portal.example".into(),
             http_tls_cert: cert.clone(),
-            http_tls_key: tls_pair.clone(),
+            http_tls_key: key.clone(),
             ..InstallConfig::default()
         };
         assert_eq!(cfg.validate(), Ok(()));
+        let mut ops = TestTlsOps::new();
+        let mut acl_paths = Vec::new();
         let mut lines = Vec::new();
-        let prepared = prepare_http_tls_config(&cfg, &mut |l| lines.push(l)).unwrap();
-        let converted = data_dir.join("http-tls-cert.pem");
-        assert_eq!(prepared.http_tls_cert, converted);
-        let text = std::fs::read_to_string(&converted).unwrap();
-        assert!(text.starts_with("-----BEGIN CERTIFICATE-----"));
-        assert_eq!(lines.len(), 1);
-        let pem = root.join("server.pem");
-        std::fs::write(&pem, text).unwrap();
+        let prepared = prepare_http_tls_config_with(
+            &cfg,
+            &mut |l| lines.push(l),
+            &mut ops,
+            &mut |path| {
+                acl_paths.push(path.to_path_buf());
+                Ok(())
+            },
+        )
+        .unwrap();
+        let managed_cert = plan::portal_tls_cert_path_in(&data_dir);
+        let managed_key = plan::portal_tls_key_path_in(&data_dir);
+        assert_eq!(prepared.http_tls_cert, managed_cert);
+        assert_eq!(prepared.http_tls_key, managed_key);
+        assert_eq!(prepared.portal_url(), "https://portal.example");
+        assert_eq!(
+            std::fs::read_to_string(&managed_cert).unwrap(),
+            plan::der_cert_to_pem(&der)
+        );
+        assert_eq!(std::fs::read(&managed_key).unwrap(), key_pem);
+        assert_eq!(acl_paths, vec![managed_key.clone()]);
+        let args = plan::install_service_args(&prepared);
+        let pos = |flag: &str| args.iter().position(|a| a == flag).unwrap();
+        assert_eq!(
+            args[pos("--http-tls-cert") + 1],
+            managed_cert.display().to_string()
+        );
+        assert_eq!(
+            args[pos("--http-tls-key") + 1],
+            managed_key.display().to_string()
+        );
+        let joined = lines.join("\n");
+        assert!(joined.contains(&managed_cert.display().to_string()), "{joined}");
+        assert!(joined.contains(&managed_key.display().to_string()), "{joined}");
+        assert!(!joined.contains("SECRETKEYDATA"), "{joined}");
+        assert!(!joined.contains("PRIVATE KEY"), "{joined}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pem_certificate_is_copied_and_already_managed_sources_are_kept() {
+        let root = temp_root("tls-pem");
+        let cert = root.join("server.pem");
+        let cert_pem = b"-----BEGIN CERTIFICATE-----\nCHAIN1\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\nCHAIN2\n-----END CERTIFICATE-----\n";
+        let key_pem = b"-----BEGIN PRIVATE KEY-----\nPEMKEYDATA\n-----END PRIVATE KEY-----\n";
+        let key = root.join("server.key");
+        std::fs::write(&cert, cert_pem).unwrap();
+        std::fs::write(&key, key_pem).unwrap();
+        let data_dir = root.join("data");
         let cfg = InstallConfig {
-            http_tls_cert: pem.clone(),
-            ..cfg
+            data_dir: data_dir.clone(),
+            http_addr: "0.0.0.0:443".into(),
+            public_url: "https://portal.example".into(),
+            http_tls_cert: cert.clone(),
+            http_tls_key: key.clone(),
+            ..InstallConfig::default()
         };
-        let prepared = prepare_http_tls_config(&cfg, &mut |_| {}).unwrap();
-        assert_eq!(prepared.http_tls_cert, pem);
+        assert_eq!(cfg.validate(), Ok(()));
+        let mut ops = TestTlsOps::new();
+        let mut acl_paths = Vec::new();
+        let mut lines = Vec::new();
+        let prepared = prepare_http_tls_config_with(
+            &cfg,
+            &mut |l| lines.push(l),
+            &mut ops,
+            &mut |path| {
+                acl_paths.push(path.to_path_buf());
+                Ok(())
+            },
+        )
+        .unwrap();
+        let managed_cert = plan::portal_tls_cert_path_in(&data_dir);
+        let managed_key = plan::portal_tls_key_path_in(&data_dir);
+        assert_eq!(prepared.http_tls_cert, managed_cert);
+        assert_eq!(prepared.http_tls_key, managed_key);
+        assert_eq!(std::fs::read(&managed_cert).unwrap(), cert_pem);
+        assert_eq!(std::fs::read(&managed_key).unwrap(), key_pem);
+        assert_eq!(ops.writes.len(), 2);
+        assert_eq!(acl_paths, vec![managed_key.clone()]);
+        assert!(lines
+            .iter()
+            .any(|l| l.contains(&managed_cert.display().to_string())));
+        assert!(!lines.iter().any(|l| l.contains("PEMKEYDATA")));
+
+        let cfg_managed = InstallConfig {
+            http_tls_cert: managed_cert.clone(),
+            http_tls_key: managed_key.clone(),
+            ..cfg.clone()
+        };
+        let mut ops2 = TestTlsOps::new();
+        let mut acl2 = Vec::new();
+        let prepared2 = prepare_http_tls_config_with(
+            &cfg_managed,
+            &mut |_| {},
+            &mut ops2,
+            &mut |path| {
+                acl2.push(path.to_path_buf());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(prepared2.http_tls_cert, managed_cert);
+        assert_eq!(prepared2.http_tls_key, managed_key);
+        assert!(ops2.writes.is_empty(), "{:?}", ops2.writes);
+        assert_eq!(acl2, vec![managed_key.clone()]);
+        assert_eq!(std::fs::read(&managed_cert).unwrap(), cert_pem);
+        assert_eq!(std::fs::read(&managed_key).unwrap(), key_pem);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_tls_key_copy_restores_previous_managed_files() {
+        let _locale = crate::test_locale(sql_audit_desktop::i18n::Lang::En);
+        let root = temp_root("tls-rollback");
+        let data_dir = root.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let managed_cert = plan::portal_tls_cert_path_in(&data_dir);
+        let managed_key = plan::portal_tls_key_path_in(&data_dir);
+        let old_cert = b"-----BEGIN CERTIFICATE-----\nOLD\n-----END CERTIFICATE-----\n";
+        let old_key = b"-----BEGIN PRIVATE KEY-----\nOLDKEY\n-----END PRIVATE KEY-----\n";
+        std::fs::write(&managed_cert, old_cert).unwrap();
+        std::fs::write(&managed_key, old_key).unwrap();
+        let cert = root.join("new.crt");
+        let key = root.join("new.key");
+        let new_key = b"-----BEGIN PRIVATE KEY-----\nNEWKEYDATA\n-----END PRIVATE KEY-----\n";
+        std::fs::write(&cert, b"-----BEGIN CERTIFICATE-----\nNEW\n-----END CERTIFICATE-----\n").unwrap();
+        std::fs::write(&key, new_key).unwrap();
+        let cfg = InstallConfig {
+            data_dir: data_dir.clone(),
+            http_addr: "0.0.0.0:443".into(),
+            public_url: "https://portal.example".into(),
+            http_tls_cert: cert,
+            http_tls_key: key,
+            ..InstallConfig::default()
+        };
+        let mut ops = TestTlsOps::failing_on(&managed_key, new_key);
+        let mut acl_called = false;
+        let err = prepare_http_tls_config_with(
+            &cfg,
+            &mut |_| {},
+            &mut ops,
+            &mut |_| {
+                acl_called = true;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("managed TLS key"), "{err}");
+        assert!(!err.contains("NEWKEYDATA"), "{err}");
+        assert_eq!(std::fs::read(&managed_cert).unwrap(), old_cert);
+        assert_eq!(std::fs::read(&managed_key).unwrap(), old_key);
+        assert!(!acl_called);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_tls_key_copy_removes_new_certificate_when_no_previous_files() {
+        let _locale = crate::test_locale(sql_audit_desktop::i18n::Lang::En);
+        let root = temp_root("tls-rollback-new");
+        let data_dir = root.join("data");
+        let cert = root.join("new.crt");
+        let key = root.join("new.key");
+        let new_key = b"-----BEGIN PRIVATE KEY-----\nNEWKEYDATA\n-----END PRIVATE KEY-----\n";
+        std::fs::write(&cert, b"-----BEGIN CERTIFICATE-----\nNEW\n-----END CERTIFICATE-----\n").unwrap();
+        std::fs::write(&key, new_key).unwrap();
+        let cfg = InstallConfig {
+            data_dir: data_dir.clone(),
+            http_addr: "0.0.0.0:443".into(),
+            public_url: "https://portal.example".into(),
+            http_tls_cert: cert,
+            http_tls_key: key,
+            ..InstallConfig::default()
+        };
+        let managed_cert = plan::portal_tls_cert_path_in(&data_dir);
+        let managed_key = plan::portal_tls_key_path_in(&data_dir);
+        let mut ops = TestTlsOps::failing_on(&managed_key, new_key);
+        let err = prepare_http_tls_config_with(
+            &cfg,
+            &mut |_| {},
+            &mut ops,
+            &mut |_| Ok(()),
+        )
+        .unwrap_err();
+        assert!(err.contains("managed TLS key"), "{err}");
+        assert!(!managed_cert.exists());
+        assert!(!managed_key.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn invalid_tls_key_fails_before_touching_managed_files() {
+        let root = temp_root("tls-invalid");
+        let data_dir = root.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let managed_cert = plan::portal_tls_cert_path_in(&data_dir);
+        let managed_key = plan::portal_tls_key_path_in(&data_dir);
+        let old_cert = b"-----BEGIN CERTIFICATE-----\nOLD\n-----END CERTIFICATE-----\n";
+        let old_key = b"-----BEGIN PRIVATE KEY-----\nOLDKEY\n-----END PRIVATE KEY-----\n";
+        std::fs::write(&managed_cert, old_cert).unwrap();
+        std::fs::write(&managed_key, old_key).unwrap();
+        let cert = root.join("new.crt");
+        let key = root.join("bad.key");
+        std::fs::write(&cert, b"-----BEGIN CERTIFICATE-----\nNEW\n-----END CERTIFICATE-----\n").unwrap();
+        std::fs::write(&key, b"not a pem key").unwrap();
+        let cfg = InstallConfig {
+            data_dir: data_dir.clone(),
+            http_addr: "0.0.0.0:443".into(),
+            public_url: "https://portal.example".into(),
+            http_tls_cert: cert,
+            http_tls_key: key,
+            ..InstallConfig::default()
+        };
+        let mut ops = TestTlsOps::new();
+        let mut acl_called = false;
+        let err = prepare_http_tls_config_with(
+            &cfg,
+            &mut |_| {},
+            &mut ops,
+            &mut |_| {
+                acl_called = true;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("PEM"), "{err}");
+        assert!(ops.writes.is_empty(), "{:?}", ops.writes);
+        assert!(!acl_called);
+        assert_eq!(std::fs::read(&managed_cert).unwrap(), old_cert);
+        assert_eq!(std::fs::read(&managed_key).unwrap(), old_key);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn acl_failure_restores_previous_managed_files() {
+        let root = temp_root("tls-acl-rollback");
+        let data_dir = root.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let managed_cert = plan::portal_tls_cert_path_in(&data_dir);
+        let managed_key = plan::portal_tls_key_path_in(&data_dir);
+        let old_cert = b"-----BEGIN CERTIFICATE-----\nOLD\n-----END CERTIFICATE-----\n";
+        let old_key = b"-----BEGIN PRIVATE KEY-----\nOLDKEY\n-----END PRIVATE KEY-----\n";
+        std::fs::write(&managed_cert, old_cert).unwrap();
+        std::fs::write(&managed_key, old_key).unwrap();
+        let cert = root.join("new.crt");
+        let key = root.join("new.key");
+        std::fs::write(&cert, b"-----BEGIN CERTIFICATE-----\nNEW\n-----END CERTIFICATE-----\n").unwrap();
+        std::fs::write(&key, b"-----BEGIN PRIVATE KEY-----\nNEWKEY\n-----END PRIVATE KEY-----\n").unwrap();
+        let cfg = InstallConfig {
+            data_dir: data_dir.clone(),
+            http_addr: "0.0.0.0:443".into(),
+            public_url: "https://portal.example".into(),
+            http_tls_cert: cert,
+            http_tls_key: key,
+            ..InstallConfig::default()
+        };
+        let mut ops = TestTlsOps::new();
+        let err = prepare_http_tls_config_with(
+            &cfg,
+            &mut |_| {},
+            &mut ops,
+            &mut |_| Err("simulated ACL failure".to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(err, "simulated ACL failure");
+        assert_eq!(std::fs::read(&managed_cert).unwrap(), old_cert);
+        assert_eq!(std::fs::read(&managed_key).unwrap(), old_key);
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -560,10 +560,14 @@ mod tests {
         let spanish = usage();
         assert!(spanish.contains("/role=full|server|client"), "{spanish}");
         assert!(spanish.contains("SERVER_URL"), "{spanish}");
+        assert!(spanish.contains("portal-tls.crt"), "{spanish}");
+        assert!(spanish.contains("portal-tls.key"), "{spanish}");
         crate::apply_language(Lang::En);
         let english = usage();
         assert!(english.contains("/role=full|server|client"), "{english}");
         assert!(english.contains("SERVER_URL"), "{english}");
+        assert!(english.contains("portal-tls.crt"), "{english}");
+        assert!(english.contains("portal-tls.key"), "{english}");
     }
 
     #[test]

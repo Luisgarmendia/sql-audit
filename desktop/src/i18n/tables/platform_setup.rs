@@ -33,7 +33,7 @@ pub static ES: &[(&str, &str)] = &[
     ),
     (
         "platform_setup.args.usage",
-        "Uso: sqlaudit-platform-setup [/quiet | --quiet | -quiet] [/installdir=<dir>] [/datadir=<dir>] [/role=full|server|client | /server | /client] [/extract=<dir>] [/uninstall] [/keepdata] [CLAVE=VALOR ...] [--lang es|en]\n\n  /quiet, /q, /silent   instala o desinstala sin ventana (modo desatendido)\n  /installdir=<dir>     directorio de instalación\n  /datadir=<dir>        directorio de datos\n  /role=full|server|client  rol instalado (también ROLE=full|server|client)\n  /server, /client      atajos para /role=server y /role=client\n  /extract=<dir>        extrae el paquete en <dir> y sale\n  /uninstall            desinstala la plataforma\n  /keepdata             con /uninstall: conserva el directorio de datos\n  --help                muestra esta ayuda y sale\n  --lang es|en          idioma de la interfaz (por defecto es)\n  SQLAUDIT_LANG         variable de entorno; --lang tiene prioridad\n\nVariables: HTTP_ADDR, GRPC_ADDR, ADVERTISE_ADDR, INSTALL_DIR, DATA_DIR, LAUNCH,\n  SERVER_URL y CA_CERT (cliente); PUBLIC_URL, HTTP_HOSTS, HTTP_TLS_CERT,\n  HTTP_TLS_KEY, CLIENT_CA_CERT y PLATFORM_TIMEZONE (servidor/completo).\n",
+        "Uso: sqlaudit-platform-setup [/quiet | --quiet | -quiet] [/installdir=<dir>] [/datadir=<dir>] [/role=full|server|client | /server | /client] [/extract=<dir>] [/uninstall] [/keepdata] [CLAVE=VALOR ...] [--lang es|en]\n\n  /quiet, /q, /silent   instala o desinstala sin ventana (modo desatendido)\n  /installdir=<dir>     directorio de instalación\n  /datadir=<dir>        directorio de datos\n  /role=full|server|client  rol instalado (también ROLE=full|server|client)\n  /server, /client      atajos para /role=server y /role=client\n  /extract=<dir>        extrae el paquete en <dir> y sale\n  /uninstall            desinstala la plataforma\n  /keepdata             con /uninstall: conserva el directorio de datos\n  --help                muestra esta ayuda y sale\n  --lang es|en          idioma de la interfaz (por defecto es)\n  SQLAUDIT_LANG         variable de entorno; --lang tiene prioridad\n\n  TLS directo: HTTP_TLS_CERT y HTTP_TLS_KEY se validan y copian a las rutas\n  administradas <DATA_DIR>\\portal-tls.crt y <DATA_DIR>\\portal-tls.key (clave con\n  ACL restringida a usuario actual, Administradores y SYSTEM). Para renovar el\n  certificado, reemplace esos archivos o cárguelo en Ajustes; el servicio lo\n  recarga sin reinstalar.\n\nVariables: HTTP_ADDR, GRPC_ADDR, ADVERTISE_ADDR, INSTALL_DIR, DATA_DIR, LAUNCH,\n  SERVER_URL y CA_CERT (cliente); PUBLIC_URL, HTTP_HOSTS, HTTP_TLS_CERT,\n  HTTP_TLS_KEY, CLIENT_CA_CERT y PLATFORM_TIMEZONE (servidor/completo).\n",
     ),
     (
         "platform_setup.args.role_invalid",
@@ -1084,7 +1084,19 @@ pub static ES: &[(&str, &str)] = &[
     ),
     (
         "platform_setup.core.cannot_write_tls_cert",
-        "no se pudo escribir el certificado TLS convertido {path}: {error}",
+        "no se pudo escribir el certificado TLS administrado {path}: {error}",
+    ),
+    (
+        "platform_setup.core.cannot_write_tls_key",
+        "no se pudo escribir la clave TLS administrada {path}: {error}",
+    ),
+    (
+        "platform_setup.core.tls_managed",
+        "[OK] certificado y clave TLS del portal en rutas administradas ({cert}, {key}); reemplace esos archivos o suba un certificado nuevo en Ajustes para renovarlo sin reinstalar",
+    ),
+    (
+        "platform_setup.core.tls_rollback_failed",
+        "no se pudo restaurar un archivo TLS anterior: {error}",
     ),
     (
         "platform_setup.core.firewall_added",
@@ -1249,11 +1261,11 @@ pub static ES: &[(&str, &str)] = &[
     ),
     (
         "platform_setup.ui.tls_cert_info",
-        "Certificado TLS del servidor en PEM (cadena completa) o DER .cer/.crt; debe ir junto con la clave.",
+        "Certificado TLS del servidor en PEM (cadena completa) o DER .cer/.crt; debe ir junto con la clave. Se copia a la carpeta de datos como portal-tls.crt.",
     ),
     (
         "platform_setup.ui.tls_key_info",
-        "Clave privada TLS del servidor en formato PEM.",
+        "Clave privada TLS del servidor en formato PEM. Se copia a la carpeta de datos como portal-tls.key con ACL restringida.",
     ),
     (
         "platform_setup.ui.tls_hosts_info",
@@ -1368,7 +1380,7 @@ pub static EN: &[(&str, &str)] = &[
     ),
     (
         "platform_setup.args.usage",
-        "Usage: sqlaudit-platform-setup [/quiet | --quiet | -quiet] [/installdir=<dir>] [/datadir=<dir>] [/role=full|server|client | /server | /client] [/extract=<dir>] [/uninstall] [/keepdata] [KEY=VALUE ...] [--lang es|en]\n\n  /quiet, /q, /silent   install or uninstall without a window (unattended mode)\n  /installdir=<dir>     installation directory\n  /datadir=<dir>        data directory\n  /role=full|server|client  installed role (also ROLE=full|server|client)\n  /server, /client      shortcuts for /role=server and /role=client\n  /extract=<dir>        extract the payload into <dir> and exit\n  /uninstall            uninstall the platform\n  /keepdata             with /uninstall: keep the data directory\n  --help                show this help and exit\n  --lang es|en          interface language (default es)\n  SQLAUDIT_LANG         environment variable; --lang takes priority\n\nVariables: HTTP_ADDR, GRPC_ADDR, ADVERTISE_ADDR, INSTALL_DIR, DATA_DIR, LAUNCH,\n  SERVER_URL and CA_CERT (client); PUBLIC_URL, HTTP_HOSTS, HTTP_TLS_CERT,\n  HTTP_TLS_KEY, CLIENT_CA_CERT and PLATFORM_TIMEZONE (server/full).\n",
+        "Usage: sqlaudit-platform-setup [/quiet | --quiet | -quiet] [/installdir=<dir>] [/datadir=<dir>] [/role=full|server|client | /server | /client] [/extract=<dir>] [/uninstall] [/keepdata] [KEY=VALUE ...] [--lang es|en]\n\n  /quiet, /q, /silent   install or uninstall without a window (unattended mode)\n  /installdir=<dir>     installation directory\n  /datadir=<dir>        data directory\n  /role=full|server|client  installed role (also ROLE=full|server|client)\n  /server, /client      shortcuts for /role=server and /role=client\n  /extract=<dir>        extract the payload into <dir> and exit\n  /uninstall            uninstall the platform\n  /keepdata             with /uninstall: keep the data directory\n  --help                show this help and exit\n  --lang es|en          interface language (default es)\n  SQLAUDIT_LANG         environment variable; --lang takes priority\n\n  Direct TLS: HTTP_TLS_CERT and HTTP_TLS_KEY are validated and copied to the\n  managed paths <DATA_DIR>\\portal-tls.crt and <DATA_DIR>\\portal-tls.key (key\n  ACL restricted to current user, Administrators and SYSTEM). To renew the\n  certificate, replace those files or upload it in Settings; the service reloads\n  it without reinstalling.\n\nVariables: HTTP_ADDR, GRPC_ADDR, ADVERTISE_ADDR, INSTALL_DIR, DATA_DIR, LAUNCH,\n  SERVER_URL and CA_CERT (client); PUBLIC_URL, HTTP_HOSTS, HTTP_TLS_CERT,\n  HTTP_TLS_KEY, CLIENT_CA_CERT and PLATFORM_TIMEZONE (server/full).\n",
     ),
     (
         "platform_setup.args.role_invalid",
@@ -2419,7 +2431,19 @@ pub static EN: &[(&str, &str)] = &[
     ),
     (
         "platform_setup.core.cannot_write_tls_cert",
-        "cannot write converted TLS certificate {path}: {error}",
+        "cannot write managed TLS certificate {path}: {error}",
+    ),
+    (
+        "platform_setup.core.cannot_write_tls_key",
+        "cannot write managed TLS key {path}: {error}",
+    ),
+    (
+        "platform_setup.core.tls_managed",
+        "[OK] portal TLS certificate and key stored at managed paths ({cert}, {key}); replace these files or upload a new certificate in Settings to renew it without reinstalling",
+    ),
+    (
+        "platform_setup.core.tls_rollback_failed",
+        "could not restore previous TLS file: {error}",
     ),
     (
         "platform_setup.core.firewall_added",
@@ -2584,11 +2608,11 @@ pub static EN: &[(&str, &str)] = &[
     ),
     (
         "platform_setup.ui.tls_cert_info",
-        "Server TLS certificate as PEM (full chain) or DER .cer/.crt; must be provided with the key.",
+        "Server TLS certificate as PEM (full chain) or DER .cer/.crt; must be provided with the key. It is copied to the data directory as portal-tls.crt.",
     ),
     (
         "platform_setup.ui.tls_key_info",
-        "Server TLS private key in PEM format.",
+        "Server TLS private key in PEM format. It is copied to the data directory as portal-tls.key with a restricted ACL.",
     ),
     (
         "platform_setup.ui.tls_hosts_info",
