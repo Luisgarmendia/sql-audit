@@ -117,6 +117,8 @@ Publication (parent, 2026-12-27): branch pushed and PR #29 opened (https://githu
 
 - L8 (user, verbatim): "Dale hazlo" — approval to implement T5d (signed expires plus optional next_key for key rotation) on this branch before the merge.
 
+T5d closure (parent, 2026-12-27): go test ./... 23 ok / 0 FAIL, go vet clean, cargo clippy --workspace --all-targets -D warnings clean, agent workspace 18 test targets ok, desktop 1100 tests ok, web 497 pass, buf lint and buf breaking vs main ok, govulncheck no vulnerabilities. Pushed; PR #29 CI green (agent pass 2m26s, control-plane pass 1m0s). Merge is the user's decision.
+
 ## Log
 - L1 (user, verbatim): "Quiero que tratemos de analizar todo mi repositorio buscando brechas de seguridad en todo el proceso y me las listes para ver como podemos arreglarlas dejame tambien los cve para verificarlos"
 - L2 (user, verbatim): "Ok listo todo y vamos resolviendo todo en esta versión"
