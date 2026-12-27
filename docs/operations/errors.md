@@ -117,8 +117,10 @@ Non-`/api` paths skip authentication and go straight to the static file handler
 | 400 | `port must be between 1 and 65535` | SMTP port out of range | `control-plane/internal/api/settings.go:handleSMTPSettings` |
 | 400 | `tls must be starttls, tls or none` | unknown SMTP TLS mode | `control-plane/internal/api/settings.go:handleSMTPSettings` |
 | 400 | `password required when host, port or user changes` | SMTP password missing while changing connection fields | `control-plane/internal/api/settings.go:handleSMTPSettings` |
+| 400 | `host is not an allowed outbound target` | SMTP host rejected by the target guard (link-local, multicast or unspecified) | `control-plane/internal/api/settings.go:putSMTP` |
 | 503 | `smtp settings storage is not available` | no SMTP store wired into the handler | `control-plane/internal/api/settings.go:handleSMTPSettings` |
 | 400 | `SMTP is not configured` | test requested without an SMTP host | `control-plane/internal/api/settings.go:handleSMTPTest` |
+| 400 | `SMTP host is not an allowed outbound target` | stored SMTP host rejected by the target guard on test | `control-plane/internal/api/settings.go:handleSMTPTest` |
 | 400 | `no recipient: provide to, or configure from or user` | test mail has no recipient | `control-plane/internal/api/settings.go:handleSMTPTest` |
 | 400 | `to must be a comma-separated list of valid email addresses` | invalid recipient list | `control-plane/internal/api/settings.go:handleSMTPTest` |
 | 502 | `SMTP test failed: <category>` | delivery failed; category is `connection failed`, `TLS handshake failed`, `authentication failed`, `sender or recipient rejected` or the default `send failed` | `control-plane/internal/api/settings.go:handleSMTPTest`, `control-plane/internal/rules/notify.go:SMTPFailure` |
