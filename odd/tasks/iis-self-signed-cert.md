@@ -16,3 +16,4 @@
 
 ## Log
 - L1 User requested one-click self-signed cert creation filling everything needed; spec S2-S3.
+- L2 T1 completed: 181 platform_setup tests passed with parity 1; code committed by parent. T2 release notes prepared.

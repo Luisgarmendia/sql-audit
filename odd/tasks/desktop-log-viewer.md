@@ -11,3 +11,4 @@
 
 ## Log
 - L1 User asked for in-app log viewer in Ajustes › Registros; spec S2-S3.
+- L2 T1 completed: desktop log viewer implemented with lib tests 454 and bin tests 418; commit 2125500. T2 release notes prepared; pending parent sign/CI/tag/Release.

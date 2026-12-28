@@ -3,6 +3,33 @@
 Cambios que notan quienes usan el producto, versión por versión. Cada versión
 agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
+## [0.1.82] - 2026-12-27
+
+### Antes de actualizar
+
+- Haga una copia de seguridad antes de actualizar.
+- Actualice el instalador y las consolas web y de escritorio juntos; la actualización no
+  requiere migración de la base de datos.
+
+### Novedades
+
+- El instalador en modo IIS ofrece el botón «Crear certificado autofirmado»: crea en el
+  servidor un certificado para el host público con nombre coincidente, uso de
+  autenticación de servidor, clave privada, vigencia de un año y clave exportable; lo
+  selecciona automáticamente y no muestra ninguna ventana de PowerShell.
+- Al crear el certificado autofirmado, el instalador exporta su parte pública a un
+  archivo PEM en la carpeta de datos y muestra la ruta para indicarla como CA de
+  confianza en los escritorios o importarla en el almacén raíz de los clientes.
+- Ajustes › Registros del escritorio ahora es un visor integrado del registro: muestra el
+  final del log con desplazamiento, ajuste de líneas largas, actualización automática
+  mientras la sección está visible, seguimiento del final, pausa, botón de actualizar y
+  copia completa del registro; conserva los botones para abrir la carpeta o el archivo.
+
+### Correcciones
+
+- La creación del certificado autofirmado informa un error claro si falta la URL pública
+  o si el instalador no se ejecuta como administrador, sin modificar IIS.
+
 ## [0.1.81] - 2026-12-27
 
 ### Antes de actualizar
