@@ -881,6 +881,12 @@ pub static ES: &[(&str, &str)] = &[
     ),
     ("platform_setup.ui.log_file", "Log file"),
     ("platform_setup.ui.open_log", "Open log"),
+    ("platform_setup.ui.log_copy", "Copiar registro"),
+    ("platform_setup.ui.log_copied", "Registro copiado"),
+    (
+        "platform_setup.ui.log_scroll_hint",
+        "Rueda o PgUp/PgDn para desplazar · Ctrl+C copia todo el registro",
+    ),
     ("platform_setup.ui.running", "Running…"),
     ("platform_setup.ui.install_title", "Install"),
     (
@@ -2519,6 +2525,12 @@ pub static EN: &[(&str, &str)] = &[
     ),
     ("platform_setup.ui.log_file", "Log file"),
     ("platform_setup.ui.open_log", "Open log"),
+    ("platform_setup.ui.log_copy", "Copy log"),
+    ("platform_setup.ui.log_copied", "Log copied"),
+    (
+        "platform_setup.ui.log_scroll_hint",
+        "Scroll or PageUp/PageDown to navigate · Ctrl+C copies the full log",
+    ),
     ("platform_setup.ui.running", "Running…"),
     ("platform_setup.ui.install_title", "Install"),
     (

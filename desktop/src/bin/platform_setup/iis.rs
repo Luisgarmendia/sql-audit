@@ -328,6 +328,7 @@ pub fn appcmd_anonymous_auth_cmd(cfg: &InstallConfig) -> IisCommand {
         site,
         "-section:system.webServer/security/authentication/anonymousAuthentication",
         "/enabled:true",
+        "/commit:apphost",
     ])
 }
 
@@ -339,6 +340,7 @@ pub fn appcmd_windows_auth_cmd(cfg: &InstallConfig) -> IisCommand {
         site,
         "-section:system.webServer/security/authentication/windowsAuthentication",
         "/enabled:false",
+        "/commit:apphost",
     ])
 }
 
@@ -2528,6 +2530,61 @@ mod tests {
     }
 
     #[test]
+    fn appcmd_auth_commands_commit_to_apphost_with_exact_args() {
+        let cfg = iis_cfg(THUMB);
+        let anon = appcmd_anonymous_auth_cmd(&cfg);
+        assert_eq!(anon.program, APPCMD_EXE);
+        assert_eq!(
+            anon.args,
+            vec![
+                "set".to_string(),
+                "config".to_string(),
+                "SQL Audit Platform".to_string(),
+                "-section:system.webServer/security/authentication/anonymousAuthentication"
+                    .to_string(),
+                "/enabled:true".to_string(),
+                "/commit:apphost".to_string(),
+            ]
+        );
+        let win = appcmd_windows_auth_cmd(&cfg);
+        assert_eq!(win.program, APPCMD_EXE);
+        assert_eq!(
+            win.args,
+            vec![
+                "set".to_string(),
+                "config".to_string(),
+                "SQL Audit Platform".to_string(),
+                "-section:system.webServer/security/authentication/windowsAuthentication"
+                    .to_string(),
+                "/enabled:false".to_string(),
+                "/commit:apphost".to_string(),
+            ]
+        );
+        // Step 33: site-level authentication sections inherit a locked
+        // applicationHost section, so every site `set config` must commit there.
+        let (_, pre, _) = preflight_success();
+        let plan = plan_provision(&cfg, &pre);
+        let site_configs: Vec<&ProvisionStep> = plan
+            .steps
+            .iter()
+            .filter(|step| {
+                step.command.program == APPCMD_EXE
+                    && step.command.args.first().map(String::as_str) == Some("set")
+                    && step.command.args.get(1).map(String::as_str) == Some("config")
+                    && step.command.args.get(2).map(String::as_str) == Some("SQL Audit Platform")
+            })
+            .collect();
+        assert_eq!(site_configs.len(), 2, "{site_configs:?}");
+        for step in site_configs {
+            assert_eq!(
+                step.command.args.last().map(String::as_str),
+                Some("/commit:apphost"),
+                "{step:?}"
+            );
+        }
+    }
+
+    #[test]
     fn provision_plan_generates_safe_commands_and_web_config() {
         let cfg = iis_cfg(THUMB);
         let (_c, mut pre, _r) = preflight_success();
@@ -2556,8 +2613,14 @@ mod tests {
         assert!(all.contains(&format!("http add sslcert hostnameport=portal.example:443 certhash={THUMB} certstorename=MY appid={IIS_SSL_APP_ID}")), "{all}");
         assert!(all.contains("/bindings.[protocol='https',bindingInformation='*:443:portal.example'].sslFlags:1"), "{all}");
         assert!(!all.contains("[path='/']"), "{all}");
-        assert!(all.contains("anonymousAuthentication /enabled:true"), "{all}");
-        assert!(all.contains("windowsAuthentication /enabled:false"), "{all}");
+        assert!(
+            all.contains("anonymousAuthentication /enabled:true /commit:apphost"),
+            "{all}"
+        );
+        assert!(
+            all.contains("windowsAuthentication /enabled:false /commit:apphost"),
+            "{all}"
+        );
         assert!(all.contains("icacls.exe") && all.contains("IIS_IUSRS:(OI)(CI)RX"), "{all}");
         assert_eq!(plan.arr_previous, Some(pre.arr_previous.clone()));
         assert!(plan.marker_contents.contains("SQL Audit Platform"));

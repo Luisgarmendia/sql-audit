@@ -53,7 +53,9 @@ const MONO: &str = "Menlo";
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 const MONO: &str = "DejaVu Sans Mono";
 
-const VISIBLE_LINES: usize = 15;
+const LOG_TAIL_EPSILON: f32 = 4.0;
+const LOG_PAGE_FRACTION: f32 = 0.85;
+const LOG_LINE_STEP: f32 = 54.0;
 
 enum Initial {
     Install {
@@ -146,6 +148,165 @@ enum Step {
     Uninstalling,
     Done,
     Fatal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LogKey {
+    PageUp,
+    PageDown,
+    Home,
+    End,
+    LineUp,
+    LineDown,
+    Copy,
+}
+
+fn log_screen_visible(step: Step) -> bool {
+    matches!(step, Step::Install | Step::Uninstalling)
+}
+
+fn log_screen_key(
+    step: Step,
+    key: &str,
+    primary: bool,
+    shift: bool,
+    alt: bool,
+) -> Option<LogKey> {
+    if !log_screen_visible(step) || alt {
+        return None;
+    }
+    if primary {
+        return (key.eq_ignore_ascii_case("c") && !shift).then_some(LogKey::Copy);
+    }
+    match key {
+        "pageup" => Some(LogKey::PageUp),
+        "pagedown" => Some(LogKey::PageDown),
+        "home" => Some(LogKey::Home),
+        "end" => Some(LogKey::End),
+        "up" => Some(LogKey::LineUp),
+        "down" => Some(LogKey::LineDown),
+        _ => None,
+    }
+}
+
+fn log_copy_text(lines: &[String]) -> String {
+    lines.join("\n")
+}
+
+fn log_scroll_target(
+    action: LogKey,
+    current_y: f32,
+    max_y: f32,
+    page: f32,
+    line_step: f32,
+) -> Option<f32> {
+    let max_y = max_y.max(0.0);
+    let min_y = -max_y;
+    let current = current_y.clamp(min_y, 0.0);
+    match action {
+        LogKey::PageUp => Some((current + page.max(1.0)).min(0.0)),
+        LogKey::PageDown => Some((current - page.max(1.0)).max(min_y)),
+        LogKey::Home => Some(0.0),
+        LogKey::End => Some(min_y),
+        LogKey::LineUp => Some((current + line_step.max(1.0)).min(0.0)),
+        LogKey::LineDown => Some((current - line_step.max(1.0)).max(min_y)),
+        LogKey::Copy => None,
+    }
+}
+
+fn log_scrollbar_thumb(offset_y: f32, max_y: f32, viewport_h: f32) -> Option<(f32, f32)> {
+    if max_y <= 0.5 || viewport_h <= 0.0 {
+        return None;
+    }
+    let content_h = viewport_h + max_y;
+    let thumb_h = (viewport_h * viewport_h / content_h).clamp(24.0_f32.min(viewport_h), viewport_h);
+    let travel = (viewport_h - thumb_h).max(0.0);
+    let progress = (-offset_y / max_y).clamp(0.0, 1.0);
+    Some((progress * travel, thumb_h))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LogScrollState {
+    follow_tail: bool,
+}
+
+impl LogScrollState {
+    fn new() -> Self {
+        Self { follow_tail: true }
+    }
+
+    fn reset(&mut self) {
+        self.follow_tail = true;
+    }
+
+    fn is_at_tail(offset_y: f32, max_offset_y: f32) -> bool {
+        max_offset_y <= 0.0 || offset_y <= -max_offset_y + LOG_TAIL_EPSILON
+    }
+
+    fn observe(&mut self, offset_y: f32, max_offset_y: f32) {
+        self.follow_tail = Self::is_at_tail(offset_y, max_offset_y);
+    }
+
+    fn should_follow_new_output(&mut self, offset_y: f32, max_offset_y: f32) -> bool {
+        self.observe(offset_y, max_offset_y);
+        self.follow_tail
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LogPaneModel {
+    focused: bool,
+    copied: bool,
+    copy_seq: u64,
+}
+
+impl LogPaneModel {
+    fn new() -> Self {
+        Self {
+            focused: false,
+            copied: false,
+            copy_seq: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    fn focused(&self) -> bool {
+        self.focused
+    }
+
+    fn focus(&mut self) {
+        self.focused = true;
+    }
+
+    fn copied(&self) -> bool {
+        self.copied
+    }
+
+    fn mark_copied(&mut self) -> u64 {
+        self.copied = true;
+        self.copy_seq = self.copy_seq.wrapping_add(1);
+        self.copy_seq
+    }
+
+    fn clear_copied(&mut self, seq: u64) -> bool {
+        if self.copy_seq == seq && self.copied {
+            self.copied = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn copy_label_key(&self) -> &'static str {
+        if self.copied {
+            "platform_setup.ui.log_copied"
+        } else {
+            "platform_setup.ui.log_copy"
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -721,6 +882,9 @@ struct Wizard {
     field_layout: Option<(Item, Rc<EditFieldLayout>)>,
     timezone_selector: TimezoneSelector,
     timezone_scroll: ScrollHandle,
+    log_scroll: ScrollHandle,
+    log_scroll_state: LogScrollState,
+    log_pane: LogPaneModel,
     error: Option<String>,
     lines: Vec<String>,
     running: bool,
@@ -775,6 +939,9 @@ impl Wizard {
                     field_layout: None,
                     timezone_selector: TimezoneSelector::new(),
                     timezone_scroll: ScrollHandle::new(),
+                    log_scroll: ScrollHandle::new(),
+                    log_scroll_state: LogScrollState::new(),
+                    log_pane: LogPaneModel::new(),
                     error,
                     lines: Vec::new(),
                     running: false,
@@ -807,6 +974,9 @@ impl Wizard {
                     field_layout: None,
                     timezone_selector: TimezoneSelector::new(),
                     timezone_scroll: ScrollHandle::new(),
+                    log_scroll: ScrollHandle::new(),
+                    log_scroll_state: LogScrollState::new(),
+                    log_pane: LogPaneModel::new(),
                     error: None,
                     lines: Vec::new(),
                     running: false,
@@ -910,6 +1080,7 @@ impl Wizard {
             _ => self.step,
         };
         self.lines.clear();
+        self.reset_log_pane();
         self.success = false;
         self.error = None;
         cx.notify();
@@ -950,6 +1121,7 @@ impl Wizard {
         };
         let cfg = self.applied_config.clone();
         self.lines.clear();
+        self.reset_log_pane();
         self.running = true;
         self.success = false;
         self.outcome = None;
@@ -1035,6 +1207,7 @@ impl Wizard {
             keep_data: self.uninstall_role == InstallRole::Client || !self.delete_data,
         };
         self.lines.clear();
+        self.reset_log_pane();
         self.running = true;
         self.success = false;
         self.error = None;
@@ -1096,7 +1269,15 @@ impl Wizard {
                 }
             }
             let alive = this.update(cx, |this, cx| {
+                let follow = !batch.is_empty()
+                    && this.log_scroll_state.should_follow_new_output(
+                        f32::from(this.log_scroll.offset().y),
+                        f32::from(this.log_scroll.max_offset().y),
+                    );
                 this.lines.extend(batch);
+                if follow {
+                    this.log_scroll.scroll_to_bottom();
+                }
                 if let Some(info) = outcome {
                     this.outcome = Some(info);
                 }
@@ -1366,6 +1547,65 @@ impl Wizard {
         }
     }
 
+    fn reset_log_pane(&mut self) {
+        self.log_scroll = ScrollHandle::new();
+        self.log_scroll_state.reset();
+        self.log_pane.reset();
+    }
+
+    fn observe_log_scroll(&mut self) {
+        self.log_scroll_state.observe(
+            f32::from(self.log_scroll.offset().y),
+            f32::from(self.log_scroll.max_offset().y),
+        );
+    }
+
+    fn copy_log(&mut self, cx: &mut Context<Self>) {
+        let text = log_copy_text(&self.lines);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.log_pane.focus();
+        let seq = self.log_pane.mark_copied();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(2000))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.log_pane.clear_copied(seq) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn handle_log_key(&mut self, action: LogKey, cx: &mut Context<Self>) {
+        if action == LogKey::Copy {
+            self.copy_log(cx);
+            return;
+        }
+        self.log_pane.focus();
+        let offset = self.log_scroll.offset();
+        let max_offset = self.log_scroll.max_offset();
+        let viewport = f32::from(self.log_scroll.bounds().size.height);
+        let page = if viewport > 0.0 {
+            viewport * LOG_PAGE_FRACTION
+        } else {
+            LOG_LINE_STEP * 10.0
+        };
+        if let Some(target) = log_scroll_target(
+            action,
+            f32::from(offset.y),
+            f32::from(max_offset.y),
+            page,
+            LOG_LINE_STEP,
+        ) {
+            self.log_scroll.set_offset(point(offset.x, px(target)));
+            self.observe_log_scroll();
+            cx.notify();
+        }
+    }
+
     fn on_key_down(&mut self, event: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let mods = &event.keystroke.modifiers;
@@ -1406,6 +1646,10 @@ impl Wizard {
                 return self.next(cx);
             }
             _ => {}
+        }
+        if let Some(action) = log_screen_key(self.step, key, primary, shift, alt) {
+            self.handle_log_key(action, cx);
+            return;
         }
         match self.step {
             Step::Config => {
@@ -2285,18 +2529,63 @@ impl Wizard {
         col
     }
 
-    fn render_output(&self) -> Div {
-        let start = self.lines.len().saturating_sub(VISIBLE_LINES);
-        let mut out = div()
+    fn render_output(&mut self, cx: &mut Context<Self>) -> Div {
+        self.observe_log_scroll();
+        let focused = self.log_pane.focused();
+        let copy_button = div()
+            .id("platform-setup-log-copy")
+            .flex_none()
+            .px(px(10.0))
+            .py(px(3.0))
+            .border_1()
+            .border_color(rgb(if self.log_pane.copied() { OK } else { LINE2 }))
+            .text_color(rgb(if self.log_pane.copied() { OK } else { TEXT }))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(BG3)))
+            .child(i18n::t(self.log_pane.copy_label_key()))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.copy_log(cx);
+                }),
+            );
+        let toolbar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .flex_none()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(rgb(if focused { MUTED } else { FAINT }))
+                    .child(i18n::t("platform_setup.ui.log_scroll_hint").to_string()),
+            )
+            .child(copy_button);
+        let mut log_pane = div()
+            .id("platform-setup-log")
             .flex()
             .flex_col()
-            .p(px(10.0))
-            .border_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(BG2))
-            .h(px(330.0))
-            .overflow_hidden();
-        for line in &self.lines[start..] {
+            .gap(px(2.0))
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .w_full()
+            .pr(px(10.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.log_scroll)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.log_pane.focus();
+                    cx.notify();
+                }),
+            );
+        for line in &self.lines {
             let color = if line.contains("[OK]") {
                 OK
             } else if line.contains("[FAIL]") {
@@ -2306,9 +2595,51 @@ impl Wizard {
             } else {
                 MUTED
             };
-            out = out.child(div().text_color(rgb(color)).child(line.clone()));
+            log_pane = log_pane.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(rgb(color))
+                    .child(line.clone()),
+            );
         }
-        out
+        let scrollbar = log_scrollbar_thumb(
+            f32::from(self.log_scroll.offset().y),
+            f32::from(self.log_scroll.max_offset().y),
+            f32::from(self.log_scroll.bounds().size.height),
+        )
+        .map(|(top, height)| {
+            div()
+                .absolute()
+                .top(px(top))
+                .right(px(1.0))
+                .w(px(4.0))
+                .h(px(height))
+                .rounded_sm()
+                .bg(rgb(if focused { ACCENT } else { LINE2 }))
+        });
+        let pane_wrap = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(log_pane)
+            .children(scrollbar);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .p(px(10.0))
+            .border_1()
+            .border_color(rgb(if focused { ACCENT } else { LINE }))
+            .bg(rgb(BG2))
+            .h(px(360.0))
+            .overflow_hidden()
+            .child(toolbar)
+            .child(pane_wrap)
     }
 
     fn log_row(&self, cx: &mut Context<Self>) -> Div {
@@ -2331,7 +2662,7 @@ impl Wizard {
     }
 
     fn render_job(
-        &self,
+        &mut self,
         title: &str,
         ok_text: &str,
         fail_text: &str,
@@ -2349,7 +2680,7 @@ impl Wizard {
             .flex_col()
             .gap(px(10.0))
             .child(heading(title))
-            .child(self.render_output())
+            .child(self.render_output(cx))
             .child(div().text_color(rgb(color)).child(text.to_string()));
         if !self.running && !self.success {
             col = col.child(self.log_row(cx));
@@ -3941,6 +4272,162 @@ mod tests {
         form.http_addr = "x".into();
         form.focus_field(Item::Http);
         assert_eq!(form.edit_state(Item::Http).range(&form.http_addr), 1..1);
+    }
+
+    #[test]
+    fn log_copy_text_returns_complete_untruncated_log() {
+        let lines: Vec<String> = (1..=40)
+            .map(|i| format!("line {i} with a long diagnostic message"))
+            .collect();
+        let text = log_copy_text(&lines);
+        assert_eq!(text, lines.join("\n"));
+        assert!(text.contains("line 1 ") && text.contains("line 40 "));
+        assert_eq!(log_copy_text(&[]), "");
+        assert_eq!(log_copy_text(&["one".into(), "two".into()]), "one\ntwo");
+        assert_eq!(
+            log_copy_text(&["one".into(), "".into(), "three".into()]),
+            "one\n\nthree"
+        );
+    }
+
+    #[test]
+    fn log_scroll_state_follows_tail_and_releases_while_reading_above() {
+        let mut state = LogScrollState::new();
+        assert!(state.follow_tail);
+        assert!(state.should_follow_new_output(0.0, 0.0));
+        assert!(state.should_follow_new_output(-200.0, 200.0));
+        assert!(state.should_follow_new_output(-198.0, 200.0));
+        assert!(!state.should_follow_new_output(-80.0, 200.0));
+        assert!(!state.should_follow_new_output(-80.0, 200.0));
+        state.observe(-200.0, 200.0);
+        assert!(state.follow_tail);
+        state.observe(-50.0, 200.0);
+        assert!(!state.follow_tail);
+        state.reset();
+        assert!(state.follow_tail);
+    }
+
+    #[test]
+    fn log_keyboard_navigation_pages_home_end_arrows_and_clamps() {
+        assert_eq!(
+            log_scroll_target(LogKey::PageUp, -100.0, 200.0, 90.0, 18.0),
+            Some(-10.0)
+        );
+        assert_eq!(
+            log_scroll_target(LogKey::PageDown, -100.0, 200.0, 90.0, 18.0),
+            Some(-190.0)
+        );
+        assert_eq!(
+            log_scroll_target(LogKey::PageUp, -20.0, 200.0, 90.0, 18.0),
+            Some(0.0)
+        );
+        assert_eq!(
+            log_scroll_target(LogKey::PageDown, -180.0, 200.0, 90.0, 18.0),
+            Some(-200.0)
+        );
+        assert_eq!(
+            log_scroll_target(LogKey::Home, -150.0, 200.0, 90.0, 18.0),
+            Some(0.0)
+        );
+        assert_eq!(
+            log_scroll_target(LogKey::End, -150.0, 200.0, 90.0, 18.0),
+            Some(-200.0)
+        );
+        assert_eq!(
+            log_scroll_target(LogKey::LineUp, -100.0, 200.0, 90.0, 18.0),
+            Some(-82.0)
+        );
+        assert_eq!(
+            log_scroll_target(LogKey::LineDown, -100.0, 200.0, 90.0, 18.0),
+            Some(-118.0)
+        );
+        assert_eq!(
+            log_scroll_target(LogKey::Copy, -100.0, 200.0, 90.0, 18.0),
+            None
+        );
+        assert_eq!(
+            log_scroll_target(LogKey::PageDown, 0.0, 0.0, 90.0, 18.0),
+            Some(0.0)
+        );
+    }
+
+    #[test]
+    fn log_keys_route_only_on_visible_log_screens() {
+        assert!(!log_screen_visible(Step::Welcome));
+        assert!(!log_screen_visible(Step::Config));
+        assert!(!log_screen_visible(Step::Done));
+        assert!(log_screen_visible(Step::Install));
+        assert!(log_screen_visible(Step::Uninstalling));
+        for step in [Step::Install, Step::Uninstalling] {
+            assert_eq!(
+                log_screen_key(step, "pageup", false, false, false),
+                Some(LogKey::PageUp)
+            );
+            assert_eq!(
+                log_screen_key(step, "pagedown", false, false, false),
+                Some(LogKey::PageDown)
+            );
+            assert_eq!(
+                log_screen_key(step, "home", false, false, false),
+                Some(LogKey::Home)
+            );
+            assert_eq!(
+                log_screen_key(step, "end", false, false, false),
+                Some(LogKey::End)
+            );
+            assert_eq!(
+                log_screen_key(step, "up", false, false, false),
+                Some(LogKey::LineUp)
+            );
+            assert_eq!(
+                log_screen_key(step, "down", false, false, false),
+                Some(LogKey::LineDown)
+            );
+            assert_eq!(
+                log_screen_key(step, "c", true, false, false),
+                Some(LogKey::Copy)
+            );
+            assert_eq!(log_screen_key(step, "c", false, false, false), None);
+            assert_eq!(log_screen_key(step, "pageup", false, false, true), None);
+        }
+        assert_eq!(log_screen_key(Step::Config, "pageup", false, false, false), None);
+        assert_eq!(log_screen_key(Step::Config, "c", true, false, false), None);
+        assert_eq!(log_screen_key(Step::Done, "c", true, false, false), None);
+    }
+
+    #[test]
+    fn log_pane_model_tracks_focus_and_copy_feedback() {
+        let mut pane = LogPaneModel::new();
+        assert!(!pane.focused());
+        assert!(!pane.copied());
+        assert_eq!(pane.copy_label_key(), "platform_setup.ui.log_copy");
+        pane.focus();
+        assert!(pane.focused());
+        let seq = pane.mark_copied();
+        assert!(pane.copied());
+        assert_eq!(pane.copy_label_key(), "platform_setup.ui.log_copied");
+        let seq2 = pane.mark_copied();
+        assert_ne!(seq, seq2);
+        assert!(!pane.clear_copied(seq));
+        assert!(pane.copied());
+        assert!(pane.clear_copied(seq2));
+        assert!(!pane.copied());
+        pane.reset();
+        assert!(!pane.focused());
+        assert!(!pane.copied());
+    }
+
+    #[test]
+    fn log_copy_strings_are_bilingual() {
+        let _locale = crate::test_locale(Lang::Es);
+        assert_eq!(i18n::t("platform_setup.ui.log_copy"), "Copiar registro");
+        assert_eq!(i18n::t("platform_setup.ui.log_copied"), "Registro copiado");
+        assert!(!i18n::t("platform_setup.ui.log_scroll_hint").trim().is_empty());
+
+        crate::apply_language(Lang::En);
+        assert_eq!(i18n::t("platform_setup.ui.log_copy"), "Copy log");
+        assert_eq!(i18n::t("platform_setup.ui.log_copied"), "Log copied");
+        assert!(!i18n::t("platform_setup.ui.log_scroll_hint").trim().is_empty());
     }
 
     #[test]
