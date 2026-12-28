@@ -64,6 +64,7 @@ impl ControlPlane {
     /// while SSE is live and 15s when disconnected; auto refresh off disables
     /// it; manual refresh is independent.
     pub(super) fn poll_tick(&mut self, cx: &mut Context<Self>) {
+        self.poll_desktop_log(cx);
         if self.unauthorized || !self.auto_refresh || self.needs_login() {
             return;
         }

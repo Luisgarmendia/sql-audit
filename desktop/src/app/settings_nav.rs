@@ -488,7 +488,8 @@ impl ControlPlane {
         (availability, active)
     }
 
-    fn clear_settings_section_focus(&mut self) {
+    pub(super) fn clear_settings_section_focus(&mut self) {
+        self.desktop_log.blur();
         self.retention_focused = false;
         self.smtp.blur();
         self.ldap.blur();
@@ -534,6 +535,9 @@ impl ControlPlane {
             self.settings_nav.focus(section);
         } else {
             self.settings_nav.blur_rail();
+        }
+        if changed && section == SettingsSection::Logs {
+            self.refresh_desktop_log(false, cx);
         }
         self.reveal_settings_rail(section, availability);
         cx.notify();

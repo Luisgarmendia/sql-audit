@@ -45,6 +45,7 @@ mod backup_model;
 mod backup_view;
 mod certificates_view;
 mod channels_model;
+mod desktop_log_view;
 mod channels_view;
 mod evidence_model;
 mod health_detail;
@@ -2386,6 +2387,9 @@ pub struct ControlPlane {
     settings_nav: settings_nav::SettingsNavState,
     settings_pane_scroll: ScrollHandle,
     settings_rail_scroll: ScrollHandle,
+    desktop_log: logging::LogViewerState,
+    desktop_log_scroll: ScrollHandle,
+    desktop_log_text: SharedString,
     retention_draft: String,
     retention_edit: EditState,
     retention_focused: bool,
@@ -2529,6 +2533,9 @@ impl ControlPlane {
             settings_nav: settings_nav::SettingsNavState::default(),
             settings_pane_scroll: ScrollHandle::new(),
             settings_rail_scroll: ScrollHandle::new(),
+            desktop_log: logging::LogViewerState::new(),
+            desktop_log_scroll: ScrollHandle::new(),
+            desktop_log_text: SharedString::from(String::new()),
             retention_draft: String::new(),
             retention_edit: EditState::default(),
             retention_focused: false,
@@ -4069,6 +4076,9 @@ impl ControlPlane {
             if view == View::Settings {
                 self.refresh_zone_options(cx);
             }
+            if view != View::Settings {
+                self.desktop_log.blur();
+            }
             self.smtp.close();
             self.ldap.close();
             self.archive.blur();
@@ -4103,6 +4113,9 @@ impl ControlPlane {
                 self.refresh_backup_settings(cx);
                 self.refresh_security(cx);
                 self.refresh_portal_tls(cx);
+                if self.desktop_log_visible() {
+                    self.refresh_desktop_log(false, cx);
+                }
             }
             if view == View::Agents {
                 self.probe_remote(cx);
@@ -4970,6 +4983,9 @@ impl ControlPlane {
         }
         self.blur_backup_if_other_focused();
         if self.text_field_key(event, cx) {
+            return;
+        }
+        if self.desktop_log_key_event(event, cx) {
             return;
         }
         if self.needs_login() {
@@ -9955,6 +9971,7 @@ impl ControlPlane {
                     })),
                 ),
         )
+        .child(self.render_desktop_log_viewer(cx))
         .child(
             div()
                 .pt(px(6.0))
@@ -10444,6 +10461,10 @@ impl Render for ControlPlane {
                     }
                     if this.statement_focused {
                         this.statement_focused = false;
+                        cx.notify();
+                    }
+                    if this.desktop_log.focused {
+                        this.desktop_log.blur();
                         cx.notify();
                     }
                     if this.label_focused {

@@ -5,9 +5,10 @@
 //! most [`MAX_LOG_FILES`] files of about [`MAX_LOG_BYTES`] are kept.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use chrono::Utc;
 
@@ -16,6 +17,9 @@ use crate::i18n;
 pub const LOG_FILE_NAME: &str = "desktop.log";
 pub const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 pub const MAX_LOG_FILES: usize = 3;
+pub const LOG_VIEW_MAX_BYTES: usize = 256 * 1024;
+pub const LOG_VIEW_MAX_LINES: usize = 1000;
+pub const LOG_TAIL_EPSILON: f32 = 4.0;
 
 const APP_FOLDER: &str = "SQL Audit Platform";
 const REDACTED: &str = "[redacted]";
@@ -511,6 +515,328 @@ pub fn open(action: LogAction) -> Result<(), String> {
         .map_err(|err| format!("{program}: {err}"))
 }
 
+/// Snapshot of the bounded desktop log tail shown in `Ajustes › Registros`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LogTail {
+    pub content: String,
+    pub truncated: bool,
+    pub line_count: usize,
+    pub total_bytes: u64,
+    pub bytes_read: usize,
+    pub modified: Option<SystemTime>,
+    pub missing: bool,
+    pub error: Option<String>,
+}
+
+/// Decoded, bounded text of a log tail before adding file metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TailContent {
+    pub content: String,
+    pub truncated: bool,
+    pub line_count: usize,
+    pub bytes_read: usize,
+}
+
+/// Where the log pane should scroll after new content arrived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogScrollIntent {
+    Preserve,
+    Bottom,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LogFingerprint {
+    Missing,
+    Present { len: u64, modified: Option<SystemTime> },
+    Error(String),
+}
+
+/// Pure viewer state: bounded tail, follow-tail, pause, copy feedback and
+/// change detection by file length/mtime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogViewerState {
+    pub tail: LogTail,
+    pub follow_tail: bool,
+    pub paused: bool,
+    pub focused: bool,
+    pub copied: bool,
+    pub revision: u64,
+    fingerprint: Option<LogFingerprint>,
+    scroll_intent: Option<LogScrollIntent>,
+    copy_seq: u64,
+}
+
+impl Default for LogViewerState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LogViewerState {
+    pub fn new() -> Self {
+        Self {
+            tail: LogTail::default(),
+            follow_tail: true,
+            paused: false,
+            focused: false,
+            copied: false,
+            revision: 0,
+            fingerprint: None,
+            scroll_intent: None,
+            copy_seq: 0,
+        }
+    }
+
+    /// Reads the log file tail unless its fingerprint is unchanged (or
+    /// `force` asks for a fresh read). Returns whether anything changed.
+    pub fn refresh(&mut self, path: &Path, force: bool) -> bool {
+        let fingerprint = file_fingerprint(path);
+        if !force
+            && self.tail.error.is_none()
+            && self.fingerprint.as_ref() == Some(&fingerprint)
+        {
+            return false;
+        }
+        let tail = read_log_tail(path);
+        let changed = self.apply_tail(tail);
+        self.fingerprint = Some(fingerprint);
+        changed
+    }
+
+    /// Auto-refresh entry point: does nothing while paused.
+    pub fn auto_refresh(&mut self, path: &Path) -> bool {
+        if self.paused {
+            false
+        } else {
+            self.refresh(path, false)
+        }
+    }
+
+    pub fn apply_tail(&mut self, tail: LogTail) -> bool {
+        let content_changed =
+            tail.content != self.tail.content || tail.line_count != self.tail.line_count;
+        let changed = content_changed || tail != self.tail;
+        if content_changed {
+            self.revision = self.revision.wrapping_add(1);
+            self.scroll_intent = Some(if self.follow_tail {
+                LogScrollIntent::Bottom
+            } else {
+                LogScrollIntent::Preserve
+            });
+        }
+        if changed {
+            self.tail = tail;
+        }
+        changed
+    }
+
+    /// Records the user's scroll position: at the tail keeps follow-tail on,
+    /// scrolling above disables it until they return to the bottom.
+    pub fn observe_scroll(&mut self, offset_y: f32, max_offset_y: f32) {
+        self.follow_tail = at_tail(offset_y, max_offset_y);
+    }
+
+    /// Explicit Follow action: return to the bottom and resume follow-tail.
+    pub fn follow_bottom(&mut self) {
+        self.follow_tail = true;
+        self.scroll_intent = Some(LogScrollIntent::Bottom);
+    }
+
+    pub fn take_scroll_intent(&mut self) -> Option<LogScrollIntent> {
+        self.scroll_intent.take()
+    }
+
+    pub fn toggle_pause(&mut self) {
+        self.paused = !self.paused;
+    }
+
+    pub fn focus(&mut self) {
+        self.focused = true;
+    }
+
+    pub fn blur(&mut self) {
+        self.focused = false;
+    }
+
+    pub fn copy_text(&self) -> &str {
+        &self.tail.content
+    }
+
+    pub fn mark_copied(&mut self) -> u64 {
+        self.copied = true;
+        self.copy_seq = self.copy_seq.wrapping_add(1);
+        self.copy_seq
+    }
+
+    pub fn clear_copied(&mut self, seq: u64) -> bool {
+        if self.copy_seq == seq && self.copied {
+            self.copied = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Scroll offset to apply after a refresh: bottom when following the
+    /// tail, otherwise the user's previous offset clamped to the new range.
+    pub fn scroll_offset_after_refresh(
+        offset_y: f32,
+        max_offset_y: f32,
+        follow_tail: bool,
+    ) -> f32 {
+        let max = max_offset_y.max(0.0);
+        if follow_tail {
+            -max
+        } else {
+            offset_y.clamp(-max, 0.0)
+        }
+    }
+}
+
+/// Whether a scroll offset is at the bottom (within a small pixel epsilon).
+pub fn at_tail(offset_y: f32, max_offset_y: f32) -> bool {
+    max_offset_y <= 0.0 || offset_y <= -max_offset_y + LOG_TAIL_EPSILON
+}
+
+fn file_fingerprint(path: &Path) -> LogFingerprint {
+    match fs::metadata(path) {
+        Ok(metadata) => LogFingerprint::Present {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        },
+        Err(err) if err.kind() == ErrorKind::NotFound => LogFingerprint::Missing,
+        Err(err) => LogFingerprint::Error(err.to_string()),
+    }
+}
+
+/// Bounded tail of an in-memory byte slice, used by tests and the file reader.
+/// When bytes are cut mid-line, the partial first line is dropped unless the
+/// rest is one huge line that would otherwise become empty.
+pub fn tail_from_bytes(bytes: &[u8], max_bytes: usize, max_lines: usize) -> TailContent {
+    let limit = max_bytes.max(1);
+    if bytes.len() > limit {
+        let start = bytes.len() - limit;
+        let aligned = bytes.get(start.saturating_sub(1)) == Some(&b'\n');
+        decode_tail(&bytes[start..], true, aligned, max_lines)
+    } else {
+        decode_tail(bytes, false, true, max_lines)
+    }
+}
+
+fn decode_tail(
+    chunk: &[u8],
+    byte_truncated: bool,
+    aligned_start: bool,
+    max_lines: usize,
+) -> TailContent {
+    let decoded = String::from_utf8_lossy(chunk);
+    let mut text = decoded.as_ref();
+    let mut truncated = byte_truncated;
+    if byte_truncated && !aligned_start {
+        if let Some(position) = text.find('\n') {
+            if position + 1 < text.len() {
+                text = &text[position + 1..];
+            }
+        }
+    }
+    let mut segments: Vec<&str> = text.split_inclusive('\n').collect();
+    if max_lines > 0 && segments.len() > max_lines {
+        let drop = segments.len() - max_lines;
+        segments.drain(..drop);
+        truncated = true;
+    }
+    TailContent {
+        content: segments.concat(),
+        line_count: segments.len(),
+        truncated,
+        bytes_read: chunk.len(),
+    }
+}
+
+/// Reads at most [`LOG_VIEW_MAX_BYTES`] and [`LOG_VIEW_MAX_LINES`] from the
+/// end of `path`; never panics on missing, unreadable or invalid UTF-8 input.
+pub fn read_log_tail(path: &Path) -> LogTail {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return LogTail {
+                missing: true,
+                ..Default::default()
+            }
+        }
+        Err(err) => {
+            return LogTail {
+                error: Some(err.to_string()),
+                ..Default::default()
+            }
+        }
+    };
+    let total_bytes = metadata.len();
+    let modified = metadata.modified().ok();
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return LogTail {
+                missing: true,
+                ..Default::default()
+            }
+        }
+        Err(err) => {
+            return LogTail {
+                total_bytes,
+                modified,
+                error: Some(err.to_string()),
+                ..Default::default()
+            }
+        }
+    };
+    match read_tail_content(&mut file, total_bytes) {
+        Ok(tail) => LogTail {
+            content: tail.content,
+            truncated: tail.truncated,
+            line_count: tail.line_count,
+            total_bytes,
+            bytes_read: tail.bytes_read,
+            modified,
+            missing: false,
+            error: None,
+        },
+        Err(err) => LogTail {
+            total_bytes,
+            modified,
+            error: Some(err.to_string()),
+            ..Default::default()
+        },
+    }
+}
+
+fn read_tail_content(file: &mut File, total_bytes: u64) -> std::io::Result<TailContent> {
+    let limit = LOG_VIEW_MAX_BYTES as u64;
+    let (start, byte_truncated) = if total_bytes > limit {
+        (total_bytes - limit, true)
+    } else {
+        (0, false)
+    };
+    let aligned = if byte_truncated && start > 0 {
+        file.seek(SeekFrom::Start(start - 1))?;
+        let mut probe = [0u8; 1];
+        file.read_exact(&mut probe)?;
+        probe[0] == b'\n'
+    } else {
+        true
+    };
+    file.seek(SeekFrom::Start(start))?;
+    let mut chunk = Vec::with_capacity((total_bytes - start).min(limit) as usize);
+    let mut limited = (&mut *file).take(limit);
+    limited.read_to_end(&mut chunk)?;
+    Ok(decode_tail(
+        &chunk,
+        byte_truncated,
+        aligned,
+        LOG_VIEW_MAX_LINES,
+    ))
+}
+
 /// Panic hook: writes the message and location through the logger, then runs
 /// the previous hook (which prints and aborts or unwinds as usual).
 pub fn install_panic_hook() {
@@ -686,5 +1012,224 @@ mod tests {
         assert_eq!(short_error("a\n b\t c", 20), "a b c");
         assert_eq!(short_error("abcdef", 4), "abc…");
         assert_eq!(short_error("abc", 4), "abc");
+    }
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "sql-audit-log-test-{tag}-{}-{stamp}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn tail_from_bytes_handles_small_exact_and_line_boundaries() {
+        let small = tail_from_bytes(b"one\ntwo\n", 100, 10);
+        assert_eq!(small.content, "one\ntwo\n");
+        assert_eq!(small.line_count, 2);
+        assert!(!small.truncated);
+        assert_eq!(small.bytes_read, 8);
+
+        let exact = tail_from_bytes(b"aaa\nbbb\n", 8, 10);
+        assert_eq!(exact.content, "aaa\nbbb\n");
+        assert_eq!(exact.line_count, 2);
+        assert!(!exact.truncated);
+
+        let mid_line = tail_from_bytes(b"aaa\nbbb\n", 7, 10);
+        assert_eq!(mid_line.content, "bbb\n");
+        assert_eq!(mid_line.line_count, 1);
+        assert!(mid_line.truncated);
+        assert_eq!(mid_line.bytes_read, 7);
+
+        let aligned = tail_from_bytes(b"aaa\nbbb\n", 4, 10);
+        assert_eq!(aligned.content, "bbb\n");
+        assert_eq!(aligned.line_count, 1);
+        assert!(aligned.truncated);
+    }
+
+    #[test]
+    fn tail_from_bytes_caps_lines_and_keeps_long_lines() {
+        let lines = tail_from_bytes(b"a\nb\nc\nd\ne\n", 100, 3);
+        assert_eq!(lines.content, "c\nd\ne\n");
+        assert_eq!(lines.line_count, 3);
+        assert!(lines.truncated);
+
+        let long = tail_from_bytes(b"0123456789", 4, 10);
+        assert_eq!(long.content, "6789");
+        assert_eq!(long.line_count, 1);
+        assert!(long.truncated);
+        assert_eq!(long.bytes_read, 4);
+    }
+
+    #[test]
+    fn read_log_tail_reads_small_missing_invalid_and_large_files() {
+        let dir = TempDir::new("read");
+        let small_path = dir.path().join("small.log");
+        fs::write(&small_path, "line one\nline two\n").unwrap();
+        let small = read_log_tail(&small_path);
+        assert!(!small.missing && small.error.is_none());
+        assert_eq!(small.content, "line one\nline two\n");
+        assert_eq!(small.line_count, 2);
+        assert!(!small.truncated);
+        assert_eq!(small.total_bytes, 18);
+        assert_eq!(small.bytes_read, 18);
+        assert!(small.modified.is_some());
+
+        let missing = read_log_tail(&dir.path().join("missing.log"));
+        assert!(missing.missing);
+        assert!(missing.error.is_none());
+        assert_eq!(missing.content, "");
+        assert_eq!(missing.line_count, 0);
+
+        let invalid_path = dir.path().join("invalid.log");
+        fs::write(&invalid_path, b"ok\n\xff\xfe\nend\n").unwrap();
+        let invalid = read_log_tail(&invalid_path);
+        assert!(!invalid.missing && invalid.error.is_none());
+        assert_eq!(invalid.line_count, 3);
+        assert!(invalid.content.contains('\u{fffd}'));
+
+        let large_path = dir.path().join("large.log");
+        let mut large = String::new();
+        for index in 0..4000 {
+            large.push_str(&format!(
+                "line {index:04} payload abcdefghijklmnopqrstuvwxyz0123456789\n"
+            ));
+        }
+        fs::write(&large_path, &large).unwrap();
+        let tail = read_log_tail(&large_path);
+        assert!(!tail.missing && tail.error.is_none());
+        assert!(tail.truncated);
+        assert_eq!(tail.line_count, LOG_VIEW_MAX_LINES);
+        assert!(tail.bytes_read <= LOG_VIEW_MAX_BYTES);
+        assert_eq!(tail.total_bytes, large.len() as u64);
+        assert!(tail.content.contains("line 3999 payload"));
+        assert!(!tail.content.contains("line 0000 payload"));
+
+        let unreadable = read_log_tail(dir.path());
+        assert!(!unreadable.missing);
+        assert!(unreadable.error.is_some());
+    }
+
+    #[test]
+    fn log_viewer_refresh_skips_unchanged_and_updates_on_append() {
+        let dir = TempDir::new("refresh");
+        let path = dir.path().join("desktop.log");
+        fs::write(&path, "one\n").unwrap();
+        let mut state = LogViewerState::new();
+        assert!(state.follow_tail && !state.paused);
+        assert!(state.refresh(&path, false));
+        assert_eq!(state.copy_text(), "one\n");
+        assert_eq!(state.revision, 1);
+        let revision = state.revision;
+        assert!(!state.refresh(&path, false));
+        assert_eq!(state.revision, revision);
+
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b"two\n").unwrap();
+        assert!(state.refresh(&path, false));
+        assert_eq!(state.copy_text(), "one\ntwo\n");
+        assert_eq!(state.revision, 2);
+    }
+
+    #[test]
+    fn log_viewer_follow_tail_keeps_scroll_when_reading_above() {
+        let dir = TempDir::new("follow");
+        let path = dir.path().join("desktop.log");
+        fs::write(&path, "one\n").unwrap();
+        let mut state = LogViewerState::new();
+        assert!(state.refresh(&path, false));
+        assert_eq!(state.take_scroll_intent(), Some(LogScrollIntent::Bottom));
+
+        state.observe_scroll(-50.0, 200.0);
+        assert!(!state.follow_tail);
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b"two\n").unwrap();
+        assert!(state.refresh(&path, false));
+        assert!(!state.follow_tail);
+        assert_eq!(state.take_scroll_intent(), Some(LogScrollIntent::Preserve));
+        assert_eq!(
+            LogViewerState::scroll_offset_after_refresh(-50.0, 300.0, state.follow_tail),
+            -50.0
+        );
+
+        state.observe_scroll(-300.0, 300.0);
+        assert!(state.follow_tail);
+        file.write_all(b"three\n").unwrap();
+        assert!(state.refresh(&path, false));
+        assert_eq!(state.take_scroll_intent(), Some(LogScrollIntent::Bottom));
+        assert_eq!(
+            LogViewerState::scroll_offset_after_refresh(-50.0, 400.0, true),
+            -400.0
+        );
+
+        state.observe_scroll(-20.0, 300.0);
+        assert!(!state.follow_tail);
+        state.follow_bottom();
+        assert!(state.follow_tail);
+        assert_eq!(state.take_scroll_intent(), Some(LogScrollIntent::Bottom));
+    }
+
+    #[test]
+    fn log_viewer_pause_blocks_auto_but_not_manual_refresh() {
+        let dir = TempDir::new("pause");
+        let path = dir.path().join("desktop.log");
+        fs::write(&path, "one\n").unwrap();
+        let mut state = LogViewerState::new();
+        assert!(state.auto_refresh(&path));
+        state.toggle_pause();
+        assert!(state.paused);
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b"two\n").unwrap();
+        assert!(!state.auto_refresh(&path));
+        assert_eq!(state.copy_text(), "one\n");
+        assert!(state.refresh(&path, true));
+        assert_eq!(state.copy_text(), "one\ntwo\n");
+        state.toggle_pause();
+        assert!(!state.paused);
+        file.write_all(b"three\n").unwrap();
+        assert!(state.auto_refresh(&path));
+        assert_eq!(state.copy_text(), "one\ntwo\nthree\n");
+    }
+
+    #[test]
+    fn log_viewer_copy_text_is_exact_and_tracks_copy_feedback() {
+        let mut state = LogViewerState::new();
+        let content = "first\nsecond \"quoted\" line\nthird\n";
+        state.apply_tail(LogTail {
+            content: content.to_string(),
+            line_count: 3,
+            total_bytes: content.len() as u64,
+            bytes_read: content.len(),
+            ..Default::default()
+        });
+        assert_eq!(state.copy_text(), content);
+        assert!(!state.copied);
+        let seq = state.mark_copied();
+        assert!(state.copied);
+        let second = state.mark_copied();
+        assert_ne!(seq, second);
+        assert!(!state.clear_copied(seq));
+        assert!(state.copied);
+        assert!(state.clear_copied(second));
+        assert!(!state.copied);
     }
 }
