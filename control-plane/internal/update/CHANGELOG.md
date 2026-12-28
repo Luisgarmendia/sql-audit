@@ -26,6 +26,9 @@ agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
   Windows del sitio en la configuración del servidor (`applicationHost.config`), como
   exige IIS; se corrige el error 33 que impedía completar el sitio y el enlace HTTPS
   después de crear el grupo y el sitio.
+- El escritorio y la consola de texto envían el largo del contenido en las peticiones sin cuerpo; se
+  corrige el error HTTP 411 al probar la conexión, buscar actualizaciones o ejecutar acciones a
+  través de IIS.
 
 ## [0.1.80] - 2026-12-27
 

@@ -13,3 +13,4 @@
 ## Log
 - L1 User screenshot/report S1; root causes/fixes S2-S3; release S4.
 - L2 T1 complete by writer (173 platform_setup tests, parity 1, code committed by parent); T2 release notes/bump prepared; parent handles sign/CI/tag/Release.
+- L3 Follow-up included in v0.1.81: desktop/TUI bodyless HTTP Content-Length fix (commit 42717df) addressing IIS HTTP 411 seen in remote settings; notes updated, parent signs/commits.
