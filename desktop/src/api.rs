@@ -5084,6 +5084,17 @@ fn accept_language_header(lang: i18n::Lang) -> (&'static str, &'static str) {
     ("Accept-Language", lang.as_str())
 }
 
+/// Sends a bodyless request. GET and HEAD are sent without body framing;
+/// other methods send an explicit empty body so intermediates such as IIS/ARR
+/// receive `Content-Length: 0` instead of rejecting the request with 411.
+fn send_bodyless(request: ureq::Request, method: &str) -> Result<ureq::Response, ureq::Error> {
+    if method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD") {
+        request.call()
+    } else {
+        request.send_bytes(&[])
+    }
+}
+
 /// Sends `method` and decodes the JSON answer; a failure carries the HTTP
 /// status when the host answered one.
 fn request_json<T: DeserializeOwned>(
@@ -5102,7 +5113,7 @@ fn request_json<T: DeserializeOwned>(
         .request(method, &url)
         .set("Authorization", &format!("Bearer {token}"))
         .set(language_header, language);
-    match request.call() {
+    match send_bodyless(request, method) {
         Ok(response) => response.into_json::<T>().map_err(|err| {
             let message = i18n::t_fmt(
                 "api.invalid_response_base",
@@ -5693,7 +5704,7 @@ fn send_request_full_body(
     }
     let result = match body {
         Some(body) => request.send_json(body.clone()),
-        None => request.call(),
+        None => send_bodyless(request, method),
     };
     match result {
         Ok(response) => {
@@ -12431,7 +12442,13 @@ mod update_check_tests {
         assert_eq!(legacy.error.code.as_deref(), Some("restart_not_supported"));
     }
 
-    fn serve(answers: Vec<(u16, &'static str)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    fn serve_with<F>(
+        answers: Vec<(u16, &'static str)>,
+        format: F,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>)
+    where
+        F: Fn(&str) -> String + Send + 'static,
+    {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let handle = std::thread::spawn(move || {
@@ -12453,15 +12470,7 @@ mod update_check_tests {
                     n += more;
                 }
                 let text = String::from_utf8_lossy(&buf[..n]).to_string();
-                let mut line = text.lines().next().unwrap_or("").to_string();
-                // The orders test also checks what was sent.
-                if let Some((_, body)) = text
-                    .split_once("\r\n\r\n")
-                    .filter(|_| line.contains("/orders "))
-                {
-                    line = format!("{line} {body}");
-                }
-                lines.push(line);
+                lines.push(format(&text));
                 let response = format!(
                     "HTTP/1.1 {code} X
 Content-Type: application/json
@@ -12478,18 +12487,44 @@ Connection: close
         (format!("http://127.0.0.1:{port}"), handle)
     }
 
+    fn serve(answers: Vec<(u16, &'static str)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        serve_with(answers, |text| {
+            let mut line = text.lines().next().unwrap_or("").to_string();
+            // The orders test also checks what was sent.
+            if let Some((_, body)) = text
+                .split_once("\r\n\r\n")
+                .filter(|_| line.contains("/orders "))
+            {
+                line = format!("{line} {body}");
+            }
+            line
+        })
+    }
+
     const FRESH: &str = r#"{"current_version":"0.1.29","latest_version":"0.1.30","update_available":true,"checked_at":"2026-12-22T20:05:00Z","error":""}"#;
 
     #[test]
     fn check_posts_and_returns_the_fresh_status() {
-        let (base, server) = serve(vec![(200, FRESH)]);
+        let (base, server) = serve_with(vec![(200, FRESH)], str::to_string);
         let status = check_update_status(&base, "tok", &TlsConfig::default()).unwrap();
         assert_eq!(status.latest_version, "0.1.30");
         assert_eq!(status.checked_at, "2026-12-22T20:05:00Z");
         assert_eq!(UPDATE_CHECK_PATH, "/api/update/check");
-        assert_eq!(
-            server.join().unwrap(),
-            vec!["POST /api/update/check HTTP/1.1"]
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert!(
+            request.starts_with("POST /api/update/check HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert!(
+            request
+                .split_once("\r\n\r\n")
+                .is_some_and(|(head, body)| head
+                    .lines()
+                    .any(|line| line.eq_ignore_ascii_case("content-length: 0"))
+                    && body.is_empty()),
+            "{request}"
         );
     }
 
@@ -12595,6 +12630,182 @@ Connection: close
         let err = check_update_status(&base, "tok", &TlsConfig::default()).unwrap_err();
         assert!(matches!(err, FetchError::Unauthorized));
         assert_eq!(server.join().unwrap().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod bodyless_request_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    fn request_complete(request: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(request);
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+            return false;
+        };
+        let length = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())?
+            })
+            .unwrap_or(0);
+        body.len() >= length
+    }
+
+    fn serve_raw(
+        answers: Vec<(u16, &'static str)>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (code, body) in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut buf = [0u8; 8192];
+                let mut n = stream.read(&mut buf).unwrap();
+                while !request_complete(&buf[..n]) {
+                    let more = stream.read(&mut buf[n..]).unwrap();
+                    if more == 0 {
+                        break;
+                    }
+                    n += more;
+                }
+                seen.push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let response = format!(
+                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+            seen
+        });
+        (format!("http://127.0.0.1:{port}"), handle)
+    }
+
+    fn assert_bodyless_request(raw: &str, expected_line: &str) {
+        assert!(raw.starts_with(&format!("{expected_line}\r\n")), "{raw}");
+        let (head, body) = raw
+            .split_once("\r\n\r\n")
+            .expect("request head and body");
+        assert!(
+            head.lines()
+                .any(|line| line.eq_ignore_ascii_case("content-length: 0")),
+            "{raw}"
+        );
+        assert!(body.is_empty(), "unexpected body: {raw}");
+    }
+
+    fn assert_no_body_headers(raw: &str, expected_line: &str) {
+        assert!(raw.starts_with(&format!("{expected_line}\r\n")), "{raw}");
+        let (head, body) = raw
+            .split_once("\r\n\r\n")
+            .expect("request head and body");
+        let lower = head.to_ascii_lowercase();
+        assert!(!lower.contains("content-length:"), "{raw}");
+        assert!(!lower.contains("transfer-encoding:"), "{raw}");
+        assert!(body.is_empty(), "unexpected body: {raw}");
+    }
+
+    #[test]
+    fn bodyless_json_requests_send_content_length_zero_and_get_keeps_no_body_headers() {
+        let (base, server) = serve_raw(vec![
+            (200, "{}"),
+            (200, "{}"),
+            (200, "{}"),
+            (200, "{}"),
+            (200, "{}"),
+        ]);
+        let tls = TlsConfig::default();
+        let agent = tls.agent(Duration::from_secs(5));
+        for method in ["POST", "DELETE", "PUT", "PATCH"] {
+            let path = format!("/api/test/{}", method.to_ascii_lowercase());
+            let value: Value = request_json(method, &agent, &base, "tok", &path).unwrap();
+            assert_eq!(value, json!({}));
+        }
+        let value: Value = request_json("GET", &agent, &base, "tok", "/api/test/get").unwrap();
+        assert_eq!(value, json!({}));
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 5);
+        for (raw, method) in requests[..4]
+            .iter()
+            .zip(["POST", "DELETE", "PUT", "PATCH"])
+        {
+            let expected = format!("{method} /api/test/{} HTTP/1.1", method.to_ascii_lowercase());
+            assert_bodyless_request(raw, &expected);
+        }
+        assert_no_body_headers(&requests[4], "GET /api/test/get HTTP/1.1");
+    }
+
+    #[test]
+    fn bodyless_actions_send_content_length_zero_and_body_json_keeps_its_length() {
+        let (base, server) = serve_raw(vec![
+            (200, "{}"),
+            (200, "{}"),
+            (200, "{}"),
+            (200, "{}"),
+            (200, "{}"),
+            (200, "{}"),
+            (200, "{}"),
+            (200, "{}"),
+        ]);
+        let tls = TlsConfig::default();
+        let timeout = Duration::from_secs(5);
+        for method in ["POST", "DELETE", "PUT", "PATCH"] {
+            let path = format!("/api/action/{}", method.to_ascii_lowercase());
+            send_request(&base, "tok", &tls, method, &path, None, timeout).unwrap();
+        }
+        send_request(&base, "tok", &tls, "GET", "/api/action/get", None, timeout).unwrap();
+        send_request(&base, "tok", &tls, "HEAD", "/api/action/head", None, timeout).unwrap();
+        let body = json!({"a":1});
+        send_request(
+            &base,
+            "tok",
+            &tls,
+            "POST",
+            "/api/action/post-json",
+            Some(&body),
+            timeout,
+        )
+        .unwrap();
+        send_request(
+            &base,
+            "tok",
+            &tls,
+            "PUT",
+            "/api/action/put-json",
+            Some(&body),
+            timeout,
+        )
+        .unwrap();
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 8);
+        for (raw, method) in requests[..4]
+            .iter()
+            .zip(["POST", "DELETE", "PUT", "PATCH"])
+        {
+            let expected = format!("{method} /api/action/{} HTTP/1.1", method.to_ascii_lowercase());
+            assert_bodyless_request(raw, &expected);
+        }
+        assert_no_body_headers(&requests[4], "GET /api/action/get HTTP/1.1");
+        assert_no_body_headers(&requests[5], "HEAD /api/action/head HTTP/1.1");
+        for (raw, expected_line) in [
+            (&requests[6], "POST /api/action/post-json HTTP/1.1"),
+            (&requests[7], "PUT /api/action/put-json HTTP/1.1"),
+        ] {
+            assert!(raw.starts_with(&format!("{expected_line}\r\n")), "{raw}");
+            let (head, sent_body) = raw.split_once("\r\n\r\n").unwrap();
+            assert!(
+                head.lines()
+                    .any(|line| line.eq_ignore_ascii_case("content-length: 7")),
+                "{raw}"
+            );
+            assert_eq!(sent_body, r#"{"a":1}"#);
+        }
     }
 }
 
