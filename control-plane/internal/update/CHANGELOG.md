@@ -3,6 +3,22 @@
 Cambios que notan quienes usan el producto, versión por versión. Cada versión
 agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
+## [0.1.79] - 2026-12-27
+
+### Antes de actualizar
+
+- Haga una copia de seguridad antes de actualizar.
+- Actualice el instalador y las consolas web y de escritorio juntos; la actualización no
+  requiere migración de la base de datos.
+
+### Correcciones
+
+- El instalador en modo IIS crea y marca correctamente el enlace HTTPS con SNI: se
+  corrige el comando con el que se aplicaban las marcas SSL al enlace del sitio, que
+  fallaba al configurar IIS después de crear el sitio y el grupo de aplicaciones.
+- Si la configuración IIS falla, el instalador sigue revirtiendo los cambios IIS de ese
+  intento y no deja el sitio a medio configurar.
+
 ## [0.1.78] - 2026-12-27
 
 ### Antes de actualizar
