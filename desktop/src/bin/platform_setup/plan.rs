@@ -827,6 +827,13 @@ fn parse_http_url_parts(raw: &str) -> Option<(bool, String, Option<u16>)> {
     Some((https, host.to_ascii_lowercase(), port))
 }
 
+/// Validated host of an IIS HTTPS public URL, or None while empty/invalid.
+pub fn iis_public_host(public_url: &str) -> Option<String> {
+    let url = public_url.trim();
+    let (https, host, _) = parse_http_url_parts(url)?;
+    (https && is_valid_public_host(&host)).then_some(host)
+}
+
 fn is_valid_public_host(host: &str) -> bool {
     let host = host.trim().trim_matches(['[', ']']);
     if host.is_empty() || host.contains('*') || host.len() > 253 {

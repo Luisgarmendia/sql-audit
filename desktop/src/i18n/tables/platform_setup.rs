@@ -1419,6 +1419,75 @@ pub static ES: &[(&str, &str)] = &[
         "platform_setup.ui.iis_cert_thumbprint_info",
         "Huella SHA-1/SHA-256 de un certificado en LocalMachine\\My con clave privada; si queda vacía se reutiliza el certificado del enlace HTTPS existente para el host. El certificado nunca se importa ni se copia.",
     ),
+    ("platform_setup.ui.iis_cert_picker_title", "Certificado IIS"),
+    (
+        "platform_setup.ui.iis_cert_refresh",
+        "Actualizar certificados",
+    ),
+    (
+        "platform_setup.ui.iis_cert_host_required",
+        "Indique una PUBLIC_URL https:// válida para listar los certificados compatibles.",
+    ),
+    (
+        "platform_setup.ui.iis_cert_none_eligible",
+        "No hay certificados válidos para {host} en LocalMachine\\My. Instale o solicite uno con clave privada, autenticación de servidor y el host {host}, o pulse Actualizar certificados.",
+    ),
+    (
+        "platform_setup.ui.iis_cert_current_invalid",
+        "La huella actual no corresponde a un certificado válido para {host}.",
+    ),
+    (
+        "platform_setup.ui.iis_cert_thumbprint_line",
+        "Huella: {thumbprint}",
+    ),
+    (
+        "platform_setup.ui.iis_cert_expiry_line",
+        "Vence: {date}",
+    ),
+    (
+        "platform_setup.ui.iis_cert_invalid_heading",
+        "No compatibles",
+    ),
+    (
+        "platform_setup.ui.iis_cert_advanced_hint",
+        "También puede escribir la huella manualmente (ruta avanzada/desatendida).",
+    ),
+    (
+        "platform_setup.ui.iis_cert_reason_no_private_key",
+        "Sin clave privada",
+    ),
+    (
+        "platform_setup.ui.iis_cert_reason_expired",
+        "Certificado vencido",
+    ),
+    (
+        "platform_setup.ui.iis_cert_reason_not_yet_valid",
+        "Certificado aún no vigente",
+    ),
+    (
+        "platform_setup.ui.iis_cert_reason_invalid_dates",
+        "Fechas del certificado inválidas",
+    ),
+    (
+        "platform_setup.ui.iis_cert_reason_eku",
+        "Sin autenticación de servidor (EKU)",
+    ),
+    (
+        "platform_setup.ui.iis_cert_reason_host_mismatch",
+        "No coincide con el host",
+    ),
+    (
+        "platform_setup.ui.iis_cert_reason_not_found",
+        "Certificado no encontrado",
+    ),
+    (
+        "platform_setup.ui.iis_cert_reason_thumbprint_mismatch",
+        "La huella no coincide",
+    ),
+    (
+        "platform_setup.iis.cert_scan_failed",
+        "No se pudieron leer los certificados de LocalMachine\\My: {error}",
+    ),
     (
         "platform_setup.ui.iis_cert_note",
         "El certificado HTTPS lo gestiona IIS y el almacén de certificados de Windows; no se sube ninguna clave PEM en este modo.",
@@ -2987,6 +3056,75 @@ pub static EN: &[(&str, &str)] = &[
     (
         "platform_setup.ui.iis_cert_thumbprint_info",
         "SHA-1/SHA-256 thumbprint of a certificate in LocalMachine\\My with a private key; leave blank to reuse the certificate of an existing HTTPS binding for the host. The certificate is never imported or copied.",
+    ),
+    ("platform_setup.ui.iis_cert_picker_title", "IIS certificate"),
+    (
+        "platform_setup.ui.iis_cert_refresh",
+        "Refresh certificates",
+    ),
+    (
+        "platform_setup.ui.iis_cert_host_required",
+        "Enter a valid https:// PUBLIC_URL to list compatible certificates.",
+    ),
+    (
+        "platform_setup.ui.iis_cert_none_eligible",
+        "No eligible certificates for {host} in LocalMachine\\My. Install or request one with a private key, server authentication and host {host}, or click Refresh certificates.",
+    ),
+    (
+        "platform_setup.ui.iis_cert_current_invalid",
+        "The current thumbprint does not match an eligible certificate for {host}.",
+    ),
+    (
+        "platform_setup.ui.iis_cert_thumbprint_line",
+        "Thumbprint: {thumbprint}",
+    ),
+    (
+        "platform_setup.ui.iis_cert_expiry_line",
+        "Expires: {date}",
+    ),
+    (
+        "platform_setup.ui.iis_cert_invalid_heading",
+        "Not compatible",
+    ),
+    (
+        "platform_setup.ui.iis_cert_advanced_hint",
+        "You can also type the thumbprint manually (advanced/unattended path).",
+    ),
+    (
+        "platform_setup.ui.iis_cert_reason_no_private_key",
+        "No private key",
+    ),
+    (
+        "platform_setup.ui.iis_cert_reason_expired",
+        "Certificate expired",
+    ),
+    (
+        "platform_setup.ui.iis_cert_reason_not_yet_valid",
+        "Certificate not yet valid",
+    ),
+    (
+        "platform_setup.ui.iis_cert_reason_invalid_dates",
+        "Invalid certificate dates",
+    ),
+    (
+        "platform_setup.ui.iis_cert_reason_eku",
+        "Missing server authentication (EKU)",
+    ),
+    (
+        "platform_setup.ui.iis_cert_reason_host_mismatch",
+        "Does not match the host",
+    ),
+    (
+        "platform_setup.ui.iis_cert_reason_not_found",
+        "Certificate not found",
+    ),
+    (
+        "platform_setup.ui.iis_cert_reason_thumbprint_mismatch",
+        "Thumbprint mismatch",
+    ),
+    (
+        "platform_setup.iis.cert_scan_failed",
+        "Could not read certificates from LocalMachine\\My: {error}",
     ),
     (
         "platform_setup.ui.iis_cert_note",

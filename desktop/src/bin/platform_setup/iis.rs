@@ -9,6 +9,7 @@ use crate::plan::{self, InstallConfig, PortalMode};
 
 pub const APPCMD_EXE: &str = r"C:\Windows\System32\inetsrv\appcmd.exe";
 pub const POWERSHELL_EXE: &str = "powershell.exe";
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const IIS_OWNER_MARKER: &str = ".sqlaudit-iis-owner";
 pub const IIS_SSL_APP_ID: &str = "{8f6c2d1e-5b1a-4c7e-9d3a-2f4b6c8d0e1f}";
 
@@ -451,6 +452,50 @@ pub fn cert_probe_cmd(thumbprint: &str) -> IisCommand {
     )
 }
 
+const CERT_LIST_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+$certs = Get-ChildItem Cert:\LocalMachine\My | Sort-Object NotAfter
+foreach ($cert in $certs) {
+    Write-Output 'BEGIN_CERT'
+    Write-Output 'FOUND=1'
+    Write-Output ('SUBJECT=' + $cert.Subject)
+    Write-Output ('THUMBPRINT=' + $cert.Thumbprint)
+    Write-Output ('HAS_PRIVATE_KEY=' + [bool]$cert.HasPrivateKey)
+    Write-Output ('NOT_BEFORE=' + $cert.NotBefore.ToUniversalTime().ToString('o'))
+    Write-Output ('NOT_AFTER=' + $cert.NotAfter.ToUniversalTime().ToString('o'))
+    $eku = ''
+    $ekuExt = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' } | Select-Object -First 1
+    if ($ekuExt) { $eku = (($ekuExt.EnhancedKeyUsages | ForEach-Object { $_.Value }) -join ';') }
+    Write-Output ('EKU=' + $eku)
+    $san = ''
+    $sanExt = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
+    if ($sanExt) { $san = $sanExt.Format($false) }
+    Write-Output ('SAN=' + $san)
+    $cn = ''
+    if ($cert.Subject -match 'CN=([^,]+)') { $cn = $matches[1].Trim('"') }
+    Write-Output ('CN=' + $cn)
+    Write-Output 'END_CERT'
+}
+"#;
+
+/// Lists LocalMachine\My certificate metadata without ever touching private key material.
+pub fn cert_list_script() -> &'static str {
+    CERT_LIST_SCRIPT
+}
+
+pub fn cert_list_cmd() -> IisCommand {
+    IisCommand::new(
+        POWERSHELL_EXE,
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            cert_list_script(),
+        ],
+    )
+}
+
 // ---- parsers and certificate validation ----
 
 fn contains_ci(haystack: &str, needle: &str) -> bool {
@@ -469,6 +514,57 @@ fn output_text(out: &CmdOutput) -> String {
         text.push_str(err);
     }
     text
+}
+
+pub fn discover_certs_with_runner(
+    runner: &mut dyn CommandRunner,
+) -> Result<Vec<CertProbe>, String> {
+    match runner.run(&cert_list_cmd()) {
+        Ok(out) if out.success() => Ok(parse_cert_list(&out.stdout)),
+        Ok(out) => Err(i18n::t_fmt(
+            "platform_setup.iis.cert_scan_failed",
+            &[("error", &output_text(&out))],
+        )),
+        Err(error) => Err(i18n::t_fmt(
+            "platform_setup.iis.cert_scan_failed",
+            &[("error", &error)],
+        )),
+    }
+}
+
+pub fn discover_local_machine_certs() -> Result<Vec<CertProbe>, String> {
+    let mut runner = RealCommandRunner;
+    discover_certs_with_runner(&mut runner)
+}
+
+pub fn parse_cert_list(output: &str) -> Vec<CertProbe> {
+    let mut probes = Vec::new();
+    let mut block = String::new();
+    let mut in_block = false;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.eq_ignore_ascii_case("BEGIN_CERT") {
+            block.clear();
+            in_block = true;
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case("END_CERT") {
+            if in_block {
+                let probe = parse_cert_probe(&block);
+                if probe.found || !probe.thumbprint.is_empty() {
+                    probes.push(probe);
+                }
+            }
+            block.clear();
+            in_block = false;
+            continue;
+        }
+        if in_block {
+            block.push_str(line);
+            block.push('\n');
+        }
+    }
+    probes
 }
 
 pub fn parse_cert_probe(output: &str) -> CertProbe {
@@ -575,75 +671,102 @@ fn cert_matches_host(probe: &CertProbe, host: &str) -> bool {
     !cn.is_empty() && host_matches_pattern(cn, host)
 }
 
-pub fn validate_cert_probe(
+fn normalize_thumbprint(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != ':')
+        .collect::<String>()
+        .to_ascii_uppercase()
+}
+
+pub fn thumbprint_matches(a: &str, b: &str) -> bool {
+    let a = normalize_thumbprint(a);
+    !a.is_empty() && a == normalize_thumbprint(b)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CertRejectReason {
+    NotFound,
+    ThumbprintMismatch,
+    NoPrivateKey,
+    InvalidDates,
+    NotYetValid { not_before: String },
+    Expired { not_after: String },
+    EkuMismatch,
+    HostMismatch { host: String },
+}
+
+impl CertRejectReason {
+    pub fn short_reason(&self) -> String {
+        match self {
+            Self::NotFound => i18n::t("platform_setup.ui.iis_cert_reason_not_found").to_string(),
+            Self::ThumbprintMismatch => {
+                i18n::t("platform_setup.ui.iis_cert_reason_thumbprint_mismatch").to_string()
+            }
+            Self::NoPrivateKey => {
+                i18n::t("platform_setup.ui.iis_cert_reason_no_private_key").to_string()
+            }
+            Self::InvalidDates => {
+                i18n::t("platform_setup.ui.iis_cert_reason_invalid_dates").to_string()
+            }
+            Self::NotYetValid { .. } => {
+                i18n::t("platform_setup.ui.iis_cert_reason_not_yet_valid").to_string()
+            }
+            Self::Expired { .. } => {
+                i18n::t("platform_setup.ui.iis_cert_reason_expired").to_string()
+            }
+            Self::EkuMismatch => i18n::t("platform_setup.ui.iis_cert_reason_eku").to_string(),
+            Self::HostMismatch { .. } => {
+                i18n::t("platform_setup.ui.iis_cert_reason_host_mismatch").to_string()
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CertCandidate {
+    pub probe: CertProbe,
+    pub reject_reason: Option<CertRejectReason>,
+}
+
+impl CertCandidate {
+    pub fn eligible(&self) -> bool {
+        self.reject_reason.is_none()
+    }
+}
+
+fn check_cert_probe(
     probe: &CertProbe,
     host: &str,
     expected_thumbprint: &str,
     now_rfc3339: &str,
-) -> Result<(), String> {
+) -> Result<(), CertRejectReason> {
     let expected = expected_thumbprint.trim().to_ascii_uppercase();
     if !probe.found {
-        return Err(i18n::t_fmt(
-            "platform_setup.iis.cert_not_found",
-            &[("thumbprint", &expected)],
-        ));
+        return Err(CertRejectReason::NotFound);
     }
-    let actual = probe
-        .thumbprint
-        .trim()
-        .replace(' ', "")
-        .replace(':', "")
-        .to_ascii_uppercase();
+    let actual = normalize_thumbprint(&probe.thumbprint);
     if !expected.is_empty() && actual != expected {
-        return Err(i18n::t_fmt(
-            "platform_setup.iis.cert_thumbprint_mismatch",
-            &[("thumbprint", &expected)],
-        ));
+        return Err(CertRejectReason::ThumbprintMismatch);
     }
     if !probe.has_private_key {
-        return Err(i18n::t_fmt(
-            "platform_setup.iis.cert_no_private_key",
-            &[("thumbprint", &expected)],
-        ));
+        return Err(CertRejectReason::NoPrivateKey);
     }
-    let now = parse_time(now_rfc3339).ok_or_else(|| {
-        i18n::t_fmt(
-            "platform_setup.iis.cert_invalid_dates",
-            &[("thumbprint", &expected)],
-        )
-    })?;
-    let not_before = parse_time(&probe.not_before).ok_or_else(|| {
-        i18n::t_fmt(
-            "platform_setup.iis.cert_invalid_dates",
-            &[("thumbprint", &expected)],
-        )
-    })?;
-    let not_after = parse_time(&probe.not_after).ok_or_else(|| {
-        i18n::t_fmt(
-            "platform_setup.iis.cert_invalid_dates",
-            &[("thumbprint", &expected)],
-        )
-    })?;
+    let now = parse_time(now_rfc3339).ok_or(CertRejectReason::InvalidDates)?;
+    let not_before = parse_time(&probe.not_before).ok_or(CertRejectReason::InvalidDates)?;
+    let not_after = parse_time(&probe.not_after).ok_or(CertRejectReason::InvalidDates)?;
     if not_before > not_after {
-        return Err(i18n::t_fmt(
-            "platform_setup.iis.cert_invalid_dates",
-            &[("thumbprint", &expected)],
-        ));
+        return Err(CertRejectReason::InvalidDates);
     }
     if now < not_before {
-        return Err(i18n::t_fmt(
-            "platform_setup.iis.cert_not_yet_valid",
-            &[
-                ("thumbprint", &expected),
-                ("not_before", &probe.not_before),
-            ],
-        ));
+        return Err(CertRejectReason::NotYetValid {
+            not_before: probe.not_before.clone(),
+        });
     }
     if now >= not_after {
-        return Err(i18n::t_fmt(
-            "platform_setup.iis.cert_expired",
-            &[("thumbprint", &expected), ("not_after", &probe.not_after)],
-        ));
+        return Err(CertRejectReason::Expired {
+            not_after: probe.not_after.clone(),
+        });
     }
     let eku = probe.eku.trim();
     if !eku.is_empty() {
@@ -652,19 +775,101 @@ pub fn validate_cert_probe(
             .map(str::trim)
             .any(|oid| oid == "1.3.6.1.5.5.7.3.1" || contains_ci(oid, "server authentication"));
         if !has_server_auth {
-            return Err(i18n::t_fmt(
-                "platform_setup.iis.cert_eku_mismatch",
-                &[("thumbprint", &expected)],
-            ));
+            return Err(CertRejectReason::EkuMismatch);
         }
     }
     if !cert_matches_host(probe, host) {
-        return Err(i18n::t_fmt(
-            "platform_setup.iis.cert_hostname_mismatch",
-            &[("thumbprint", &expected), ("host", host)],
-        ));
+        return Err(CertRejectReason::HostMismatch {
+            host: host.to_string(),
+        });
     }
     Ok(())
+}
+
+pub fn classify_certs(probes: &[CertProbe], host: &str, now_rfc3339: &str) -> Vec<CertCandidate> {
+    probes
+        .iter()
+        .map(|probe| {
+            let reject_reason =
+                check_cert_probe(probe, host, &probe.thumbprint, now_rfc3339).err();
+            CertCandidate {
+                probe: probe.clone(),
+                reject_reason,
+            }
+        })
+        .collect()
+}
+
+pub fn auto_select_thumbprint(
+    probes: &[CertProbe],
+    host: &str,
+    now_rfc3339: &str,
+    current: &str,
+) -> String {
+    let candidates = classify_certs(probes, host, now_rfc3339);
+    let eligible: Vec<&CertProbe> = candidates
+        .iter()
+        .filter(|candidate| candidate.eligible())
+        .map(|candidate| &candidate.probe)
+        .collect();
+    let current_valid = !normalize_thumbprint(current).is_empty()
+        && eligible
+            .iter()
+            .any(|probe| thumbprint_matches(&probe.thumbprint, current));
+    if current_valid {
+        return current.to_string();
+    }
+    if eligible.len() == 1 {
+        let chosen = normalize_thumbprint(&eligible[0].thumbprint);
+        if !chosen.is_empty() {
+            return chosen;
+        }
+    }
+    current.to_string()
+}
+
+pub fn validate_cert_probe(
+    probe: &CertProbe,
+    host: &str,
+    expected_thumbprint: &str,
+    now_rfc3339: &str,
+) -> Result<(), String> {
+    let expected = expected_thumbprint.trim().to_ascii_uppercase();
+    match check_cert_probe(probe, host, expected_thumbprint, now_rfc3339) {
+        Ok(()) => Ok(()),
+        Err(CertRejectReason::NotFound) => Err(i18n::t_fmt(
+            "platform_setup.iis.cert_not_found",
+            &[("thumbprint", &expected)],
+        )),
+        Err(CertRejectReason::ThumbprintMismatch) => Err(i18n::t_fmt(
+            "platform_setup.iis.cert_thumbprint_mismatch",
+            &[("thumbprint", &expected)],
+        )),
+        Err(CertRejectReason::NoPrivateKey) => Err(i18n::t_fmt(
+            "platform_setup.iis.cert_no_private_key",
+            &[("thumbprint", &expected)],
+        )),
+        Err(CertRejectReason::InvalidDates) => Err(i18n::t_fmt(
+            "platform_setup.iis.cert_invalid_dates",
+            &[("thumbprint", &expected)],
+        )),
+        Err(CertRejectReason::NotYetValid { not_before }) => Err(i18n::t_fmt(
+            "platform_setup.iis.cert_not_yet_valid",
+            &[("thumbprint", &expected), ("not_before", &not_before)],
+        )),
+        Err(CertRejectReason::Expired { not_after }) => Err(i18n::t_fmt(
+            "platform_setup.iis.cert_expired",
+            &[("thumbprint", &expected), ("not_after", &not_after)],
+        )),
+        Err(CertRejectReason::EkuMismatch) => Err(i18n::t_fmt(
+            "platform_setup.iis.cert_eku_mismatch",
+            &[("thumbprint", &expected)],
+        )),
+        Err(CertRejectReason::HostMismatch { host }) => Err(i18n::t_fmt(
+            "platform_setup.iis.cert_hostname_mismatch",
+            &[("thumbprint", &expected), ("host", &host)],
+        )),
+    }
 }
 
 pub fn parse_netsh_sslcert_hash(output: &str) -> Option<String> {
@@ -1443,7 +1648,7 @@ impl CommandRunner for RealCommandRunner {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000);
+            command.creation_flags(CREATE_NO_WINDOW);
         }
         let output = command.output().map_err(|e| e.to_string())?;
         Ok(CmdOutput {
@@ -1602,6 +1807,35 @@ mod tests {
         format!(
             "FOUND=1\nSUBJECT=CN=portal.example\nTHUMBPRINT={thumb}\nHAS_PRIVATE_KEY=True\nNOT_BEFORE=2026-01-01T00:00:00Z\nNOT_AFTER=2027-01-01T00:00:00Z\nEKU=1.3.6.1.5.5.7.3.1\nSAN=DNS Name=portal.example\nCN=portal.example\n"
         )
+    }
+
+    fn cert_block(
+        thumb: &str,
+        subject: &str,
+        cn: &str,
+        private: bool,
+        not_before: &str,
+        not_after: &str,
+        eku: &str,
+        san: &str,
+    ) -> String {
+        format!(
+            "BEGIN_CERT\nFOUND=1\nSUBJECT={subject}\nTHUMBPRINT={thumb}\nHAS_PRIVATE_KEY={private}\nNOT_BEFORE={not_before}\nNOT_AFTER={not_after}\nEKU={eku}\nSAN={san}\nCN={cn}\nEND_CERT\n"
+        )
+    }
+
+    fn cert_probe(
+        thumb: &str,
+        cn: &str,
+        private: bool,
+        not_before: &str,
+        not_after: &str,
+        eku: &str,
+        san: &str,
+    ) -> CertProbe {
+        parse_cert_probe(&format!(
+            "FOUND=1\nSUBJECT=CN={cn}\nTHUMBPRINT={thumb}\nHAS_PRIVATE_KEY={private}\nNOT_BEFORE={not_before}\nNOT_AFTER={not_after}\nEKU={eku}\nSAN={san}\nCN={cn}\n"
+        ))
     }
 
     fn netsh_show(thumb: &str) -> String {
@@ -1852,6 +2086,295 @@ mod tests {
         p.san = "DNS Name=*.example".into();
         assert_eq!(validate_cert_probe(&p, "portal.example", THUMB, NOW), Ok(()));
         assert_eq!(validate_cert_probe(&p, "a.b.example", THUMB, NOW).is_err(), true);
+    }
+
+    #[test]
+    fn cert_list_script_and_command_enumerate_store_without_private_key_material() {
+        let script = cert_list_script();
+        assert!(script.contains("Get-ChildItem Cert:\\LocalMachine\\My"));
+        assert!(script.contains("BEGIN_CERT") && script.contains("END_CERT"));
+        for field in [
+            "SUBJECT=",
+            "THUMBPRINT=",
+            "HAS_PRIVATE_KEY=",
+            "NOT_BEFORE=",
+            "NOT_AFTER=",
+            "EKU=",
+            "SAN=",
+            "CN=",
+        ] {
+            assert!(script.contains(field), "missing {field}");
+        }
+        assert!(!script.contains("PRIVATE KEY"));
+        assert!(!script.contains("Export"));
+        assert!(!script.contains("RawData"));
+        let cmd = cert_list_cmd();
+        assert_eq!(cmd.program, POWERSHELL_EXE);
+        assert_eq!(
+            cmd.args[..4],
+            ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
+        );
+        assert_eq!(cmd.args[4], "-Command");
+        assert_eq!(cmd.args.last().map(String::as_str), Some(script));
+        assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+    }
+
+    #[test]
+    fn cert_list_parser_reads_each_block_and_skips_noise() {
+        let output = format!(
+            "noise\n{}{}\n",
+            cert_block(
+                THUMB,
+                "CN=portal.example",
+                "portal.example",
+                true,
+                "2026-01-01T00:00:00Z",
+                "2027-01-01T00:00:00Z",
+                "1.3.6.1.5.5.7.3.1",
+                "DNS Name=portal.example",
+            ),
+            cert_block(
+                OTHER_THUMB,
+                "CN=wild",
+                "wild",
+                true,
+                "2026-01-01T00:00:00Z",
+                "2027-01-01T00:00:00Z",
+                "1.3.6.1.5.5.7.3.1",
+                "DNS Name=*.example",
+            ),
+        );
+        let probes = parse_cert_list(&output);
+        assert_eq!(probes.len(), 2);
+        assert_eq!(probes[0].thumbprint, THUMB);
+        assert_eq!(probes[1].thumbprint, OTHER_THUMB);
+        assert!(probes[0].found && probes[0].has_private_key);
+        assert_eq!(probes[1].san, "DNS Name=*.example");
+    }
+
+    #[test]
+    fn cert_classification_marks_eligible_and_short_reasons() {
+        let _locale = crate::test_locale(sql_audit_desktop::i18n::Lang::Es);
+        let valid = cert_probe(
+            THUMB,
+            "portal.example",
+            true,
+            "2026-01-01T00:00:00Z",
+            "2027-01-01T00:00:00Z",
+            "1.3.6.1.5.5.7.3.1",
+            "DNS Name=portal.example",
+        );
+        let wildcard = cert_probe(
+            OTHER_THUMB,
+            "wild",
+            true,
+            "2026-01-01T00:00:00Z",
+            "2027-01-01T00:00:00Z",
+            "1.3.6.1.5.5.7.3.1",
+            "DNS Name=*.example",
+        );
+        let client_only = cert_probe(
+            "2222222222222222222222222222222222222222",
+            "portal.example",
+            true,
+            "2026-01-01T00:00:00Z",
+            "2027-01-01T00:00:00Z",
+            "1.3.6.1.5.5.7.3.2",
+            "DNS Name=portal.example",
+        );
+        let expired = cert_probe(
+            "3333333333333333333333333333333333333333",
+            "portal.example",
+            true,
+            "2026-01-01T00:00:00Z",
+            "2026-05-01T00:00:00Z",
+            "1.3.6.1.5.5.7.3.1",
+            "DNS Name=portal.example",
+        );
+        let no_key = cert_probe(
+            "4444444444444444444444444444444444444444",
+            "portal.example",
+            false,
+            "2026-01-01T00:00:00Z",
+            "2027-01-01T00:00:00Z",
+            "1.3.6.1.5.5.7.3.1",
+            "DNS Name=portal.example",
+        );
+        let mismatch = cert_probe(
+            "5555555555555555555555555555555555555555",
+            "other.example",
+            true,
+            "2026-01-01T00:00:00Z",
+            "2027-01-01T00:00:00Z",
+            "1.3.6.1.5.5.7.3.1",
+            "DNS Name=other.example",
+        );
+        let probes = vec![
+            valid.clone(),
+            wildcard.clone(),
+            client_only,
+            expired,
+            no_key,
+            mismatch,
+        ];
+        let candidates = classify_certs(&probes, "portal.example", NOW);
+        assert_eq!(candidates.len(), 6);
+        assert!(candidates[0].eligible() && candidates[1].eligible());
+        assert_eq!(
+            candidates[2]
+                .reject_reason
+                .as_ref()
+                .map(CertRejectReason::short_reason),
+            Some("Sin autenticación de servidor (EKU)".to_string())
+        );
+        assert_eq!(
+            candidates[3]
+                .reject_reason
+                .as_ref()
+                .map(CertRejectReason::short_reason),
+            Some("Certificado vencido".to_string())
+        );
+        assert_eq!(
+            candidates[4]
+                .reject_reason
+                .as_ref()
+                .map(CertRejectReason::short_reason),
+            Some("Sin clave privada".to_string())
+        );
+        assert_eq!(
+            candidates[5]
+                .reject_reason
+                .as_ref()
+                .map(CertRejectReason::short_reason),
+            Some("No coincide con el host".to_string())
+        );
+        for candidate in &candidates {
+            if let Some(reason) = &candidate.reject_reason {
+                let label = reason.short_reason();
+                assert!(!label.contains("No se realizaron cambios"), "{label}");
+                assert!(label.len() < 80, "short reason: {label}");
+            }
+        }
+        assert!(validate_cert_probe(&valid, "portal.example", THUMB, NOW).is_ok());
+        assert!(validate_cert_probe(&wildcard, "portal.example", OTHER_THUMB, NOW).is_ok());
+    }
+
+    #[test]
+    fn discover_certs_runs_list_command_parses_and_reports_failures() {
+        let output = format!(
+            "{}{}",
+            cert_block(
+                THUMB,
+                "CN=portal.example",
+                "portal.example",
+                true,
+                "2026-01-01T00:00:00Z",
+                "2027-01-01T00:00:00Z",
+                "1.3.6.1.5.5.7.3.1",
+                "DNS Name=portal.example",
+            ),
+            cert_block(
+                OTHER_THUMB,
+                "CN=other",
+                "other",
+                false,
+                "2026-01-01T00:00:00Z",
+                "2027-01-01T00:00:00Z",
+                "",
+                "DNS Name=other.example",
+            ),
+        );
+        let mut runner = FakeRunner::new(move |cmd| {
+            assert_eq!(cmd.program, POWERSHELL_EXE);
+            assert_eq!(cmd.args.last().map(String::as_str), Some(cert_list_script()));
+            ok(&output)
+        });
+        let probes = discover_certs_with_runner(&mut runner).unwrap();
+        assert_eq!(probes.len(), 2);
+        assert_eq!(runner.calls.len(), 1);
+
+        let mut runner = FakeRunner::new(|_| fail());
+        let err = discover_certs_with_runner(&mut runner).unwrap_err();
+        assert!(err.contains("not found"), "{err}");
+
+        let mut runner = FakeRunner::new(|_| Err("spawn failed".into()));
+        let err = discover_certs_with_runner(&mut runner).unwrap_err();
+        assert!(err.contains("spawn failed"), "{err}");
+    }
+
+    #[test]
+    fn auto_selection_only_fills_when_single_eligible_and_current_not_valid() {
+        let valid = cert_probe(
+            THUMB,
+            "portal.example",
+            true,
+            "2026-01-01T00:00:00Z",
+            "2027-01-01T00:00:00Z",
+            "1.3.6.1.5.5.7.3.1",
+            "DNS Name=portal.example",
+        );
+        let second = cert_probe(
+            "6666666666666666666666666666666666666666",
+            "portal.example",
+            true,
+            "2026-01-01T00:00:00Z",
+            "2027-01-01T00:00:00Z",
+            "1.3.6.1.5.5.7.3.1",
+            "DNS Name=portal.example",
+        );
+        let other = cert_probe(
+            OTHER_THUMB,
+            "other.test",
+            true,
+            "2026-01-01T00:00:00Z",
+            "2027-01-01T00:00:00Z",
+            "1.3.6.1.5.5.7.3.1",
+            "DNS Name=other.test",
+        );
+        assert_eq!(
+            auto_select_thumbprint(&[valid.clone(), second.clone()], "portal.example", NOW, ""),
+            ""
+        );
+        assert_eq!(
+            auto_select_thumbprint(
+                &[valid.clone(), second.clone()],
+                "portal.example",
+                NOW,
+                OTHER_THUMB
+            ),
+            OTHER_THUMB,
+            "multiple eligible must not auto-pick over an invalid current value"
+        );
+        assert_eq!(
+            auto_select_thumbprint(
+                &[valid.clone(), second.clone()],
+                "portal.example",
+                NOW,
+                &second.thumbprint
+            ),
+            second.thumbprint
+        );
+        assert_eq!(
+            auto_select_thumbprint(&[valid.clone(), other.clone()], "portal.example", NOW, ""),
+            THUMB
+        );
+        assert_eq!(
+            auto_select_thumbprint(
+                &[valid.clone(), other.clone()],
+                "portal.example",
+                NOW,
+                OTHER_THUMB
+            ),
+            THUMB
+        );
+        assert_eq!(
+            auto_select_thumbprint(&[valid.clone(), other.clone()], "other.test", NOW, THUMB),
+            other.thumbprint
+        );
+        assert_eq!(
+            auto_select_thumbprint(&[valid], "none.test", NOW, OTHER_THUMB),
+            OTHER_THUMB
+        );
     }
 
     #[test]

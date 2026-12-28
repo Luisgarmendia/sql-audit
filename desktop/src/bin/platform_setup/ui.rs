@@ -26,6 +26,7 @@ use sql_audit_desktop::text_edit::{
 use crate::args::Args;
 use crate::core::{self, InstallOutcome, Session};
 use crate::filepicker;
+use crate::iis;
 use crate::log;
 use crate::plan::{self, InstallConfig, InstallRole, UninstallConfig};
 use crate::timezones::{self, TimezoneChoice, TimezoneSelector};
@@ -165,6 +166,8 @@ enum Item {
     PublicUrl,
     IisSiteName,
     IisCertThumbprint,
+    IisCertList,
+    IisCertRefresh,
     TlsCert,
     TlsKey,
     TlsHosts,
@@ -181,6 +184,9 @@ struct Form {
     portal_mode_explicit: bool,
     iis_site_name: String,
     iis_cert_thumbprint: String,
+    iis_certs: Vec<iis::CertProbe>,
+    iis_cert_scan_error: Option<String>,
+    iis_cert_highlight: usize,
     http_addr: String,
     grpc_addr: String,
     install_dir: String,
@@ -207,6 +213,9 @@ impl Form {
             portal_mode_explicit: cfg.portal_mode_explicit,
             iis_site_name: cfg.iis_site_name.clone(),
             iis_cert_thumbprint: cfg.iis_cert_thumbprint.clone(),
+            iis_certs: Vec::new(),
+            iis_cert_scan_error: None,
+            iis_cert_highlight: 0,
             http_addr: cfg.http_addr.clone(),
             grpc_addr: cfg.grpc_addr.clone(),
             install_dir: cfg.install_dir.display().to_string(),
@@ -544,6 +553,106 @@ impl Form {
         Ok(())
     }
 
+    fn iis_cert_candidates_at(
+        &self,
+        host: &str,
+        now_rfc3339: &str,
+    ) -> Vec<iis::CertCandidate> {
+        iis::classify_certs(&self.iis_certs, host, now_rfc3339)
+    }
+
+    fn eligible_iis_certs_at(&self, now_rfc3339: &str) -> Vec<iis::CertProbe> {
+        let Some(host) = plan::iis_public_host(&self.public_url) else {
+            return Vec::new();
+        };
+        self.iis_cert_candidates_at(&host, now_rfc3339)
+            .into_iter()
+            .filter(|candidate| candidate.eligible())
+            .map(|candidate| candidate.probe)
+            .collect()
+    }
+
+    fn apply_iis_cert_probes_at(
+        &mut self,
+        probes: Vec<iis::CertProbe>,
+        now_rfc3339: &str,
+    ) {
+        self.iis_certs = probes;
+        self.iis_cert_scan_error = None;
+        self.iis_cert_highlight = 0;
+        self.sync_iis_cert_selection_at(now_rfc3339);
+    }
+
+    fn apply_iis_cert_probes(&mut self, probes: Vec<iis::CertProbe>) {
+        let now = chrono::Utc::now().to_rfc3339();
+        self.apply_iis_cert_probes_at(probes, &now);
+    }
+
+    fn apply_iis_cert_scan_error(&mut self, error: String) {
+        self.iis_cert_scan_error = Some(error);
+    }
+
+    fn sync_iis_cert_selection_at(&mut self, now_rfc3339: &str) {
+        let Some(host) = plan::iis_public_host(&self.public_url) else {
+            return;
+        };
+        let next = iis::auto_select_thumbprint(
+            &self.iis_certs,
+            &host,
+            now_rfc3339,
+            &self.iis_cert_thumbprint,
+        );
+        if next != self.iis_cert_thumbprint {
+            self.iis_cert_thumbprint = next;
+            self.reset_edit(Item::IisCertThumbprint);
+        }
+        let eligible = self.eligible_iis_certs_at(now_rfc3339);
+        if eligible.is_empty() {
+            self.iis_cert_highlight = 0;
+        } else if let Some(index) = eligible.iter().position(|probe| {
+            iis::thumbprint_matches(&probe.thumbprint, &self.iis_cert_thumbprint)
+        }) {
+            self.iis_cert_highlight = index;
+        } else if self.iis_cert_highlight >= eligible.len() {
+            self.iis_cert_highlight = eligible.len() - 1;
+        }
+    }
+
+    fn sync_iis_cert_selection(&mut self) {
+        let now = chrono::Utc::now().to_rfc3339();
+        self.sync_iis_cert_selection_at(&now);
+    }
+
+    fn select_iis_cert_thumbprint(&mut self, thumbprint: &str) -> bool {
+        let thumb = thumbprint.trim().to_ascii_uppercase();
+        if thumb.is_empty() {
+            return false;
+        }
+        self.iis_cert_thumbprint = thumb;
+        self.reset_edit(Item::IisCertThumbprint);
+        true
+    }
+
+    fn move_iis_cert_highlight(&mut self, delta: isize, now_rfc3339: &str) {
+        let len = self.eligible_iis_certs_at(now_rfc3339).len();
+        if len == 0 {
+            self.iis_cert_highlight = 0;
+            return;
+        }
+        let len = len as isize;
+        let current = self.iis_cert_highlight.min(len as usize - 1) as isize;
+        self.iis_cert_highlight = (((current + delta) % len + len) % len) as usize;
+    }
+
+    fn activate_iis_cert_highlight_at(&mut self, now_rfc3339: &str) -> bool {
+        let eligible = self.eligible_iis_certs_at(now_rfc3339);
+        let Some(probe) = eligible.get(self.iis_cert_highlight) else {
+            return false;
+        };
+        let thumb = probe.thumbprint.clone();
+        self.select_iis_cert_thumbprint(&thumb)
+    }
+
     fn items(&self) -> Vec<Item> {
         let mut items = vec![Item::RoleFull, Item::RoleServer, Item::RoleClient];
         match self.role {
@@ -564,7 +673,12 @@ impl Form {
                 ]);
                 match self.effective_mode() {
                     plan::PortalMode::Iis => {
-                        items.extend([Item::IisSiteName, Item::IisCertThumbprint]);
+                        items.extend([
+                            Item::IisSiteName,
+                            Item::IisCertList,
+                            Item::IisCertRefresh,
+                            Item::IisCertThumbprint,
+                        ]);
                     }
                     plan::PortalMode::Local | plan::PortalMode::Direct => {
                         items.extend([
@@ -634,7 +748,7 @@ impl Wizard {
             })
             .unwrap_or(true)
         });
-        match initial {
+        let mut wizard = match initial {
             Initial::Install {
                 config,
                 session,
@@ -702,7 +816,14 @@ impl Wizard {
                     launched: false,
                 }
             }
+        };
+        if wizard.mode == Mode::Install
+            && wizard.form.role != InstallRole::Client
+            && wizard.form.effective_mode() == plan::PortalMode::Iis
+        {
+            wizard.refresh_iis_certs();
         }
+        wizard
     }
 
     fn can_next(&self) -> bool {
@@ -1071,6 +1192,29 @@ impl Wizard {
         if matches!(self.focus, Item::PublicUrl | Item::TlsCert | Item::TlsKey) {
             self.form.sync_https_bind();
         }
+        if self.focus == Item::PublicUrl
+            && self.form.role != InstallRole::Client
+            && self.form.effective_mode() == plan::PortalMode::Iis
+        {
+            self.form.sync_iis_cert_selection();
+        }
+    }
+
+    fn refresh_iis_certs(&mut self) {
+        match iis::discover_local_machine_certs() {
+            Ok(probes) => self.form.apply_iis_cert_probes(probes),
+            Err(error) => self.form.apply_iis_cert_scan_error(error),
+        }
+    }
+
+    fn move_iis_cert_highlight(&mut self, delta: isize) {
+        let now = chrono::Utc::now().to_rfc3339();
+        self.form.move_iis_cert_highlight(delta, &now);
+    }
+
+    fn activate_iis_cert_highlight(&mut self) -> bool {
+        let now = chrono::Utc::now().to_rfc3339();
+        self.form.activate_iis_cert_highlight_at(&now)
     }
 
     fn browse_file(&mut self, item: Item, cx: &mut Context<Self>) {
@@ -1209,7 +1353,14 @@ impl Wizard {
             }
             Item::PortalModeLocal => self.form.select_portal_mode(plan::PortalMode::Local),
             Item::PortalModeDirect => self.form.select_portal_mode(plan::PortalMode::Direct),
-            Item::PortalModeIis => self.form.select_portal_mode(plan::PortalMode::Iis),
+            Item::PortalModeIis => {
+                self.form.select_portal_mode(plan::PortalMode::Iis);
+                self.refresh_iis_certs();
+            }
+            Item::IisCertList => {
+                self.activate_iis_cert_highlight();
+            }
+            Item::IisCertRefresh => self.refresh_iis_certs(),
             Item::Launch => self.form.launch = !self.form.launch,
             _ => {}
         }
@@ -1226,6 +1377,20 @@ impl Wizard {
             && self.timezone_key(event, cx)
         {
             return;
+        }
+        if self.step == Step::Config && key == "enter" && !event.is_held {
+            if self.focus == Item::IisCertList {
+                self.activate_iis_cert_highlight();
+                self.error = None;
+                cx.notify();
+                return;
+            }
+            if self.focus == Item::IisCertRefresh {
+                self.refresh_iis_certs();
+                self.error = None;
+                cx.notify();
+                return;
+            }
         }
         match key {
             "escape" if self.confirm_close => {
@@ -1284,6 +1449,23 @@ impl Wizard {
                 }
                 if primary || alt {
                     return;
+                }
+                if self.focus == Item::IisCertList {
+                    match key {
+                        "down" => {
+                            self.move_iis_cert_highlight(1);
+                            self.error = None;
+                            cx.notify();
+                            return;
+                        }
+                        "up" => {
+                            self.move_iis_cert_highlight(-1);
+                            self.error = None;
+                            cx.notify();
+                            return;
+                        }
+                        _ => {}
+                    }
                 }
                 match key {
                     "tab" if shift => {
@@ -1655,6 +1837,227 @@ impl Wizard {
             )
     }
 
+    fn render_iis_cert_picker(&self, cx: &mut Context<Self>) -> Div {
+        let focused_refresh = self.focus == Item::IisCertRefresh;
+        let refresh = div()
+            .id("iis-cert-refresh")
+            .flex_none()
+            .px(px(10.0))
+            .py(px(3.0))
+            .border_1()
+            .border_color(rgb(if focused_refresh { ACCENT } else { LINE2 }))
+            .text_color(rgb(if focused_refresh { ACCENT } else { TEXT }))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(BG3)))
+            .child(i18n::t("platform_setup.ui.iis_cert_refresh"))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.close_timezone();
+                    this.set_focus(Item::IisCertRefresh);
+                    this.refresh_iis_certs();
+                    this.error = None;
+                    cx.notify();
+                }),
+            );
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .p(px(8.0))
+            .border_1()
+            .border_color(rgb(LINE2))
+            .bg(rgb(BG2))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .child(i18n::t("platform_setup.ui.iis_cert_picker_title")),
+                    )
+                    .child(refresh),
+            );
+        if let Some(error) = &self.form.iis_cert_scan_error {
+            panel = panel.child(div().text_color(rgb(FAIL)).child(error.clone()));
+        }
+        let Some(host) = plan::iis_public_host(&self.form.public_url) else {
+            return panel.child(
+                div()
+                    .text_color(rgb(MUTED))
+                    .child(i18n::t("platform_setup.ui.iis_cert_host_required")),
+            );
+        };
+        let now = chrono::Utc::now().to_rfc3339();
+        let candidates = self.form.iis_cert_candidates_at(&host, &now);
+        let eligible: Vec<&iis::CertCandidate> = candidates
+            .iter()
+            .filter(|candidate| candidate.eligible())
+            .collect();
+        let rejected: Vec<&iis::CertCandidate> = candidates
+            .iter()
+            .filter(|candidate| !candidate.eligible())
+            .collect();
+        if eligible.is_empty() {
+            panel = panel.child(
+                div()
+                    .text_color(rgb(WARN))
+                    .child(i18n::t_fmt(
+                        "platform_setup.ui.iis_cert_none_eligible",
+                        &[("host", &host)],
+                    )),
+            );
+        }
+        for (index, candidate) in eligible.iter().enumerate() {
+            let probe = &candidate.probe;
+            let thumb = probe.thumbprint.trim().to_ascii_uppercase();
+            let name = cert_display_name(probe);
+            let expiry = cert_expiry_date(&probe.not_after);
+            let selected =
+                iis::thumbprint_matches(&probe.thumbprint, &self.form.iis_cert_thumbprint);
+            let focused =
+                self.focus == Item::IisCertList && self.form.iis_cert_highlight == index;
+            let thumb_for_click = thumb.clone();
+            let mut row = div()
+                .id(SharedString::from(format!("iis-cert-{index}")))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .px(px(8.0))
+                .py(px(5.0))
+                .border_1()
+                .border_color(rgb(if selected || focused { ACCENT } else { LINE }))
+                .bg(rgb(if selected {
+                    SEL_BG
+                } else if focused {
+                    BG3
+                } else {
+                    BG
+                }))
+                .text_color(rgb(TEXT))
+                .cursor_pointer()
+                .hover(|style| style.bg(rgb(BG3)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(div().flex_1().min_w_0().truncate().child(name))
+                        .children(selected.then(|| {
+                            div().flex_none().text_color(rgb(ACCENT)).child("✓")
+                        })),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .child(i18n::t_fmt(
+                            "platform_setup.ui.iis_cert_thumbprint_line",
+                            &[("thumbprint", &thumb)],
+                        )),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(FAINT))
+                        .child(i18n::t_fmt(
+                            "platform_setup.ui.iis_cert_expiry_line",
+                            &[("date", &expiry)],
+                        )),
+                );
+            row = row.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.close_timezone();
+                    this.set_focus(Item::IisCertList);
+                    this.form.select_iis_cert_thumbprint(&thumb_for_click);
+                    this.form.iis_cert_highlight = index;
+                    this.error = None;
+                    cx.notify();
+                }),
+            );
+            panel = panel.child(row);
+        }
+        let current = self.form.iis_cert_thumbprint.trim();
+        if !current.is_empty()
+            && !eligible
+                .iter()
+                .any(|candidate| iis::thumbprint_matches(&candidate.probe.thumbprint, current))
+        {
+            panel = panel.child(
+                div()
+                    .text_color(rgb(WARN))
+                    .child(i18n::t_fmt(
+                        "platform_setup.ui.iis_cert_current_invalid",
+                        &[("host", &host)],
+                    )),
+            );
+        }
+        if !rejected.is_empty() {
+            panel = panel.child(
+                div()
+                    .mt(px(2.0))
+                    .text_color(rgb(FAINT))
+                    .child(i18n::t("platform_setup.ui.iis_cert_invalid_heading")),
+            );
+            for (index, candidate) in rejected.iter().enumerate() {
+                let probe = &candidate.probe;
+                let thumb = probe.thumbprint.trim().to_ascii_uppercase();
+                let name = cert_display_name(probe);
+                let expiry = cert_expiry_date(&probe.not_after);
+                let reason = candidate
+                    .reject_reason
+                    .as_ref()
+                    .map(iis::CertRejectReason::short_reason)
+                    .unwrap_or_default();
+                panel = panel.child(
+                    div()
+                        .id(SharedString::from(format!("iis-cert-rejected-{index}")))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .bg(rgb(BG))
+                        .text_color(rgb(FAINT))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(div().flex_1().min_w_0().truncate().child(name))
+                                .child(div().flex_none().text_color(rgb(WARN)).child(reason)),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(FAINT))
+                                .child(i18n::t_fmt(
+                                    "platform_setup.ui.iis_cert_thumbprint_line",
+                                    &[("thumbprint", &thumb)],
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(FAINT))
+                                .child(i18n::t_fmt(
+                                    "platform_setup.ui.iis_cert_expiry_line",
+                                    &[("date", &expiry)],
+                                )),
+                        ),
+                );
+            }
+        }
+        panel
+    }
+
     fn render_config(&self, cx: &mut Context<Self>) -> Div {
         let f = &self.form;
         let mut col = div()
@@ -1809,11 +2212,17 @@ impl Wizard {
                             Item::IisSiteName,
                             cx,
                         ))
+                        .child(self.render_iis_cert_picker(cx))
                         .child(self.text_field(
                             i18n::t("platform_setup.ui.iis_cert_thumbprint"),
                             Item::IisCertThumbprint,
                             cx,
                         ))
+                        .child(
+                            div()
+                                .text_color(rgb(FAINT))
+                                .child(i18n::t("platform_setup.ui.iis_cert_advanced_hint")),
+                        )
                         .child(
                             div()
                                 .text_color(rgb(FAINT))
@@ -2173,6 +2582,27 @@ fn info_key(item: Item) -> Option<&'static str> {
     }
 }
 
+fn cert_display_name(probe: &iis::CertProbe) -> String {
+    let cn = probe.cn.trim().trim_matches('"');
+    if !cn.is_empty() {
+        return cn.to_string();
+    }
+    let subject = probe.subject.trim();
+    if !subject.is_empty() {
+        return subject.to_string();
+    }
+    probe.thumbprint.trim().to_ascii_uppercase()
+}
+
+fn cert_expiry_date(raw: &str) -> String {
+    let trimmed = raw.trim();
+    trimmed
+        .split('T')
+        .next()
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
 fn role_label(role: InstallRole) -> &'static str {
     match role {
         InstallRole::Full => i18n::t("platform_setup.ui.role_full"),
@@ -2206,6 +2636,7 @@ fn set_portal_mode_direct(w: &mut Wizard) {
 
 fn set_portal_mode_iis(w: &mut Wizard) {
     w.form.select_portal_mode(plan::PortalMode::Iis);
+    w.refresh_iis_certs();
 }
 
 fn open_log_action(_w: &mut Wizard, _cx: &mut Context<Wizard>) {
@@ -2865,6 +3296,9 @@ mod tests {
             http_tls_hosts: String::new(),
             client_ca_cert: String::new(),
             platform_timezone: String::new(),
+            iis_certs: Vec::new(),
+            iis_cert_scan_error: None,
+            iis_cert_highlight: 0,
             edits: HashMap::new(),
         }
     }
@@ -3042,7 +3476,16 @@ mod tests {
         assert!(items.contains(&Item::PortalModeIis));
         assert!(items.contains(&Item::PublicUrl));
         assert!(items.contains(&Item::IisSiteName));
+        assert!(items.contains(&Item::IisCertList));
+        assert!(items.contains(&Item::IisCertRefresh));
         assert!(items.contains(&Item::IisCertThumbprint));
+        let pos = |item: Item| items.iter().position(|i| *i == item).unwrap();
+        assert!(pos(Item::IisSiteName) < pos(Item::IisCertList));
+        assert!(pos(Item::IisCertList) < pos(Item::IisCertRefresh));
+        assert!(pos(Item::IisCertRefresh) < pos(Item::IisCertThumbprint));
+        assert!(pos(Item::IisCertThumbprint) < pos(Item::Timezone));
+        assert!(!form.is_text_item(Item::IisCertList));
+        assert!(!form.is_text_item(Item::IisCertRefresh));
         assert!(!items.contains(&Item::TlsCert));
         assert!(!items.contains(&Item::TlsKey));
         assert!(!items.contains(&Item::TlsHosts));
@@ -3070,6 +3513,8 @@ mod tests {
         assert!(direct_items.contains(&Item::TlsKey));
         assert!(!direct_items.contains(&Item::IisSiteName));
         assert!(!direct_items.contains(&Item::IisCertThumbprint));
+        assert!(!direct_items.contains(&Item::IisCertList));
+        assert!(!direct_items.contains(&Item::IisCertRefresh));
         direct.public_url = "https://portal.example".into();
         let tmp = std::env::temp_dir().join(format!(
             "sqlaudit-ui-direct-{}-{}",
@@ -3117,6 +3562,204 @@ mod tests {
             let key = info_key(item).expect("new field has info key");
             assert!(!i18n::t(key).trim().is_empty(), "{key}");
         }
+    }
+
+    const UI_NOW: &str = "2026-06-01T00:00:00Z";
+    const UI_THUMB_A: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    const UI_THUMB_WILD: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+    const UI_THUMB_OTHER: &str = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+
+    fn ui_cert(
+        thumb: &str,
+        cn: &str,
+        san: &str,
+        private: bool,
+        not_after: &str,
+        eku: &str,
+    ) -> iis::CertProbe {
+        iis::CertProbe {
+            found: true,
+            subject: format!("CN={cn}"),
+            thumbprint: thumb.to_string(),
+            has_private_key: private,
+            not_before: "2026-01-01T00:00:00Z".into(),
+            not_after: not_after.into(),
+            eku: eku.into(),
+            san: san.into(),
+            cn: cn.into(),
+        }
+    }
+
+    fn iis_form(public_url: &str) -> Form {
+        let mut form = Form::from_config(&InstallConfig::default());
+        form.select_portal_mode(plan::PortalMode::Iis);
+        form.public_url = public_url.to_string();
+        form
+    }
+
+    #[test]
+    fn iis_cert_picker_filters_host_auto_selects_and_handles_selection_and_keyboard() {
+        let probes = vec![
+            ui_cert(
+                UI_THUMB_A,
+                "portal.example",
+                "DNS Name=portal.example",
+                true,
+                "2027-01-01T00:00:00Z",
+                "1.3.6.1.5.5.7.3.1",
+            ),
+            ui_cert(
+                UI_THUMB_WILD,
+                "wild",
+                "DNS Name=*.example",
+                true,
+                "2027-01-01T00:00:00Z",
+                "1.3.6.1.5.5.7.3.1",
+            ),
+            ui_cert(
+                UI_THUMB_OTHER,
+                "other.test",
+                "DNS Name=other.test",
+                true,
+                "2027-01-01T00:00:00Z",
+                "1.3.6.1.5.5.7.3.1",
+            ),
+        ];
+        let mut form = iis_form("https://portal.example");
+        form.apply_iis_cert_probes_at(probes.clone(), UI_NOW);
+        assert_eq!(
+            form.iis_cert_thumbprint, "",
+            "multiple eligible certificates must not auto-pick"
+        );
+        assert_eq!(form.eligible_iis_certs_at(UI_NOW).len(), 2);
+
+        assert!(form.select_iis_cert_thumbprint(UI_THUMB_A));
+        assert_eq!(form.apply().iis_cert_thumbprint, UI_THUMB_A);
+
+        form.public_url = "https://other.test".into();
+        form.sync_iis_cert_selection_at(UI_NOW);
+        assert_eq!(form.iis_cert_thumbprint, UI_THUMB_OTHER);
+        let eligible = form.eligible_iis_certs_at(UI_NOW);
+        assert_eq!(eligible.len(), 1);
+        assert_eq!(eligible[0].thumbprint, UI_THUMB_OTHER);
+
+        form.public_url = "https://none.test".into();
+        form.sync_iis_cert_selection_at(UI_NOW);
+        assert!(form.eligible_iis_certs_at(UI_NOW).is_empty());
+        assert_eq!(form.iis_cert_thumbprint, UI_THUMB_OTHER);
+
+        form.public_url = "https://portal.example".into();
+        form.iis_cert_highlight = 0;
+        form.move_iis_cert_highlight(1, UI_NOW);
+        assert_eq!(form.iis_cert_highlight, 1);
+        let expected = form.eligible_iis_certs_at(UI_NOW)[1].thumbprint.clone();
+        assert!(form.activate_iis_cert_highlight_at(UI_NOW));
+        assert_eq!(form.iis_cert_thumbprint, expected);
+
+        form.apply_iis_cert_scan_error("No se pudieron leer los certificados".into());
+        assert_eq!(
+            form.iis_cert_scan_error.as_deref(),
+            Some("No se pudieron leer los certificados")
+        );
+        assert_eq!(form.iis_certs.len(), 3, "failed refresh keeps cached probes");
+        form.apply_iis_cert_probes_at(probes, UI_NOW);
+        assert!(form.iis_cert_scan_error.is_none(), "successful refresh clears the error");
+    }
+
+    #[test]
+    fn iis_cert_picker_auto_selects_single_eligible_and_reason_copy_is_bilingual() {
+        let _locale = crate::test_locale(Lang::Es);
+        let probes = vec![
+            ui_cert(
+                UI_THUMB_A,
+                "portal.example",
+                "DNS Name=portal.example",
+                true,
+                "2027-01-01T00:00:00Z",
+                "1.3.6.1.5.5.7.3.1",
+            ),
+            ui_cert(
+                UI_THUMB_WILD,
+                "client",
+                "DNS Name=portal.example",
+                true,
+                "2027-01-01T00:00:00Z",
+                "1.3.6.1.5.5.7.3.2",
+            ),
+            ui_cert(
+                UI_THUMB_OTHER,
+                "expired",
+                "DNS Name=portal.example",
+                true,
+                "2026-05-01T00:00:00Z",
+                "1.3.6.1.5.5.7.3.1",
+            ),
+            ui_cert(
+                "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+                "nokey",
+                "DNS Name=portal.example",
+                false,
+                "2027-01-01T00:00:00Z",
+                "1.3.6.1.5.5.7.3.1",
+            ),
+            ui_cert(
+                "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+                "other.example",
+                "DNS Name=other.example",
+                true,
+                "2027-01-01T00:00:00Z",
+                "1.3.6.1.5.5.7.3.1",
+            ),
+        ];
+        let mut form = iis_form("https://portal.example");
+        form.apply_iis_cert_probes_at(probes, UI_NOW);
+        assert_eq!(form.iis_cert_thumbprint, UI_THUMB_A);
+        let candidates = form.iis_cert_candidates_at("portal.example", UI_NOW);
+        assert_eq!(candidates.iter().filter(|c| c.eligible()).count(), 1);
+        assert_eq!(candidates.len(), 5);
+
+        assert_eq!(
+            i18n::t("platform_setup.ui.iis_cert_reason_eku"),
+            "Sin autenticación de servidor (EKU)"
+        );
+        assert_eq!(
+            i18n::t("platform_setup.ui.iis_cert_reason_expired"),
+            "Certificado vencido"
+        );
+        assert_eq!(
+            i18n::t("platform_setup.ui.iis_cert_reason_no_private_key"),
+            "Sin clave privada"
+        );
+        assert_eq!(
+            i18n::t("platform_setup.ui.iis_cert_reason_host_mismatch"),
+            "No coincide con el host"
+        );
+        assert!(!i18n::t("platform_setup.iis.cert_scan_failed").is_empty());
+        assert!(!i18n::t("platform_setup.ui.iis_cert_none_eligible").is_empty());
+        assert!(!i18n::t("platform_setup.ui.iis_cert_refresh").is_empty());
+        assert!(!i18n::t("platform_setup.ui.iis_cert_picker_title").is_empty());
+
+        crate::apply_language(Lang::En);
+        assert_eq!(
+            i18n::t("platform_setup.ui.iis_cert_reason_eku"),
+            "Missing server authentication (EKU)"
+        );
+        assert_eq!(
+            i18n::t("platform_setup.ui.iis_cert_reason_expired"),
+            "Certificate expired"
+        );
+        assert_eq!(
+            i18n::t("platform_setup.ui.iis_cert_reason_no_private_key"),
+            "No private key"
+        );
+        assert_eq!(
+            i18n::t("platform_setup.ui.iis_cert_reason_host_mismatch"),
+            "Does not match the host"
+        );
+        assert!(!i18n::t("platform_setup.iis.cert_scan_failed").is_empty());
+        assert!(!i18n::t("platform_setup.ui.iis_cert_none_eligible").is_empty());
+        assert!(!i18n::t("platform_setup.ui.iis_cert_refresh").is_empty());
+        assert!(!i18n::t("platform_setup.ui.iis_cert_picker_title").is_empty());
     }
 
     #[test]
