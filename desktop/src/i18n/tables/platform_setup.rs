@@ -1431,6 +1431,14 @@ pub static ES: &[(&str, &str)] = &[
         "Actualizar certificados",
     ),
     (
+        "platform_setup.ui.iis_cert_create",
+        "Crear certificado autofirmado",
+    ),
+    (
+        "platform_setup.ui.iis_cert_create_success",
+        "Certificado autofirmado creado: {name} (huella {thumbprint}). PEM público exportado en {path}.",
+    ),
+    (
         "platform_setup.ui.iis_cert_host_required",
         "Indique una PUBLIC_URL https:// válida para listar los certificados compatibles.",
     ),
@@ -1493,6 +1501,22 @@ pub static ES: &[(&str, &str)] = &[
     (
         "platform_setup.iis.cert_scan_failed",
         "No se pudieron leer los certificados de LocalMachine\\My: {error}",
+    ),
+    (
+        "platform_setup.iis.selfsigned_invalid_host",
+        "La PUBLIC_URL no tiene un host HTTPS válido para crear el certificado autofirmado. Indique PUBLIC_URL=https://host[:puerto].",
+    ),
+    (
+        "platform_setup.iis.selfsigned_create_failed",
+        "No se pudo crear el certificado autofirmado para {host}: {error}. Ejecute el instalador como administrador o revise el almacén LocalMachine\\My.",
+    ),
+    (
+        "platform_setup.iis.selfsigned_no_thumbprint",
+        "PowerShell no devolvió la huella del certificado autofirmado para {host}: {error}",
+    ),
+    (
+        "platform_setup.iis.selfsigned_export_warning",
+        "El certificado se creó, pero no se pudo exportar el PEM público a {path}: {error}",
     ),
     (
         "platform_setup.ui.iis_cert_note",
@@ -3075,6 +3099,14 @@ pub static EN: &[(&str, &str)] = &[
         "Refresh certificates",
     ),
     (
+        "platform_setup.ui.iis_cert_create",
+        "Create self-signed certificate",
+    ),
+    (
+        "platform_setup.ui.iis_cert_create_success",
+        "Self-signed certificate created: {name} (thumbprint {thumbprint}). Public PEM exported to {path}.",
+    ),
+    (
         "platform_setup.ui.iis_cert_host_required",
         "Enter a valid https:// PUBLIC_URL to list compatible certificates.",
     ),
@@ -3137,6 +3169,22 @@ pub static EN: &[(&str, &str)] = &[
     (
         "platform_setup.iis.cert_scan_failed",
         "Could not read certificates from LocalMachine\\My: {error}",
+    ),
+    (
+        "platform_setup.iis.selfsigned_invalid_host",
+        "PUBLIC_URL does not contain a valid HTTPS host for creating the self-signed certificate. Set PUBLIC_URL=https://host[:port].",
+    ),
+    (
+        "platform_setup.iis.selfsigned_create_failed",
+        "Could not create the self-signed certificate for {host}: {error}. Run the installer as administrator or check the LocalMachine\\My store.",
+    ),
+    (
+        "platform_setup.iis.selfsigned_no_thumbprint",
+        "PowerShell did not return the thumbprint of the self-signed certificate for {host}: {error}",
+    ),
+    (
+        "platform_setup.iis.selfsigned_export_warning",
+        "The certificate was created, but the public PEM could not be exported to {path}: {error}",
     ),
     (
         "platform_setup.ui.iis_cert_note",

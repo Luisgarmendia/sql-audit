@@ -34,6 +34,7 @@ pub const SERVER_CA_FILE: &str = "server-ca.pem";
 pub const ROLE_FILE_NAME: &str = "install-role.txt";
 pub const PORTAL_TLS_CERT_FILE: &str = "portal-tls.crt";
 pub const PORTAL_TLS_KEY_FILE: &str = "portal-tls.key";
+pub const PORTAL_SELFSIGNED_CERT_FILE: &str = "portal-selfsigned.pem";
 pub const AGENT_BIN_DIR: &str = "agent-bin";
 pub const APP_DIR_NAME: &str = "SQL Audit Platform";
 pub const SHORTCUT_NAME: &str = "SQL Audit Platform.lnk";
@@ -127,6 +128,13 @@ pub fn portal_tls_cert_path_in(data_dir: &Path) -> PathBuf {
 
 pub fn portal_tls_key_path_in(data_dir: &Path) -> PathBuf {
     data_dir.join(PORTAL_TLS_KEY_FILE)
+}
+
+pub fn portal_selfsigned_cert_path_in(data_dir: &Path) -> PathBuf {
+    if data_dir.to_string_lossy().trim().is_empty() {
+        return PathBuf::from(DEFAULT_DATA_DIR).join(PORTAL_SELFSIGNED_CERT_FILE);
+    }
+    data_dir.join(PORTAL_SELFSIGNED_CERT_FILE)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -834,7 +842,7 @@ pub fn iis_public_host(public_url: &str) -> Option<String> {
     (https && is_valid_public_host(&host)).then_some(host)
 }
 
-fn is_valid_public_host(host: &str) -> bool {
+pub fn is_valid_public_host(host: &str) -> bool {
     let host = host.trim().trim_matches(['[', ']']);
     if host.is_empty() || host.contains('*') || host.len() > 253 {
         return false;
@@ -2262,6 +2270,24 @@ mod tests {
         assert_eq!(
             portal_tls_key_path_in(data_dir),
             data_dir.join("portal-tls.key")
+        );
+    }
+
+    #[test]
+    fn portal_selfsigned_cert_path_uses_data_dir_with_default_fallback() {
+        let data_dir = Path::new(r"C:\ProgramData\SQL Audit Platform\platform");
+        assert_eq!(PORTAL_SELFSIGNED_CERT_FILE, "portal-selfsigned.pem");
+        assert_eq!(
+            portal_selfsigned_cert_path_in(data_dir),
+            data_dir.join("portal-selfsigned.pem")
+        );
+        assert_eq!(
+            portal_selfsigned_cert_path_in(Path::new("")),
+            PathBuf::from(DEFAULT_DATA_DIR).join("portal-selfsigned.pem")
+        );
+        assert_eq!(
+            portal_selfsigned_cert_path_in(Path::new("   ")),
+            PathBuf::from(DEFAULT_DATA_DIR).join("portal-selfsigned.pem")
         );
     }
 

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
@@ -329,6 +329,7 @@ enum Item {
     IisCertThumbprint,
     IisCertList,
     IisCertRefresh,
+    IisCertCreate,
     TlsCert,
     TlsKey,
     TlsHosts,
@@ -336,6 +337,14 @@ enum Item {
     Timezone,
     Launch,
     DeleteData,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SelfSignedCertFeedback {
+    name: String,
+    thumbprint: String,
+    pem_path: String,
+    export_warning: Option<String>,
 }
 
 struct Form {
@@ -348,6 +357,7 @@ struct Form {
     iis_certs: Vec<iis::CertProbe>,
     iis_cert_scan_error: Option<String>,
     iis_cert_highlight: usize,
+    iis_cert_feedback: Option<SelfSignedCertFeedback>,
     http_addr: String,
     grpc_addr: String,
     install_dir: String,
@@ -377,6 +387,7 @@ impl Form {
             iis_certs: Vec::new(),
             iis_cert_scan_error: None,
             iis_cert_highlight: 0,
+            iis_cert_feedback: None,
             http_addr: cfg.http_addr.clone(),
             grpc_addr: cfg.grpc_addr.clone(),
             install_dir: cfg.install_dir.display().to_string(),
@@ -814,6 +825,38 @@ impl Form {
         self.select_iis_cert_thumbprint(&thumb)
     }
 
+    fn create_iis_self_signed_cert_with_runner(
+        &mut self,
+        runner: &mut dyn iis::CommandRunner,
+        now_rfc3339: &str,
+    ) -> Result<SelfSignedCertFeedback, String> {
+        let Some(host) = plan::iis_public_host(&self.public_url) else {
+            return Err(i18n::t("platform_setup.ui.iis_cert_host_required").to_string());
+        };
+        let pem_path = plan::portal_selfsigned_cert_path_in(Path::new(self.data_dir.trim()));
+        let created = iis::create_self_signed_cert_with_runner(&host, &pem_path, runner)?;
+        match iis::discover_certs_with_runner(runner) {
+            Ok(probes) => {
+                self.iis_certs = probes;
+                self.iis_cert_scan_error = None;
+                self.iis_cert_highlight = 0;
+            }
+            Err(error) => {
+                self.iis_cert_scan_error = Some(error);
+            }
+        }
+        self.select_iis_cert_thumbprint(&created.thumbprint);
+        self.sync_iis_cert_selection_at(now_rfc3339);
+        let feedback = SelfSignedCertFeedback {
+            name: iis::self_signed_friendly_name(&host),
+            thumbprint: created.thumbprint,
+            pem_path: created.pem_path.display().to_string(),
+            export_warning: created.export_warning,
+        };
+        self.iis_cert_feedback = Some(feedback.clone());
+        Ok(feedback)
+    }
+
     fn items(&self) -> Vec<Item> {
         let mut items = vec![Item::RoleFull, Item::RoleServer, Item::RoleClient];
         match self.role {
@@ -838,6 +881,7 @@ impl Form {
                             Item::IisSiteName,
                             Item::IisCertList,
                             Item::IisCertRefresh,
+                            Item::IisCertCreate,
                             Item::IisCertThumbprint,
                         ]);
                     }
@@ -1388,6 +1432,21 @@ impl Wizard {
         }
     }
 
+    fn create_iis_self_signed_cert(&mut self) {
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut runner = iis::RealCommandRunner;
+        match self
+            .form
+            .create_iis_self_signed_cert_with_runner(&mut runner, &now)
+        {
+            Ok(_) => self.error = None,
+            Err(error) => {
+                log::warn(&error);
+                self.error = Some(error);
+            }
+        }
+    }
+
     fn move_iis_cert_highlight(&mut self, delta: isize) {
         let now = chrono::Utc::now().to_rfc3339();
         self.form.move_iis_cert_highlight(delta, &now);
@@ -1542,6 +1601,7 @@ impl Wizard {
                 self.activate_iis_cert_highlight();
             }
             Item::IisCertRefresh => self.refresh_iis_certs(),
+            Item::IisCertCreate => self.create_iis_self_signed_cert(),
             Item::Launch => self.form.launch = !self.form.launch,
             _ => {}
         }
@@ -1628,6 +1688,11 @@ impl Wizard {
             if self.focus == Item::IisCertRefresh {
                 self.refresh_iis_certs();
                 self.error = None;
+                cx.notify();
+                return;
+            }
+            if self.focus == Item::IisCertCreate {
+                self.create_iis_self_signed_cert();
                 cx.notify();
                 return;
             }
@@ -2083,6 +2148,28 @@ impl Wizard {
 
     fn render_iis_cert_picker(&self, cx: &mut Context<Self>) -> Div {
         let focused_refresh = self.focus == Item::IisCertRefresh;
+        let focused_create = self.focus == Item::IisCertCreate;
+        let create = div()
+            .id("iis-cert-create")
+            .flex_none()
+            .px(px(10.0))
+            .py(px(3.0))
+            .border_1()
+            .border_color(rgb(if focused_create { ACCENT } else { LINE2 }))
+            .text_color(rgb(if focused_create { ACCENT } else { TEXT }))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(BG3)))
+            .child(i18n::t("platform_setup.ui.iis_cert_create"))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.close_timezone();
+                    this.set_focus(Item::IisCertCreate);
+                    this.create_iis_self_signed_cert();
+                    cx.notify();
+                }),
+            );
         let refresh = div()
             .id("iis-cert-refresh")
             .flex_none()
@@ -2125,10 +2212,35 @@ impl Wizard {
                             .text_color(rgb(MUTED))
                             .child(i18n::t("platform_setup.ui.iis_cert_picker_title")),
                     )
-                    .child(refresh),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .child(create)
+                            .child(refresh),
+                    ),
             );
         if let Some(error) = &self.form.iis_cert_scan_error {
             panel = panel.child(div().text_color(rgb(FAIL)).child(error.clone()));
+        }
+        if let Some(feedback) = &self.form.iis_cert_feedback {
+            let mut note = div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(div().text_color(rgb(OK)).child(i18n::t_fmt(
+                    "platform_setup.ui.iis_cert_create_success",
+                    &[
+                        ("name", &feedback.name),
+                        ("thumbprint", &feedback.thumbprint),
+                        ("path", &feedback.pem_path),
+                    ],
+                )));
+            if let Some(warning) = &feedback.export_warning {
+                note = note.child(div().text_color(rgb(WARN)).child(warning.clone()));
+            }
+            panel = panel.child(note);
         }
         let Some(host) = plan::iis_public_host(&self.form.public_url) else {
             return panel.child(
@@ -3630,6 +3742,7 @@ mod tests {
             iis_certs: Vec::new(),
             iis_cert_scan_error: None,
             iis_cert_highlight: 0,
+            iis_cert_feedback: None,
             edits: HashMap::new(),
         }
     }
@@ -3809,14 +3922,17 @@ mod tests {
         assert!(items.contains(&Item::IisSiteName));
         assert!(items.contains(&Item::IisCertList));
         assert!(items.contains(&Item::IisCertRefresh));
+        assert!(items.contains(&Item::IisCertCreate));
         assert!(items.contains(&Item::IisCertThumbprint));
         let pos = |item: Item| items.iter().position(|i| *i == item).unwrap();
         assert!(pos(Item::IisSiteName) < pos(Item::IisCertList));
         assert!(pos(Item::IisCertList) < pos(Item::IisCertRefresh));
-        assert!(pos(Item::IisCertRefresh) < pos(Item::IisCertThumbprint));
+        assert!(pos(Item::IisCertRefresh) < pos(Item::IisCertCreate));
+        assert!(pos(Item::IisCertCreate) < pos(Item::IisCertThumbprint));
         assert!(pos(Item::IisCertThumbprint) < pos(Item::Timezone));
         assert!(!form.is_text_item(Item::IisCertList));
         assert!(!form.is_text_item(Item::IisCertRefresh));
+        assert!(!form.is_text_item(Item::IisCertCreate));
         assert!(!items.contains(&Item::TlsCert));
         assert!(!items.contains(&Item::TlsKey));
         assert!(!items.contains(&Item::TlsHosts));
@@ -3846,6 +3962,7 @@ mod tests {
         assert!(!direct_items.contains(&Item::IisCertThumbprint));
         assert!(!direct_items.contains(&Item::IisCertList));
         assert!(!direct_items.contains(&Item::IisCertRefresh));
+        assert!(!direct_items.contains(&Item::IisCertCreate));
         direct.public_url = "https://portal.example".into();
         let tmp = std::env::temp_dir().join(format!(
             "sqlaudit-ui-direct-{}-{}",
@@ -4091,6 +4208,171 @@ mod tests {
         assert!(!i18n::t("platform_setup.ui.iis_cert_none_eligible").is_empty());
         assert!(!i18n::t("platform_setup.ui.iis_cert_refresh").is_empty());
         assert!(!i18n::t("platform_setup.ui.iis_cert_picker_title").is_empty());
+    }
+
+    #[test]
+    fn iis_self_signed_creation_requires_valid_host_and_reports_errors() {
+        let _locale = crate::test_locale(Lang::En);
+        let mut form = iis_form("http://portal.example");
+        form.data_dir = r"C:\Data".into();
+        let mut runner = ui_iis_runner(
+            ok_cmd(&format!("THUMBPRINT={UI_THUMB_NEW}\n")),
+            ok_cmd("EXPORTED=C:\\Data\\portal-selfsigned.pem\n"),
+            ok_cmd(""),
+        );
+        let err = form
+            .create_iis_self_signed_cert_with_runner(&mut runner, UI_NOW)
+            .unwrap_err();
+        assert!(err.contains("PUBLIC_URL"), "{err}");
+        assert!(runner.calls.is_empty());
+        assert_eq!(form.iis_cert_thumbprint, "");
+        assert!(form.iis_cert_feedback.is_none());
+
+        let mut form = iis_form("https://portal.example");
+        form.data_dir = r"C:\Data".into();
+        let mut runner = ui_iis_runner(
+            Ok(iis::CmdOutput {
+                code: 5,
+                stdout: String::new(),
+                stderr: "Access denied".into(),
+            }),
+            ok_cmd(""),
+            ok_cmd(""),
+        );
+        let err = form
+            .create_iis_self_signed_cert_with_runner(&mut runner, UI_NOW)
+            .unwrap_err();
+        assert!(err.contains("Access denied") && err.contains("administrator"), "{err}");
+        assert_eq!(form.iis_cert_thumbprint, "");
+        assert!(form.iis_cert_feedback.is_none());
+        assert_eq!(runner.calls.len(), 1);
+    }
+
+    #[test]
+    fn iis_self_signed_creation_refreshes_auto_selects_new_cert_and_exports_pem() {
+        let _locale = crate::test_locale(Lang::En);
+        let mut form = iis_form("https://portal.example");
+        form.data_dir = r"C:\Data".into();
+        let list = ui_cert_list_output(&[
+            (UI_THUMB_A, "portal.example"),
+            (UI_THUMB_NEW, "portal.example"),
+        ]);
+        let mut runner = ui_iis_runner(
+            ok_cmd(&format!("THUMBPRINT={UI_THUMB_NEW}\n")),
+            ok_cmd("EXPORTED=C:\\Data\\portal-selfsigned.pem\n"),
+            ok_cmd(&list),
+        );
+        let feedback = form
+            .create_iis_self_signed_cert_with_runner(&mut runner, UI_NOW)
+            .unwrap();
+        assert_eq!(feedback.name, "SQL Audit Platform portal.example");
+        assert_eq!(feedback.thumbprint, UI_THUMB_NEW);
+        assert_eq!(feedback.pem_path, r"C:\Data\portal-selfsigned.pem");
+        assert!(feedback.export_warning.is_none());
+        assert_eq!(form.iis_cert_thumbprint, UI_THUMB_NEW);
+        assert_eq!(form.apply().iis_cert_thumbprint, UI_THUMB_NEW);
+        assert_eq!(form.iis_certs.len(), 2);
+        assert_eq!(runner.calls.len(), 3);
+        assert!(runner.calls[0]
+            .args
+            .windows(2)
+            .any(|w| w == ["-WindowStyle", "Hidden"]));
+        let export_script = runner.calls[1].args.last().map(String::as_str).unwrap();
+        assert!(export_script.contains("X509ContentType]::Cert"), "{export_script}");
+        assert!(!export_script.contains("Pkcs12"), "{export_script}");
+        assert!(form.iis_cert_feedback.is_some());
+    }
+
+    #[test]
+    fn iis_self_signed_export_failure_keeps_cert_and_reports_warning() {
+        let _locale = crate::test_locale(Lang::En);
+        let mut form = iis_form("https://portal.example");
+        form.data_dir = r"C:\Data".into();
+        let list = ui_cert_list_output(&[(UI_THUMB_NEW, "portal.example")]);
+        let mut runner = ui_iis_runner(
+            ok_cmd(&format!("THUMBPRINT={UI_THUMB_NEW}\n")),
+            Ok(iis::CmdOutput {
+                code: 1,
+                stdout: String::new(),
+                stderr: "disk full".into(),
+            }),
+            ok_cmd(&list),
+        );
+        let feedback = form
+            .create_iis_self_signed_cert_with_runner(&mut runner, UI_NOW)
+            .unwrap();
+        assert_eq!(feedback.thumbprint, UI_THUMB_NEW);
+        assert_eq!(form.iis_cert_thumbprint, UI_THUMB_NEW);
+        let warning = feedback.export_warning.expect("export warning");
+        assert!(
+            warning.contains(r"C:\Data\portal-selfsigned.pem") && warning.contains("disk full"),
+            "{warning}"
+        );
+        assert_eq!(runner.calls.len(), 3);
+        assert_eq!(
+            i18n::t("platform_setup.ui.iis_cert_create"),
+            "Create self-signed certificate"
+        );
+        crate::apply_language(Lang::Es);
+        assert_eq!(
+            i18n::t("platform_setup.ui.iis_cert_create"),
+            "Crear certificado autofirmado"
+        );
+    }
+
+    const UI_THUMB_NEW: &str = "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD";
+
+    struct UiIisRunner {
+        create: Result<iis::CmdOutput, String>,
+        export: Result<iis::CmdOutput, String>,
+        list: Result<iis::CmdOutput, String>,
+        calls: Vec<iis::IisCommand>,
+    }
+
+    impl iis::CommandRunner for UiIisRunner {
+        fn run(&mut self, cmd: &iis::IisCommand) -> Result<iis::CmdOutput, String> {
+            self.calls.push(cmd.clone());
+            let script = cmd.args.last().map(String::as_str).unwrap_or("");
+            if script.contains("New-SelfSignedCertificate") {
+                self.create.clone()
+            } else if script.contains("X509ContentType") {
+                self.export.clone()
+            } else {
+                self.list.clone()
+            }
+        }
+    }
+
+    fn ok_cmd(stdout: &str) -> Result<iis::CmdOutput, String> {
+        Ok(iis::CmdOutput {
+            code: 0,
+            stdout: stdout.to_string(),
+            stderr: String::new(),
+        })
+    }
+
+    fn ui_iis_runner(
+        create: Result<iis::CmdOutput, String>,
+        export: Result<iis::CmdOutput, String>,
+        list: Result<iis::CmdOutput, String>,
+    ) -> UiIisRunner {
+        UiIisRunner {
+            create,
+            export,
+            list,
+            calls: Vec::new(),
+        }
+    }
+
+    fn ui_cert_list_output(entries: &[(&str, &str)]) -> String {
+        entries
+            .iter()
+            .map(|(thumb, host)| {
+                format!(
+                    "BEGIN_CERT\nFOUND=1\nSUBJECT=CN={host}\nTHUMBPRINT={thumb}\nHAS_PRIVATE_KEY=True\nNOT_BEFORE=2026-01-01T00:00:00Z\nNOT_AFTER=2027-01-01T00:00:00Z\nEKU=1.3.6.1.5.5.7.3.1\nSAN=DNS Name={host}\nCN={host}\nEND_CERT\n"
+                )
+            })
+            .collect()
     }
 
     #[test]

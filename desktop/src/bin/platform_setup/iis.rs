@@ -498,6 +498,155 @@ pub fn cert_list_cmd() -> IisCommand {
     )
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfSignedCertResult {
+    pub thumbprint: String,
+    pub pem_path: PathBuf,
+    pub export_warning: Option<String>,
+}
+
+pub fn self_signed_friendly_name(host: &str) -> String {
+    format!("SQL Audit Platform {}", host.trim())
+}
+
+fn powershell_hidden_cmd(script: &str) -> IisCommand {
+    IisCommand::new(
+        POWERSHELL_EXE,
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            script,
+        ],
+    )
+}
+
+fn ps_single_quote(value: &str) -> String {
+    value.trim().replace('\'', "''")
+}
+
+/// PowerShell script that creates a server-auth self-signed certificate for `host`
+/// in LocalMachine\My and prints only its thumbprint (never private key material).
+pub fn create_self_signed_script(host: &str) -> String {
+    let dns = ps_single_quote(host);
+    let friendly = ps_single_quote(&self_signed_friendly_name(host));
+    format!(
+        "$ErrorActionPreference = 'Stop'\n\
+         $dnsName = '{dns}'\n\
+         $friendly = '{friendly}'\n\
+         $cert = New-SelfSignedCertificate -DnsName $dnsName -CertStoreLocation 'Cert:\\LocalMachine\\My' -Type SSLServerAuthentication -KeyExportPolicy Exportable -FriendlyName $friendly -NotAfter (Get-Date).AddYears(1)\n\
+         if (-not $cert) {{ throw 'New-SelfSignedCertificate did not return a certificate' }}\n\
+         Write-Output ('THUMBPRINT=' + $cert.Thumbprint)\n"
+    )
+}
+
+pub fn create_self_signed_cmd(host: &str) -> IisCommand {
+    let script = create_self_signed_script(host);
+    powershell_hidden_cmd(&script)
+}
+
+pub fn parse_self_signed_thumbprint(output: &str) -> Option<String> {
+    for line in output.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case("THUMBPRINT") {
+            continue;
+        }
+        let thumb = normalize_thumbprint(value);
+        let valid_hex = thumb.chars().all(|c| c.is_ascii_hexdigit());
+        if (thumb.len() == 40 || thumb.len() == 64) && valid_hex {
+            return Some(thumb);
+        }
+    }
+    None
+}
+
+/// PowerShell script that exports only the public certificate as PEM (no private key).
+pub fn export_public_cert_script(thumbprint: &str, path: &Path) -> String {
+    let thumb = ps_single_quote(&normalize_thumbprint(thumbprint));
+    let out = ps_single_quote(&path.display().to_string());
+    format!(
+        "$ErrorActionPreference = 'Stop'\n\
+         $thumb = '{thumb}'\n\
+         $out = '{out}'\n\
+         $cert = Get-ChildItem Cert:\\LocalMachine\\My | Where-Object {{ $_.Thumbprint -eq $thumb }} | Select-Object -First 1\n\
+         if (-not $cert) {{ throw 'Certificate not found in LocalMachine\\My' }}\n\
+         $raw = $cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert)\n\
+         if (-not $raw) {{ throw 'Could not export public certificate' }}\n\
+         $b64 = [Convert]::ToBase64String($raw, [Base64FormattingOptions]::InsertLineBreaks)\n\
+         $pem = \"-----BEGIN CERTIFICATE-----`n\" + $b64 + \"`n-----END CERTIFICATE-----`n\"\n\
+         $dir = Split-Path -Parent $out\n\
+         if ($dir -and -not (Test-Path -LiteralPath $dir)) {{ New-Item -ItemType Directory -Path $dir -Force | Out-Null }}\n\
+         [System.IO.File]::WriteAllText($out, $pem, [System.Text.Encoding]::ASCII)\n\
+         Write-Output ('EXPORTED=' + $out)\n"
+    )
+}
+
+pub fn export_public_cert_cmd(thumbprint: &str, path: &Path) -> IisCommand {
+    let script = export_public_cert_script(thumbprint, path);
+    powershell_hidden_cmd(&script)
+}
+
+pub fn create_self_signed_cert_with_runner(
+    host: &str,
+    pem_path: &Path,
+    runner: &mut dyn CommandRunner,
+) -> Result<SelfSignedCertResult, String> {
+    let host = host.trim().to_ascii_lowercase();
+    if !plan::is_valid_public_host(&host) {
+        return Err(i18n::t("platform_setup.iis.selfsigned_invalid_host").to_string());
+    }
+    let out = match runner.run(&create_self_signed_cmd(&host)) {
+        Ok(out) if out.success() => out,
+        Ok(out) => {
+            return Err(i18n::t_fmt(
+                "platform_setup.iis.selfsigned_create_failed",
+                &[("host", &host), ("error", &output_text(&out))],
+            ))
+        }
+        Err(error) => {
+            return Err(i18n::t_fmt(
+                "platform_setup.iis.selfsigned_create_failed",
+                &[("host", &host), ("error", &error)],
+            ))
+        }
+    };
+    let thumbprint = parse_self_signed_thumbprint(&out.stdout).ok_or_else(|| {
+        i18n::t_fmt(
+            "platform_setup.iis.selfsigned_no_thumbprint",
+            &[("host", &host), ("error", &output_text(&out))],
+        )
+    })?;
+    let pem_path = pem_path.to_path_buf();
+    let export_warning = match runner.run(&export_public_cert_cmd(&thumbprint, &pem_path)) {
+        Ok(export_out) if export_out.success() => None,
+        Ok(export_out) => Some(i18n::t_fmt(
+            "platform_setup.iis.selfsigned_export_warning",
+            &[
+                ("path", &pem_path.display().to_string()),
+                ("error", &output_text(&export_out)),
+            ],
+        )),
+        Err(error) => Some(i18n::t_fmt(
+            "platform_setup.iis.selfsigned_export_warning",
+            &[
+                ("path", &pem_path.display().to_string()),
+                ("error", &error),
+            ],
+        )),
+    };
+    Ok(SelfSignedCertResult {
+        thumbprint,
+        pem_path,
+        export_warning,
+    })
+}
+
 // ---- parsers and certificate validation ----
 
 fn contains_ci(haystack: &str, needle: &str) -> bool {
@@ -2862,5 +3011,128 @@ mod tests {
         assert_eq!(parse_install_state(&render_install_state(&local)), Some(local.clone()));
         assert!(uninstall_plan(&local).steps.is_empty());
         assert_eq!(plan::portal_firewall_rule(&iis_cfg(THUMB)).unwrap().port, 443);
+    }
+
+    #[test]
+    fn self_signed_script_quotes_host_and_uses_required_options() {
+        let script = create_self_signed_script("portal.example");
+        assert!(script.contains("New-SelfSignedCertificate"), "{script}");
+        assert!(script.contains("$dnsName = 'portal.example'"), "{script}");
+        assert!(
+            script.contains("$friendly = 'SQL Audit Platform portal.example'"),
+            "{script}"
+        );
+        assert!(script.contains("'Cert:\\LocalMachine\\My'"), "{script}");
+        assert!(script.contains("-Type SSLServerAuthentication"), "{script}");
+        assert!(script.contains("-KeyExportPolicy Exportable"), "{script}");
+        assert!(script.contains("-FriendlyName $friendly"), "{script}");
+        assert!(script.contains("-NotAfter (Get-Date).AddYears(1)"), "{script}");
+        assert!(script.contains("THUMBPRINT="), "{script}");
+        assert!(!script.contains("PRIVATE KEY"), "{script}");
+        let escaped = create_self_signed_script("bad'host");
+        assert!(escaped.contains("$dnsName = 'bad''host'"), "{escaped}");
+        assert!(
+            escaped.contains("$friendly = 'SQL Audit Platform bad''host'"),
+            "{escaped}"
+        );
+        assert!(!escaped.contains("$dnsName = 'bad'host'"), "{escaped}");
+    }
+
+    #[test]
+    fn self_signed_command_is_hidden_and_parses_thumbprint_and_export_failure_is_warning() {
+        let cmd = create_self_signed_cmd("portal.example");
+        assert_eq!(cmd.program, POWERSHELL_EXE);
+        assert_eq!(
+            cmd.args[..4],
+            ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
+        );
+        assert_eq!(cmd.args[4], "-WindowStyle");
+        assert_eq!(cmd.args[5], "Hidden");
+        assert_eq!(cmd.args[6], "-Command");
+        assert_eq!(cmd.args.last(), Some(&create_self_signed_script("portal.example")));
+        assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+        assert_eq!(
+            parse_self_signed_thumbprint(&format!("noise\nTHUMBPRINT={THUMB}\n")),
+            Some(THUMB.to_string())
+        );
+        assert_eq!(parse_self_signed_thumbprint("noise"), None);
+        assert_eq!(parse_self_signed_thumbprint("THUMBPRINT=not-a-thumbprint"), None);
+
+        let pem_path = PathBuf::from(r"C:\Data\portal-selfsigned.pem");
+        let mut runner = FakeRunner::new(|cmd| {
+            let script = cmd.args.last().map(String::as_str).unwrap_or("");
+            if script.contains("New-SelfSignedCertificate") {
+                ok(&format!("THUMBPRINT={THUMB}\n"))
+            } else {
+                fail()
+            }
+        });
+        let created =
+            create_self_signed_cert_with_runner("portal.example", &pem_path, &mut runner).unwrap();
+        assert_eq!(created.thumbprint, THUMB);
+        assert_eq!(created.pem_path, pem_path);
+        let warning = created.export_warning.expect("export failure warning");
+        assert!(warning.contains(r"C:\Data\portal-selfsigned.pem"), "{warning}");
+        assert!(warning.contains("not found"), "{warning}");
+        assert_eq!(runner.calls.len(), 2);
+        let export_script = runner.calls[1].args.last().map(String::as_str).unwrap();
+        assert!(export_script.contains("X509ContentType]::Cert"), "{export_script}");
+        assert!(!export_script.contains("Pkcs12"), "{export_script}");
+        assert!(!export_script.contains("PRIVATE KEY"), "{export_script}");
+    }
+
+    #[test]
+    fn self_signed_export_script_quotes_thumbprint_and_path_and_never_exports_private_key() {
+        let script = export_public_cert_script("AB'CD", Path::new(r"C:\tmp\o'brien\portal.pem"));
+        assert!(script.contains("$thumb = 'AB''CD'"), "{script}");
+        assert!(script.contains(r"$out = 'C:\tmp\o''brien\portal.pem'"), "{script}");
+        assert!(script.contains("X509ContentType]::Cert"), "{script}");
+        assert!(script.contains("-----BEGIN CERTIFICATE-----"), "{script}");
+        assert!(!script.contains("Pkcs12"), "{script}");
+        assert!(!script.contains("PRIVATE KEY"), "{script}");
+        let cmd = export_public_cert_cmd(THUMB, Path::new(r"C:\Data\portal-selfsigned.pem"));
+        assert_eq!(cmd.program, POWERSHELL_EXE);
+        assert!(cmd.args.windows(2).any(|w| w == ["-WindowStyle", "Hidden"]), "{cmd:?}");
+        assert!(cmd.args.last().unwrap().contains("X509ContentType]::Cert"));
+        assert!(cmd.args.last().unwrap().contains(&format!("$thumb = '{THUMB}'")));
+    }
+
+    #[test]
+    fn self_signed_runner_succeeds_rejects_invalid_host_and_reports_creation_failure() {
+        let _locale = crate::test_locale(sql_audit_desktop::i18n::Lang::En);
+        let pem_path = PathBuf::from(r"C:\Data\portal-selfsigned.pem");
+        let mut runner = FakeRunner::new(|cmd| {
+            let script = cmd.args.last().map(String::as_str).unwrap_or("");
+            if script.contains("New-SelfSignedCertificate") {
+                ok(&format!("THUMBPRINT={THUMB}\n"))
+            } else {
+                ok("EXPORTED=C:\\Data\\portal-selfsigned.pem\n")
+            }
+        });
+        let created =
+            create_self_signed_cert_with_runner("portal.example", &pem_path, &mut runner).unwrap();
+        assert_eq!(created.thumbprint, THUMB);
+        assert!(created.export_warning.is_none());
+        assert_eq!(runner.calls.len(), 2);
+
+        let mut runner = FakeRunner::new(|_| ok(&format!("THUMBPRINT={THUMB}\n")));
+        let err = create_self_signed_cert_with_runner("bad host", &pem_path, &mut runner).unwrap_err();
+        assert!(err.contains("PUBLIC_URL"), "{err}");
+        assert!(runner.calls.is_empty());
+
+        let mut runner = FakeRunner::new(|_| {
+            Ok(CmdOutput {
+                code: 5,
+                stdout: String::new(),
+                stderr: "Access denied".into(),
+            })
+        });
+        let err = create_self_signed_cert_with_runner("portal.example", &pem_path, &mut runner).unwrap_err();
+        assert!(err.contains("Access denied") && err.contains("administrator"), "{err}");
+        assert_eq!(runner.calls.len(), 1);
+
+        let mut runner = FakeRunner::new(|_| ok("no thumbprint here"));
+        let err = create_self_signed_cert_with_runner("portal.example", &pem_path, &mut runner).unwrap_err();
+        assert!(err.contains("thumbprint"), "{err}");
     }
 }
