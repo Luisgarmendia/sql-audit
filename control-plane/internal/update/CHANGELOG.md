@@ -3,6 +3,30 @@
 Cambios que notan quienes usan el producto, versión por versión. Cada versión
 agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
+## [0.1.81] - 2026-12-27
+
+### Antes de actualizar
+
+- Haga una copia de seguridad antes de actualizar.
+- Actualice el instalador y las consolas web y de escritorio juntos; la actualización no
+  requiere migración de la base de datos.
+
+### Mejoras
+
+- El panel de salida del instalador ahora se puede desplazar con la rueda del mouse,
+  el trackpad y las teclas de página, Inicio y Fin; las líneas largas se ajustan al ancho
+  del panel para leer el error completo sin cortes.
+- El panel sigue automáticamente la salida mientras instala y permite subir a leer sin
+  perder la posición; el botón «Copiar registro» o Ctrl+C copian todo el registro al
+  portapapeles con un aviso breve de confirmación.
+
+### Correcciones
+
+- El instalador en modo IIS guarda la configuración de autenticación anónima y de
+  Windows del sitio en la configuración del servidor (`applicationHost.config`), como
+  exige IIS; se corrige el error 33 que impedía completar el sitio y el enlace HTTPS
+  después de crear el grupo y el sitio.
+
 ## [0.1.80] - 2026-12-27
 
 ### Antes de actualizar
