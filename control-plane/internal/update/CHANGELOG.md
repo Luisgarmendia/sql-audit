@@ -3,6 +3,32 @@
 Cambios que notan quienes usan el producto, versión por versión. Cada versión
 agrupa sus puntos en Novedades, Mejoras, Correcciones y Antes de actualizar.
 
+## [0.1.80] - 2026-12-27
+
+### Antes de actualizar
+
+- Haga una copia de seguridad antes de actualizar.
+- Actualice el instalador y las consolas web y de escritorio juntos; la actualización no
+  requiere migración de la base de datos.
+
+### Novedades
+
+- En modo IIS, el asistente del instalador detecta los certificados del equipo y muestra
+  una lista seleccionable de los que cumplen todos los requisitos para el host público:
+  clave privada, vigencia, uso de autenticación de servidor y coincidencia del nombre.
+- Si hay un único certificado válido, el instalador lo selecciona automáticamente y ya
+  no es necesario escribir ni buscar la huella a mano.
+- Los certificados que no cumplen aparecen como no seleccionables junto con el motivo
+  (sin autenticación de servidor, vencido, sin clave privada o nombre que no coincide),
+  para que pueda corregir el certificado antes de reinstalar.
+- La lista se actualiza con el botón «Actualizar certificados» y al cambiar la URL
+  pública; la detección no abre ventanas de consola ni muestra claves privadas.
+
+### Mejoras
+
+- El campo de huella manual sigue disponible como respaldo y para la instalación
+  desatendida con `IIS_CERT_THUMBPRINT`.
+
 ## [0.1.79] - 2026-12-27
 
 ### Antes de actualizar

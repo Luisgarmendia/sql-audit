@@ -12,3 +12,4 @@
 
 ## Log
 - L1 User asked for practical installer certificate selection instead of pasting a thumbprint (S1); design S2-S3; release S4.
+- L2 T1 complete by writer (166 platform_setup tests, parity 1 passed; change committed after parent); T2 release notes prepared, parent handles sign/CI/tag/Release.
