@@ -314,7 +314,7 @@ pub fn appcmd_set_ssl_flags_cmd(cfg: &InstallConfig, host: &str, port: u16) -> I
         "site",
         &format!("/site.name:{site}"),
         &format!(
-            "/[path='/'].bindings.[protocol='https',bindingInformation='*:{port}:{host}'].sslFlags:1"
+            "/bindings.[protocol='https',bindingInformation='*:{port}:{host}'].sslFlags:1"
         ),
     ])
 }
@@ -1987,6 +1987,24 @@ mod tests {
     }
 
     #[test]
+    fn appcmd_set_ssl_flags_uses_bindings_attribute_path_without_path_segment() {
+        let cfg = iis_cfg(THUMB);
+        let cmd = appcmd_set_ssl_flags_cmd(&cfg, "portal.example", 443);
+        assert_eq!(cmd.program, APPCMD_EXE);
+        assert_eq!(
+            cmd.args,
+            vec![
+                "set".to_string(),
+                "site".to_string(),
+                "/site.name:SQL Audit Platform".to_string(),
+                "/bindings.[protocol='https',bindingInformation='*:443:portal.example'].sslFlags:1"
+                    .to_string(),
+            ]
+        );
+        assert!(!cmd.args.iter().any(|a| a.contains("[path='/']")));
+    }
+
+    #[test]
     fn provision_plan_generates_safe_commands_and_web_config() {
         let cfg = iis_cfg(THUMB);
         let (_c, mut pre, _r) = preflight_success();
@@ -2013,7 +2031,8 @@ mod tests {
         assert!(all.contains("add site") && all.contains(r"C:\ProgramData\SQL Audit Platform\platform\iis-site"), "{all}");
         assert!(all.contains("set app /app.name:SQL Audit Platform/ /applicationPool:SQL Audit Platform Pool"), "{all}");
         assert!(all.contains(&format!("http add sslcert hostnameport=portal.example:443 certhash={THUMB} certstorename=MY appid={IIS_SSL_APP_ID}")), "{all}");
-        assert!(all.contains("sslFlags:1"), "{all}");
+        assert!(all.contains("/bindings.[protocol='https',bindingInformation='*:443:portal.example'].sslFlags:1"), "{all}");
+        assert!(!all.contains("[path='/']"), "{all}");
         assert!(all.contains("anonymousAuthentication /enabled:true"), "{all}");
         assert!(all.contains("windowsAuthentication /enabled:false"), "{all}");
         assert!(all.contains("icacls.exe") && all.contains("IIS_IUSRS:(OI)(CI)RX"), "{all}");
